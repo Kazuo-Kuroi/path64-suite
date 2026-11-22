@@ -120,6 +120,7 @@ void Reset_conditional_temporary_guards();
 void Push_conditional_temporary_guard(ST_IDX guard);
 void Pop_conditional_temporary_guard();
 void Mark_conditional_temporary_constructed(ST_IDX st);
+void Note_temporary_construction(ST_IDX st, WN *stmt);
 
 void Push_dtor_call_stack(clang::QualType ty, ST_IDX st);
 

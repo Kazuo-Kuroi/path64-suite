@@ -2086,8 +2086,11 @@ WhirlExprBuilder::ConvertCXXBindTemporaryExpr(const CXXBindTemporaryExpr *expr, 
 
   Result ret = ConvertExpr(expr->getSubExpr(), dest);
 
-  if (need_push_st_to_stack)
+  if (need_push_st_to_stack) {
     Push_dtor_for_copy_ctor(expr->getType(), dest.Sym());
+    Note_temporary_construction(dest.Sym(), ret.isNode() ? ret.Node()
+                                : WN_last(WhirlBlockUtil::getCurrentBlock()));
+  }
 
   if (ret.isNone() || ret.isSym()) {
     if (need_push_st_to_stack) Mark_conditional_temporary_constructed(dest.Sym());
@@ -5127,6 +5130,8 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
       Push_dtor_call_stack(expr->getType(), tmp_dest.Sym());
     else
       Push_dtor_for_copy_ctor(expr->getType(), tmp_dest.Sym());
+    Note_temporary_construction(tmp_dest.Sym(), ret.isNode() ? ret.Node()
+                                : WN_last(WhirlBlockUtil::getCurrentBlock()));
   }
   if (expr->getType()->isRecordType() && tmp_dest.isSym())
     Mark_conditional_temporary_constructed(tmp_dest.Sym());
@@ -5141,6 +5146,11 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
     }
     return tmp_dest;
   }
+
+  // constructed in place (an elided move into an aggregate member, whose
+  // destination is an address): nothing to store
+  if (!is_ref && ret.isNode() && ret == dest)
+    return dest;
 
   if (ret.isSym()) {
     Is_True(dest.isSym(), ("invalid ret R"));

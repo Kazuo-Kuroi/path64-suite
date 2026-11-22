@@ -236,7 +236,61 @@ static void Append_constructor_cleanups(DTOR_ST_VECTOR *cleanups) {
 static std::vector<ST_IDX> conditional_temporary_guards;
 static std::map<ST_IDX, std::vector<ST_IDX> > temporary_guards;
 static std::vector<WN*> conditional_temporary_init_blocks;
+// A temporary whose constructing call is known (its first argument is the
+// temporary's address) stays out of cleanup lists until the EH-region walk,
+// which visits statements in execution order, has passed that call: an
+// exception from that call, or from an earlier one, finds no object.
+static std::set<ST_IDX> unconstructed_temporaries;
+
+static ST_IDX Call_constructs(WN *wn) {
+  if (wn == NULL ||
+      (WN_operator(wn) != OPR_CALL && WN_operator(wn) != OPR_ICALL) ||
+      WN_kid_count(wn) == 0)
+    return ST_IDX_ZERO;
+  WN *parm = WN_kid0(wn);
+  if (WN_operator(parm) != OPR_PARM || WN_kid_count(parm) == 0)
+    return ST_IDX_ZERO;
+  WN *lda = WN_kid0(parm);
+  if (WN_operator(lda) != OPR_LDA || WN_lda_offset(lda) != 0)
+    return ST_IDX_ZERO;
+  return WN_st_idx(lda);
+}
+
+void Note_temporary_construction(ST_IDX st, WN *stmt) {
+  if (st != ST_IDX_ZERO && Call_constructs(stmt) == st)
+    unconstructed_temporaries.insert(st);
+}
+
+static void Mark_temporaries_constructed(WN *wn) {
+  if (unconstructed_temporaries.empty() || wn == NULL)
+    return;
+  if (WN_operator(wn) == OPR_CALL || WN_operator(wn) == OPR_ICALL)
+    unconstructed_temporaries.erase(Call_constructs(wn));
+  if (WN_operator(wn) == OPR_BLOCK) {
+    for (WN *node = WN_first(wn); node != NULL; node = WN_next(node))
+      Mark_temporaries_constructed(node);
+  } else {
+    for (INT i = 0; i < WN_kid_count(wn); i++)
+      Mark_temporaries_constructed(WN_kid(wn, i));
+  }
+}
+
+// Only the walk knows the order; a region made eagerly during conversion
+// (a constructor call of a static or member) keeps every temporary.
+static int eh_region_walk_depth;
+
+static bool Is_unconstructed_temporary(ST_IDX st) {
+  return eh_region_walk_depth > 0 &&
+         unconstructed_temporaries.find(st) != unconstructed_temporaries.end();
+}
+
+struct EH_region_walk {
+  EH_region_walk() { ++eh_region_walk_depth; }
+  ~EH_region_walk() { --eh_region_walk_depth; }
+};
+
 void Reset_conditional_temporary_guards() {
+  unconstructed_temporaries.clear();
   conditional_temporary_guards.clear();
   temporary_guards.clear();
   conditional_temporary_init_blocks.clear();
@@ -1193,6 +1247,10 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
       if (try_stmt)
         if (item.first == try_stmt && item.second.second == ST_IDX_ZERO)
           break;
+      if (item.second.second && Is_unconstructed_temporary(item.second.second)) {
+        may_cleanup.pop();
+        continue;
+      }
       if (item.second.second) {
         if (is_dtor_or_ctor_call && (static_guard_cleanups.empty() ||
             may_cleanup.size()>static_guard_cleanups.back().local_depth)) {
@@ -1213,6 +1271,10 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
     DTOR_COPY_STACK may_cleanup = dtor_for_copy_ctor_stack;
     while (!may_cleanup.empty()) {
       const DTOR_ST_PAIR& item = may_cleanup.top();
+      if (item.second && Is_unconstructed_temporary(item.second)) {
+        may_cleanup.pop();
+        continue;
+      }
       if (item.second) {
         WN *cleanup_call = WN_operator(wn) == OPR_CALL ? wn :
             ((constructor_cleanup_context || !static_guard_cleanups.empty() ||
@@ -1370,6 +1432,7 @@ void WhirlStmtBuilder::pop_dtor_for_copy_ctor_stack(WN *block, QualType ty, size
     QualType type = dtor_for_copy_ctor_stack.top().first;
     ST_IDX copy_st = dtor_for_copy_ctor_stack.top().second;
     dtor_for_copy_ctor_stack.pop();
+    unconstructed_temporaries.erase(copy_st);
 
     const Type *ty1 = NULL;
     const Type *ty2 = NULL;
@@ -1494,6 +1557,7 @@ void WhirlStmtBuilder::Append_constructor_initializer(WN *body, WN *block) {
 // Setup EH region for wn that contains OPR_CALL/OPR_ICALL
 void WhirlStmtBuilder::SetEHRegionForCall(WN *blk, WN *wn) {
   Is_True(wn != NULL, ("invalid wn"));
+  EH_region_walk walking;
   Is_True(blk != NULL && WN_operator(blk) == OPR_BLOCK,
           ("invalid block wn"));
 
@@ -1509,6 +1573,7 @@ void WhirlStmtBuilder::SetEHRegionForCall(WN *blk, WN *wn) {
     WN *call_wn = Setup_eh_region(WN_COPY_Tree(wn), GetSrcPos(),
                                   false/* for_unwinding */);
     WN_INSERT_BlockLast(blk, call_wn);
+    Mark_temporaries_constructed(wn);
     return;
   }
 
@@ -1585,10 +1650,12 @@ void WhirlStmtBuilder::SetEHRegionForCall(WN *blk, WN *wn) {
           need_eh_region = true;
       }
     }
+    WN *orig_wn = wn;
     if (need_eh_region && FindCallWn(wn))
       wn = Setup_eh_region(WN_COPY_Tree(wn), GetSrcPos(),
                            false/* for_unwinding */);
     WN_INSERT_BlockLast(blk, wn);
+    Mark_temporaries_constructed(orig_wn);
   }
 }
 
@@ -3138,10 +3205,14 @@ WN *WhirlStmtBuilder::ConvertReturnStmt(const ReturnStmt *stmt) {
     BOOL need_eh_region = Check_call_region();
 
     if (retv->getType()->isVoidType()) {
+      WN *block = WhirlBlockUtil::getCurrentBlock();
       if (retw != NULL) {
         Is_True(OPERATOR_is_stmt(WN_operator(retw)), ("not a stmt"));
-        WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), retw);
+        WN_INSERT_BlockLast(block, retw);
       }
+      // return of a void expression: its temporaries, then the locals
+      pop_dtor_for_copy_ctor_stack(block);
+      pop_dtor_call_for_return(block);
       return WGEN_CreateReturn(GetSrcPos());
     }
 
