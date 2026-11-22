@@ -14,10 +14,11 @@ pooled-list allocation-test differences. The first random batch implements
 `shuffle` and unblocks algorithm references, exposing the remaining constexpr
 and move-only `inplace_merge` gaps described below.
 
-Phase 4 still contains substantial new work: atomics,
-threading/synchronization/futures and the rest of regex.
+Phase 4 still contains substantial new work: threading/synchronization/
+futures and the rest of regex.
 The associative and unordered containers, forward_list, the adaptors,
-ratio, chrono, typeindex and scoped_allocator are done (2026-11-21). IRIX n32/big-endian validation and the decision about
+ratio, chrono, typeindex, scoped_allocator and atomic are done
+(2026-11-21/22). IRIX n32/big-endian validation and the decision about
 C++11 runtime-library additions remain open. The phase tables below distinguish
 implemented headers from planned work; unchecked checkbox counts alone omit
 most of that scope.
@@ -214,6 +215,17 @@ test without the library before fixing it in clang2whirl.
   value-initialization) stored one byte at the shared address, overwriting
   a subobject there (a stateful allocator next to `std::less` in `std::set`).
   `compiler-empty-base-copy.pass.cpp`.
+- [x] **Volatile dropped (psclang).** `ConvertType` discarded cv-qualifiers,
+  so volatile loads and stores had no volatile TY: at -O2 a spin loop on a
+  volatile flag loaded it once. Volatile is now kept as the TY_IDX bit, as
+  in the legacy front end. `compiler-volatile-access.pass.cpp`.
+- [x] **`__sync_synchronize` (psclang)** asserted as unsupported; it now
+  lowers to `INTRN_SYNCHRONIZE` between compiler barriers, as wgen does.
+- [ ] **1- and 2-byte `__sync` builtins.** psclang rejects them ("operands
+  other than 4 or 8 bytes"), and the legacy front end's 1-byte
+  `__sync_val_compare_and_swap` returns wrong values on x86-64 (the back
+  end's narrow forms look broken). `<atomic>` avoids them; fix the back end
+  before lowering them in `c2w_builtin.cxx`.
 - [x] **Call result read across a branchy conversion (back end).** At -O2,
   a call's result register could be read after a float-to-unsigned-64
   conversion that CG expands with branches; localization only followed
@@ -627,7 +639,7 @@ remains a WIP port.
 | `<ratio>` | `utilities/ratio` (13) | Done, 13/13. |
 | `<chrono>` | `utilities/time` (269) | Done for C++11/14: clocks via inline `clock_gettime`, `is_steady` from a class-template base (the library binary is C++98). 72/72 (C++11), 75/75 (C++14); the rest are C++17/20. |
 | `<system_error>` | `diagnostics/syserr` (57) | Implemented: errc, categories, codes/conditions, comparisons, hashes and system_error; 56 applicable references pass, one C++17 trait-variable test excluded. Allocation-free exception copies and the modern stream-failure hierarchy are implemented; rebuild clients for the new exception ABI. |
-| `<atomic>` | `atomics` (52) | `__sync` is available. Native `__c11_atomic_*` and `__atomic_*` lowering remains to be implemented in `c2w_builtin.cxx`. |
+| `<atomic>` | `atomics` (52) | Done on `__sync` (every order sequentially consistent; 1/2-byte objects by a CAS on their 4-byte word; other sizes from a spin-lock pool): 50/50 applicable in C++11 and C++14; `trivially_copyable.pass.cpp` waits for `<thread>`. Native `__c11_atomic_*`/`__atomic_*` lowering in `c2w_builtin.cxx` (for weaker orders) remains open. |
 | `<thread>`, `<mutex>`, `<condition_variable>` | `thread` (219) | pthreads; `call_once` |
 | `<future>` | in `thread` | after the three above |
 | `<random>` | `numerics/rand` (493) | All C++11 seed/engine/adapter/distribution APIs, POSIX random_device and shuffle are implemented (Codex). The weighted distribution checkpoint completes the template inventory; earlier fixed-sample higher-moment RUN differences remain open. This is not a whole-header conformance claim. |
