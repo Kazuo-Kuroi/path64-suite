@@ -1276,9 +1276,15 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
         continue;
       }
       if (item.second) {
-        WN *cleanup_call = WN_operator(wn) == OPR_CALL ? wn :
-            ((constructor_cleanup_context || !static_guard_cleanups.empty() ||
-              temporary_guards.find(item.second) != temporary_guards.end()) ? FindCallWn(wn) : NULL);
+        // the temporary this statement stores is not built yet
+        if (WN_operator(wn) == OPR_STID && WN_st_idx(wn) == item.second) {
+          has_cleanup = true;
+          may_cleanup.pop();
+          continue;
+        }
+        // a call anywhere in the statement (the value of a store, say) can
+        // throw with the full-expression's earlier temporaries alive
+        WN *cleanup_call = WN_operator(wn) == OPR_CALL ? wn : FindCallWn(wn);
         if (cleanup_call && WN_operator(cleanup_call) == OPR_CALL &&
             (strcmp(ST_name(WN_st(cleanup_call)), "__cxa_throw") ||
              !static_guard_cleanups.empty())) {
@@ -1286,11 +1292,8 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
           may_cleanup.pop();
           continue;
         }
-        if (WN_operator(wn) == OPR_STID && WN_st_idx(wn) == item.second)
-          has_cleanup = true;
-        else
-          if (has_cleanup)
-            cleanups->push_back(item);
+        if (has_cleanup)
+          cleanups->push_back(item);
       }
       may_cleanup.pop();
     }
@@ -1427,7 +1430,8 @@ WhirlStmtBuilder::Setup_eh_region(WN *wn, SRCPOS spos, bool for_unwinding, bool 
   return region;
 }
 
-void WhirlStmtBuilder::pop_dtor_for_copy_ctor_stack(WN *block, QualType ty, size_t depth) {
+void WhirlStmtBuilder::pop_dtor_for_copy_ctor_stack(WN *block, QualType ty, size_t depth,
+                                                     ST_IDX keep) {
   while (dtor_for_copy_ctor_stack.size() > depth) {
     QualType type = dtor_for_copy_ctor_stack.top().first;
     ST_IDX copy_st = dtor_for_copy_ctor_stack.top().second;
@@ -1440,7 +1444,8 @@ void WhirlStmtBuilder::pop_dtor_for_copy_ctor_stack(WN *block, QualType ty, size
       ty1 = type.getCanonicalType().getTypePtr();
     if (!ty.isNull())
       ty2 = ty.getCanonicalType().getTypePtr();
-    if (ty1 == ty2 && dtor_for_copy_ctor_stack.empty())
+    if (ty1 == ty2 && dtor_for_copy_ctor_stack.empty() &&
+        (keep == ST_IDX_ZERO || keep == copy_st))
       break;  // don't call destructor for the last one for return stmt
 
     WN *call_wn = Emit_cxx_destructor_call(type, copy_st);
@@ -1561,9 +1566,11 @@ void WhirlStmtBuilder::SetEHRegionForCall(WN *blk, WN *wn) {
   Is_True(blk != NULL && WN_operator(blk) == OPR_BLOCK,
           ("invalid block wn"));
 
-  // just return for OPR_REGION
+  // just return for OPR_REGION (made eagerly; the calls in it have run
+  // once the walk is past it)
   if (WN_operator(wn) == OPR_REGION) {
     WN_INSERT_BlockLast(blk, wn);
+    Mark_temporaries_constructed(wn);
     return;
   }
 
@@ -3158,6 +3165,22 @@ WhirlStmtBuilder::ConvertLabelStmt(const LabelStmt *stmt) {
   return wn;
 }
 
+// A return destroys its full-expression's temporaries before the statement's
+// EH-region walk would run, which then saw an empty cleanup stack: regions
+// for the evaluation's calls are made here, while the temporaries are listed.
+void WhirlStmtBuilder::Protect_return_evaluation(WN *block) {
+  if (!(_builder->Lang_CPP() && emit_exceptions && Check_call_region()))
+    return;
+  WN *walked = WN_CreateBlock();
+  for (WN *node = WN_first(block); node != NULL; ) {
+    WN *next = WN_next(node);
+    SetEHRegionForCall(walked, node);
+    node = next;
+  }
+  WN_first(block) = WN_first(walked);
+  WN_last(block) = WN_last(walked);
+}
+
 WN *WhirlStmtBuilder::ConvertReturnStmt(const ReturnStmt *stmt) {
   TRACE_FUNC();
   WN *ret = NULL;
@@ -3189,7 +3212,16 @@ WN *WhirlStmtBuilder::ConvertReturnStmt(const ReturnStmt *stmt) {
               Make_Pointer_Type(object_type), destination.GetLValue(), value));
         }
       }
-      pop_dtor_for_copy_ctor_stack(block, retv->getType());
+      Protect_return_evaluation(block);
+      // Built in the return area: every temporary is destroyed. Copied
+      // from a temporary: only that one is kept (its bytes now belong to the
+      // result); a discarded temporary of the same type is not.
+      if (result.isNone() || (result.isSym() && result.Sym() == result_symbol))
+        pop_dtor_for_copy_ctor_stack(block);
+      else if (result.isSym())
+        pop_dtor_for_copy_ctor_stack(block, retv->getType(), 0, result.Sym());
+      else
+        pop_dtor_for_copy_ctor_stack(block, retv->getType());
       pop_dtor_call_for_return(block);
       return WGEN_CreateReturn(GetSrcPos());
     }
@@ -3210,6 +3242,7 @@ WN *WhirlStmtBuilder::ConvertReturnStmt(const ReturnStmt *stmt) {
         Is_True(OPERATOR_is_stmt(WN_operator(retw)), ("not a stmt"));
         WN_INSERT_BlockLast(block, retw);
       }
+      Protect_return_evaluation(block);
       // return of a void expression: its temporaries, then the locals
       pop_dtor_for_copy_ctor_stack(block);
       pop_dtor_call_for_return(block);
@@ -3275,6 +3308,18 @@ WN *WhirlStmtBuilder::ConvertReturnStmt(const ReturnStmt *stmt) {
     }
 
     WN *cur_blk = WhirlBlockUtil::getCurrentBlock();
+    // A value computed by calls is saved first, so that its calls get EH
+    // regions while the full-expression's temporaries are still listed.
+    const bool save_for_eh =
+      _builder->Lang_CPP() && emit_exceptions && need_eh_region &&
+      WN_operator(retw) != OPR_LDID && WN_operator(retw) != OPR_INTCONST;
+    if (save_for_eh) {
+      WN *tmp_wn = WGEN_StidTemp(ret_ty, retw, ".ret.val");
+      WN_Set_Linenum(tmp_wn, GetSrcPos());
+      WN_INSERT_BlockLast(cur_blk, tmp_wn);
+      retw = WN_Ldid(TY_mtype(ret_ty), WN_offset(tmp_wn), WN_st(tmp_wn), ret_ty);
+    }
+    Protect_return_evaluation(cur_blk);
     // Emit cleanup after evaluating the return expression. Remember where
     // cleanup starts so the value can be saved before any destructor runs.
     WN *before_cleanup = WN_last(cur_blk);
@@ -3282,11 +3327,8 @@ WN *WhirlStmtBuilder::ConvertReturnStmt(const ReturnStmt *stmt) {
     pop_dtor_call_for_return(cur_blk);
     bool has_cleanup = WN_last(cur_blk) != before_cleanup;
 
-    const bool save_for_eh =
-      _builder->Lang_CPP() && emit_exceptions && need_eh_region &&
-      WN_operator(retw) != OPR_LDID;
     const bool save_before_cleanup = has_cleanup && TY_kind(ret_ty) != KIND_STRUCT;
-    if ((save_for_eh || save_before_cleanup) && WN_operator(retw) != OPR_INTCONST) {
+    if (!save_for_eh && save_before_cleanup && WN_operator(retw) != OPR_INTCONST) {
       WN *tmp_wn = WGEN_StidTemp(ret_ty, retw, ".ret.val");
       WN_Set_Linenum(tmp_wn, GetSrcPos());
       if (before_cleanup)

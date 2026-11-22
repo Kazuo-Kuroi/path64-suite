@@ -241,10 +241,17 @@ test without the library before fixing it in clang2whirl.
   (C++98 code too). `std::thread` invokes through such a return, so a
   `packaged_task` passed by value never broke its promise.
   `compiler-void-return-cleanup.pass.cpp`.
-- [ ] **Class prvalue from a comma expression.** `return T (), check (b), T ();`
-  copies the result bitwise and destroys it twice (double free), and never
-  destroys the discarded `T ()`. Found while reducing the temporaries bug;
-  present before it; not yet reduced further.
+- [x] **Class prvalue from a comma expression.** `return T (), check (b), T ();`
+  copied the result bitwise, destroyed it twice (double free) and never
+  destroyed the discarded `T ()`. The comma's right operand now goes to the
+  destination, and a return keeps only the temporary its result was copied
+  from (it kept the last temporary of the return type, whichever it was).
+- [x] **Temporaries leaked when a call in a store or a return throws.**
+  `int v = use (T (), check (b));` had no landing pad for `T ()` (only a
+  statement that is itself a call listed the temporaries), and a return
+  destroyed its temporaries before the EH-region walk, which then saw none.
+  Calls anywhere in a statement now list them, and a return makes its regions
+  before its cleanup. `compiler-comma-temporaries.pass.cpp`.
 - [ ] **Host-compiler link of `compiler-array-length.pass.cpp`.** With
   `--host`, the test's replacement `operator new[](size_t, nothrow_t)`
   collides with the definition in `libstl.a`'s `memory_cpp.o` (multiple

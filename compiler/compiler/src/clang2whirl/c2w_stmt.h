@@ -167,6 +167,7 @@ private:
   void Pop_scope_and_do_cleanups();
 
   void SetEHRegionForCall(WN *blk, WN *wn);
+  void Protect_return_evaluation(WN *block);
 
   WN *ConvertContinueStmt(const clang::ContinueStmt *stmt);
 
@@ -258,8 +259,10 @@ public:
 
   void Do_handlers(INT cleanups = 0);
 
+  // ret_ty: a return of that type keeps the last temporary of it (the one
+  // copied into the result); keep, when known, names that temporary
   void pop_dtor_for_copy_ctor_stack(WN *block, clang::QualType ret_ty = clang::QualType(),
-                                    size_t depth = 0);
+                                    size_t depth = 0, ST_IDX keep = ST_IDX_ZERO);
 
 };
 

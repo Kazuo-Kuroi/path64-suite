@@ -143,6 +143,10 @@ C++98 code as well:
   compile; they asserted in `WN_CreateIstore`.
 * **`return f (...);` in a void function** destroys the argument temporaries
   and the locals; it skipped both.
+* **Class prvalues from a comma expression** are built in the destination;
+  `return T (), f (), T ();` double-freed and leaked.
+* **Temporaries of a store or return whose call throws** are destroyed; they
+  had no landing pad.
 * **Inline-function local statics and guards** coalesce across object files,
   so shared-pointer atomic operations share one lock pool. Inline function
   definitions also use weak external linkage.

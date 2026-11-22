@@ -6718,9 +6718,28 @@ WhirlExprBuilder::ConvertExpr(const Expr *expr, Result dest, BOOL retv) {
     case Expr::BinaryConditionalOperatorClass:
       r = ConvertBinaryConditionalOperator(cast<BinaryConditionalOperator>(expr));
       break;
-    case Expr::BinaryOperatorClass:
-      r = ConvertBinaryOperator(cast<BinaryOperator>(expr), retv);
+    case Expr::BinaryOperatorClass: {
+      const BinaryOperator *bo = cast<BinaryOperator>(expr);
+      if (bo->getOpcode() == clang::BO_Comma && bo->isRValue() &&
+          bo->getType()->isRecordType()) {
+        // a class prvalue: the left operand is discarded, the right one is
+        // built in the destination (or its own temporary), not copied
+        WN *lhs = ConvertToNode(bo->getLHS(), Result::nwNone(), FALSE);
+        if (lhs) {
+          if (WN_operator(lhs) == OPR_COMMA)
+            lhs = WN_kid0(lhs);
+          else if (OPERATOR_is_expression(WN_operator(lhs))) {
+            lhs = WN_CreateEval(lhs);
+            WN_Set_Linenum(lhs, GetSrcPos());
+          }
+          WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), lhs);
+        }
+        r = ConvertExpr(bo->getRHS(), dest, retv);
+        break;
+      }
+      r = ConvertBinaryOperator(bo, retv);
       break;
+    }
     case Expr::CallExprClass:
       r = ConvertCallExpr(cast<CallExpr>(expr), retv, dest);
       break;
