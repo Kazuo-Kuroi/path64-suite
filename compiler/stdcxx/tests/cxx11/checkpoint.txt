@@ -271,7 +271,7 @@ containers/unord
 containers/container.adaptors
 containers/sequences/array
 containers/sequences/vector.bool
-# atomic (trivially_copyable.pass.cpp needs <thread>).
+# atomic.
 atomics/atomics.fences
 atomics/atomics.flag
 atomics/atomics.general
@@ -284,8 +284,17 @@ atomics/atomics.types.generic/bool.pass.cpp
 atomics/atomics.types.generic/cstdint_typedefs.pass.cpp
 atomics/atomics.types.generic/integral.pass.cpp
 atomics/atomics.types.generic/integral_typedefs.pass.cpp
+atomics/atomics.types.generic/trivially_copyable.pass.cpp
 # ratio, chrono, type_index and scoped_allocator_adaptor.
 utilities/allocator.adaptor
 utilities/ratio
 utilities/time
 utilities/type.index
+# Threads: <thread>, <mutex>, <condition_variable>, <shared_mutex>
+# (futures not yet).
+thread/macro.pass.cpp
+thread/thread.condition
+thread/thread.general
+thread/thread.mutex
+thread/thread.req
+thread/thread.threads

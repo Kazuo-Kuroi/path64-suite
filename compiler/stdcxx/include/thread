@@ -1,0 +1,254 @@
+// -*- C++ -*-
+/***************************************************************************
+ *
+ * thread - C++11 threads [thread.threads]
+ *
+ ***************************************************************************
+ *
+ * Licensed to the Apache Software  Foundation (ASF) under one or more
+ * contributor  license agreements.  See  the NOTICE  file distributed
+ * with  this  work  for  additional information  regarding  copyright
+ * ownership.   The ASF  licenses this  file to  you under  the Apache
+ * License, Version  2.0 (the  "License"); you may  not use  this file
+ * except in  compliance with the License.   You may obtain  a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the  License is distributed on an  "AS IS" BASIS,
+ * WITHOUT  WARRANTIES OR CONDITIONS  OF ANY  KIND, either  express or
+ * implied.   See  the License  for  the  specific language  governing
+ * permissions and limitations under the License.
+ *
+ * The interface follows the design of libc++ 8 (University of
+ * Illinois/NCSA or MIT license; see LICENSE-libcxx.txt).
+ *
+ **************************************************************************/
+
+#ifndef _RWSTD_THREAD_INCLUDED
+#define _RWSTD_THREAD_INCLUDED
+
+#include <rw/_defs.h>
+
+#ifdef _RWSTD_CXX11
+
+#include <rw/_c11_mutex_base.h>
+#include <exception>
+#include <functional>
+#include <iosfwd>
+#include <memory>
+#include <tuple>
+
+#include <unistd.h>
+
+#ifndef __STDCPP_THREADS__
+#  define __STDCPP_THREADS__ 1
+#endif
+
+namespace std {
+
+class thread;
+class __rw_thread_id;
+
+namespace this_thread {
+inline __rw_thread_id get_id () noexcept;
+}
+
+// [thread.thread.id]: pthread_t is an integer on the supported systems;
+// 0 is no thread (pthread_self never returns it)
+class __rw_thread_id
+{
+    pthread_t __id;
+
+    explicit __rw_thread_id (pthread_t __i) noexcept : __id (__i) { }
+
+    friend class thread;
+    friend __rw_thread_id this_thread::get_id () noexcept;
+    friend struct hash<__rw_thread_id>;
+
+public:
+    __rw_thread_id () noexcept : __id (0) { }
+
+    friend bool operator== (__rw_thread_id __x, __rw_thread_id __y) noexcept
+    { return __x.__id == __y.__id; }
+    friend bool operator!= (__rw_thread_id __x, __rw_thread_id __y) noexcept
+    { return !(__x == __y); }
+    friend bool operator< (__rw_thread_id __x, __rw_thread_id __y) noexcept
+    { return __x.__id < __y.__id; }
+    friend bool operator<= (__rw_thread_id __x, __rw_thread_id __y) noexcept
+    { return !(__y < __x); }
+    friend bool operator> (__rw_thread_id __x, __rw_thread_id __y) noexcept
+    { return __y < __x; }
+    friend bool operator>= (__rw_thread_id __x, __rw_thread_id __y) noexcept
+    { return !(__x < __y); }
+
+    template <class _CharT, class _Traits>
+    friend basic_ostream<_CharT, _Traits>&
+    operator<< (basic_ostream<_CharT, _Traits>& __os, __rw_thread_id __i)
+    { return __os << __i.__id; }
+};
+
+template <>
+struct hash<__rw_thread_id>
+{
+    typedef __rw_thread_id argument_type;
+    typedef size_t result_type;
+    size_t operator() (__rw_thread_id __i) const noexcept
+    { return hash<pthread_t>()(__i.__id); }
+};
+
+namespace __rw_c11 {
+
+// the callable and its arguments, decay-copied in the creating thread
+template <class _Fp, class... _Args>
+struct __thread_state
+{
+    _Fp __f;
+    tuple<_Args...> __args;
+
+    template <class _Gp, class... _Brgs>
+    explicit __thread_state (_Gp&& __g, _Brgs&&... __b)
+        : __f (std::forward<_Gp>(__g)), __args (std::forward<_Brgs>(__b)...) { }
+
+    template <size_t... _Ip>
+    void __run (__tuple_indices<_Ip...>)
+    {
+        __rw_tt::__invoke (std::move (__f), std::move (std::get<_Ip>(__args))...);
+    }
+
+    // an exception that leaves the thread's function finds no handler
+    // and calls terminate ([thread.thread.constr] 6)
+    static void* __proxy (void* __vp)
+    {
+        unique_ptr<__thread_state> __p (static_cast<__thread_state*>(__vp));
+        __p->__run (typename __make_tuple_indices<sizeof... (_Args)>::type ());
+        return 0;
+    }
+};
+
+}   // namespace __rw_c11
+
+// [thread.thread.class]
+class thread
+{
+    pthread_t __t;
+
+public:
+    typedef __rw_thread_id id;
+    typedef pthread_t native_handle_type;
+
+    thread () noexcept : __t (0) { }
+
+    template <class _Fp, class... _Args, class = typename enable_if<
+        !is_same<typename decay<_Fp>::type, thread>::value>::type>
+    explicit thread (_Fp&& __f, _Args&&... __args)
+    {
+        typedef __rw_c11::__thread_state<typename decay<_Fp>::type,
+                                         typename decay<_Args>::type...> _State;
+        unique_ptr<_State> __p (new _State (std::forward<_Fp>(__f),
+                                            std::forward<_Args>(__args)...));
+        const int __ec = ::pthread_create (&__t, 0, &_State::__proxy, __p.get ());
+        if (__ec) {
+            __t = 0;
+            __rw_c11::__throw_system_error (__ec, "thread constructor failed");
+        }
+        __p.release ();
+    }
+
+    ~thread ()
+    {
+        if (__t != 0)
+            std::terminate ();
+    }
+
+    thread (const thread&) = delete;
+    thread& operator= (const thread&) = delete;
+
+    thread (thread&& __x) noexcept : __t (__x.__t) { __x.__t = 0; }
+    thread& operator= (thread&& __x) noexcept
+    {
+        if (__t != 0)
+            std::terminate ();
+        __t = __x.__t;
+        __x.__t = 0;
+        return *this;
+    }
+
+    void swap (thread& __x) noexcept { std::swap (__t, __x.__t); }
+
+    bool joinable () const noexcept { return __t != 0; }
+
+    void join ()
+    {
+        int __ec = EINVAL;
+        if (__t != 0) {
+            __ec = ::pthread_join (__t, 0);
+            if (__ec == 0)
+                __t = 0;
+        }
+        if (__ec)
+            __rw_c11::__throw_system_error (__ec, "thread::join failed");
+    }
+    void detach ()
+    {
+        int __ec = EINVAL;
+        if (__t != 0) {
+            __ec = ::pthread_detach (__t);
+            if (__ec == 0)
+                __t = 0;
+        }
+        if (__ec)
+            __rw_c11::__throw_system_error (__ec, "thread::detach failed");
+    }
+
+    id get_id () const noexcept { return id (__t); }
+    native_handle_type native_handle () noexcept { return __t; }
+
+    static unsigned hardware_concurrency () noexcept
+    {
+#if defined (_SC_NPROCESSORS_ONLN)
+        const long __n = ::sysconf (_SC_NPROCESSORS_ONLN);
+#elif defined (_SC_NPROC_ONLN)
+        const long __n = ::sysconf (_SC_NPROC_ONLN);   // IRIX
+#else
+        const long __n = 0;
+#endif
+        return __n < 0 ? 0U : unsigned (__n);
+    }
+};
+
+inline void swap (thread& __x, thread& __y) noexcept { __x.swap (__y); }
+
+// [thread.thread.this]
+namespace this_thread {
+
+inline thread::id get_id () noexcept { return thread::id (::pthread_self ()); }
+
+inline void yield () noexcept { ::sched_yield (); }
+
+template <class _Rep, class _Period>
+void sleep_for (const chrono::duration<_Rep, _Period>& __d)
+{
+    if (__d <= __d.zero ())
+        return;
+    timespec __ts = __rw_c11::__to_timespec (__rw_c11::__saturated_ns (__d));
+    while (::nanosleep (&__ts, &__ts) == -1 && errno == EINTR)
+        ;
+}
+
+template <class _Clock, class _Duration>
+void sleep_until (const chrono::time_point<_Clock, _Duration>& __t)
+{
+    for (typename _Clock::time_point __now = _Clock::now (); __now < __t;
+         __now = _Clock::now ())
+        sleep_for (__t - __now);
+}
+
+}   // namespace this_thread
+
+}   // namespace std
+
+#endif   // _RWSTD_CXX11
+
+#endif   // _RWSTD_THREAD_INCLUDED

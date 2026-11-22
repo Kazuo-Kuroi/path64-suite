@@ -39,14 +39,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <rw/_c11_memory_order.h>
 
 namespace std {
 
-// [atomics.order]
-typedef enum memory_order {
-    memory_order_relaxed, memory_order_consume, memory_order_acquire,
-    memory_order_release, memory_order_acq_rel, memory_order_seq_cst
-} memory_order;
+// [atomics.order]: memory_order is in rw/_c11_memory_order.h
 
 template <class _Tp>
 inline _Tp kill_dependency (_Tp __y) noexcept { return __y; }

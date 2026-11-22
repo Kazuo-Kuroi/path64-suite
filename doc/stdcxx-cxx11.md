@@ -48,7 +48,8 @@ the reference for the design. Its test suite is the conformance test.
 | `<ratio>` | `ratio`, SI typedefs, overflow-checked arithmetic and comparisons | ratio: 13/13 |
 | `<chrono>` | `duration`, `time_point`, casts, `system_clock`, `steady_clock` (inline `clock_gettime`), C++14 literals | time: 72/72 (C++11), 75/75 (C++14); the rest are C++17/20 |
 | `<typeindex>` | `type_index`, `hash<type_index>`; inline `type_info::hash_code` | type.index: 10/10 |
-| `<atomic>` | `atomic` (generic, integral, pointer), `atomic_flag`, free functions, fences, typedefs and lock-free macros on `__sync`: sequentially consistent throughout, 1/2-byte objects by a CAS on their aligned word, other sizes from a spin-lock pool | atomics: 50/50 applicable (one test needs `<thread>`) |
+| `<atomic>` | `atomic` (generic, integral, pointer), `atomic_flag`, free functions, fences, typedefs and lock-free macros on `__sync`: sequentially consistent throughout, 1/2-byte objects by a CAS on their aligned word, other sizes from a spin-lock pool | atomics: 51/51 |
+| `<thread>`, `<mutex>`, `<condition_variable>`, `<shared_mutex>` | Header-only on pthreads (`rw/_c11_mutex_base.h`): `thread` and `this_thread`, the four mutexes (timed ones as a flag under a mutex and condition), `lock_guard`, `unique_lock`, variadic `lock`/`try_lock`, `call_once` (one shared lock, exception retry), `condition_variable(_any)`, `notify_all_at_thread_exit` (a pthread-key destructor), C++14 `shared_timed_mutex`/`shared_lock` | thread (without futures): 112/112 (C++11), 143/143 (C++14) |
 | `<scoped_allocator>` | `scoped_allocator_adaptor`: uses-allocator construction through the outermost allocator, piecewise `pair` construction, propagation traits from all allocators | allocator.adaptor: 30/30 |
 | `<cstddef>`, `<cstdint>` | `nullptr_t`, `max_align_t`; `<cstdint>` in C++11 mode | |
 | `<limits>` | constexpr/noexcept numeric limits, lowest/max_digits10, Unicode/cv types and header-defined static-member storage | 34/37 psclang, 37/37 host; three runtime int128 compiler failures |
@@ -75,8 +76,8 @@ test tools in `compiler/stdcxx/tests/cxx11`.
    `basic_string`, `map`/`set`.
 2. Remaining algorithm dependencies (`<random>`) and list-backed insertion coverage.
 3. Streams and bitset additions. Exception handles and nested exceptions are implemented.
-4. New headers: `<thread>`, `<mutex>`,
-   `<condition_variable>`; later `<future>` and the rest of `<regex>`.
+4. New headers: `<future>` and the rest of `<regex>` (`<thread>`,
+   `<mutex>`, `<condition_variable>` and `<shared_mutex>` are done).
 
 ## Compiler bugs found on the way (psclang, fixed)
 
@@ -973,3 +974,23 @@ conversion (a spin loop on a volatile flag never terminated at -O2), and
 `__sync_synchronize` was unimplemented. Both are fixed. The legacy front
 end's 1-byte `__sync` returns wrong values, so the narrow back-end forms
 remain an open compiler item.
+
+### Threads (2026-11-22)
+
+`<thread>`, `<mutex>`, `<condition_variable>` and C++14 `<shared_mutex>` are
+header-only on pthreads, in `rw/_c11_mutex_base.h` (mutex, locks,
+`condition_variable`, the thread-exit list) and the public headers. State
+shared by every translation unit (the `call_once` lock and condition, the
+pthread key whose destructor runs `notify_all_at_thread_exit` work) lives in
+static data members of class templates, because the library binary stays
+C++98. Timed mutexes wait on a condition instead of using
+`pthread_mutex_timedlock`, which IRIX lacks; condition waits time out on
+`system_clock` through `pthread_cond_timedwait` and are measured against
+`steady_clock`, as in libc++.
+
+Including both `<memory>` and `<atomic>` used to fail, because each defined
+`memory_order`; the enum is now in `rw/_c11_memory_order.h`.
+`threads-once-headers.pass.cpp` covers that, concurrent `call_once` whose
+first attempt throws, and `condition_variable_any`. The libc++ thread tests
+(except futures) pass with psclang and with host Clang, repeatedly at -O2. The full check now passes 1881/1881 (C++11) and 1938/1938 (C++14) at
+-O0/-O2; the probes, compiler-rt and ABI checks are unchanged.
