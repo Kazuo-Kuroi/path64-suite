@@ -3585,7 +3585,14 @@ WhirlExprBuilder::EmitCXXConstructCall(const CXXConstructorDecl *decl, Result de
       ty_ptr_idx = Make_Pointer_Type(ty_idx);
     }
     WN *ret;
-    if (decl->isDefaultConstructor()) {
+    if (decl->getParent()->isEmpty()) {
+      // an empty class has no data: nothing is stored (an empty base can
+      // share its address with another subobject, which a 1-byte copy or
+      // clear would overwrite); only the argument is evaluated
+      ret = WN_CreateEval (args.size () == 1 ? args[0].first
+                                             : WN_Intconst (MTYPE_I4, 0));
+    }
+    else if (decl->isDefaultConstructor()) {
       // default constructor
       // clear *this to 0
       Is_True(args.size() == 0, ("default constructor has argument"));

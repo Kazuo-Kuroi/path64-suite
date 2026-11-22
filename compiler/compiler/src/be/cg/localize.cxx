@@ -942,7 +942,11 @@ BB_Reaches_Call_or_Exit( BB *start )
  *  Call_or_Entry_Reaches_BB
  *
  *  Find the first BB containing a CALL (or asm) or an Entry that reaches
- *  <start> by following unique predecessors.
+ *  <start> by following unique predecessors.  A block with several
+ *  predecessors is reached by the call when all of them are: the
+ *  expansion of one WHIRL statement can branch (an unsigned conversion
+ *  from floating point, say) between a call and the use of its result
+ *  register.
  *
  *  If <start> is reached by a call, return the block after the call.
  *  If <start> is reached by an entry, return the entry block.
@@ -950,36 +954,60 @@ BB_Reaches_Call_or_Exit( BB *start )
  * =======================================================================
  */
 static BB *
-Call_or_Entry_Reaches_BB(BB *start)
+Call_or_Entry_Reaches_Preds(BB *bb, INT *count);
+
+// the call or entry reaching <bb>, <bb> itself included
+static BB *
+Call_or_Entry_Reaches_From(BB *bb, INT *count)
 {
-  BB *bb;
-  RID *rid;
+  if (++*count > BB_SEARCH_LIMIT) {
+    DevWarn("Call_or_Entry_Reaches_BB looped too long so give up");
+    return NULL;
+  }
+  RID *rid = BB_rid(bb);
+  if (rid && RID_level(rid) >= RL_CGSCHED)
+    return NULL;
+  if (BB_call(bb) || BB_asm(bb))
+    // for calls, the next block, the return block
+    return BB_next(bb);
+  if (BB_entry(bb))
+    return bb;
+  return Call_or_Entry_Reaches_Preds(bb, count);
+}
+
+// the call or entry reaching all the predecessors of <bb>
+static BB *
+Call_or_Entry_Reaches_Preds(BB *bb, INT *count)
+{
   // can get in situation where preds form infinite loop
   // (there is a succ out of loop, but preds are unique).
   // in that case we could mark as visited to avoid loop,
   // but for simplicity we just give up if looped too many times;
   // should be okay to do so as this means there is no nearby call/entry.
+  BB *pred = BB_Unique_Predecessor(bb);
+  if (pred)
+    return Call_or_Entry_Reaches_From(pred, count);
+  if (BB_preds_len(bb) < 2)
+    return NULL;
+  BB *ans = NULL;
+  BBLIST *item;
+  FOR_ALL_BB_PREDS(bb, item) {
+    BB *r = Call_or_Entry_Reaches_From(BBLIST_item(item), count);
+    if (r == NULL || (ans && r != ans))
+      return NULL;
+    ans = r;
+  }
+  return ans;
+}
+
+static BB *
+Call_or_Entry_Reaches_BB(BB *start)
+{
   INT count = 0;
 
   if (BB_entry( start))
     return start;
-  for (bb = BB_Unique_Predecessor(start); bb; bb = BB_Unique_Predecessor(bb)) {
-    ++count;
-    if (count > BB_SEARCH_LIMIT) {
-	DevWarn("Call_or_Entry_Reaches_BB looped too long so give up");
-	return NULL;
-    }
-    rid = BB_rid(bb);
-    if (rid && RID_level(rid) >= RL_CGSCHED)
-	return NULL;
-    if (BB_call(bb) || BB_entry(bb) || BB_asm(bb)) {
-      // For calls, we want the next block, since that is the return block
-      if (BB_call(bb) || BB_asm(bb))
-	bb = BB_next(bb);
-      return bb;
-    }
-  }
-  return NULL;
+  return Call_or_Entry_Reaches_Preds(start, &count);
 }
 
 /* =======================================================================
