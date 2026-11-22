@@ -292,8 +292,9 @@ WhirlExprBuilder::GenerateIntrinsic(const CallExpr *expr, TY_IDX rtype, INTRINSI
     WN_Set_Call_Default_Flags(intrn);
   }
   unsigned builtin_id=expr->getDirectCallee()->getBuiltinID();
-  bool sync_barriers=builtin_id>=Builtin::BI__sync_fetch_and_add &&
-                     builtin_id<=Builtin::BI__sync_swap_16;
+  bool sync_barriers=(builtin_id>=Builtin::BI__sync_fetch_and_add &&
+                      builtin_id<=Builtin::BI__sync_swap_16) ||
+                     builtin_id==Builtin::BI__sync_synchronize;
   bool value=!is_op && TY_mtype(rtype)!=MTYPE_V && retv;
   if (value || sync_barriers) {
     WN *blk=WN_CreateBlock();
@@ -1024,6 +1025,12 @@ WhirlExprBuilder::ConvertBuiltinExpr(const CallExpr *expr, const FunctionDecl *d
 #endif
 
   case Builtin::BI__sync_synchronize:
+    // a full memory barrier, as the legacy front end's
+    Is_True(expr->getNumArgs() == 0, ("wrong arg num for sync_synchronize"));
+    iopc = INTRN_SYNCHRONIZE;
+    intrinsic_call = TRUE;
+    break;
+
   case Builtin::BI__sync_fetch_and_min:
   case Builtin::BI__sync_fetch_and_max:
   case Builtin::BI__sync_fetch_and_umin:

@@ -2211,10 +2211,17 @@ WhirlTypeBuilder::ConvertType(const Type *type, BOOL incomplete, const Type *rec
 }
 
 TY_IDX WhirlTypeBuilder::ConvertType(QualType qtype, BOOL incomplete) {
-  const Type *type = _builder->Context()->getCanonicalType(qtype).getTypePtr();
+  QualType canon = _builder->Context()->getCanonicalType(qtype);
+  const Type *type = canon.getTypePtr();
   // (debug information for types comes from the declarations that use
   // them, in WhirlDstBuilder)
-  return ConvertType(type, incomplete);
+  TY_IDX ty_idx = ConvertType(type, incomplete);
+  // Path64: keep volatile, a qualifier bit of the TY_IDX as in the legacy
+  // front end; without it the optimizer may hoist or drop volatile loads
+  // and stores (a spin loop on a volatile flag never saw the release).
+  if (canon.isVolatileQualified())
+    Set_TY_is_volatile(ty_idx);
+  return ty_idx;
 }
 
 FLD_IDX
