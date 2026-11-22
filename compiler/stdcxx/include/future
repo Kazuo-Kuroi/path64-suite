@@ -1,0 +1,1063 @@
+// -*- C++ -*-
+/***************************************************************************
+ *
+ * future - C++11 futures [futures]
+ *
+ ***************************************************************************
+ *
+ * Licensed to the Apache Software  Foundation (ASF) under one or more
+ * contributor  license agreements.  See  the NOTICE  file distributed
+ * with  this  work  for  additional information  regarding  copyright
+ * ownership.   The ASF  licenses this  file to  you under  the Apache
+ * License, Version  2.0 (the  "License"); you may  not use  this file
+ * except in  compliance with the License.   You may obtain  a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the  License is distributed on an  "AS IS" BASIS,
+ * WITHOUT  WARRANTIES OR CONDITIONS  OF ANY  KIND, either  express or
+ * implied.   See  the License  for  the  specific language  governing
+ * permissions and limitations under the License.
+ *
+ * The interface and the shared-state design (a reference-counted state
+ * with a mutex and condition; deferred and asynchronous states that run
+ * their function in __execute) follow libc++ 8 (University of
+ * Illinois/NCSA or MIT license; see LICENSE-libcxx.txt). Everything is
+ * inline: the library binary is C++98.
+ *
+ **************************************************************************/
+
+#ifndef _RWSTD_FUTURE_INCLUDED
+#define _RWSTD_FUTURE_INCLUDED
+
+#include <rw/_defs.h>
+
+#ifdef _RWSTD_CXX11
+
+#include <rw/_c11_mutex_base.h>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <system_error>
+#include <thread>
+#include <tuple>
+
+namespace std {
+
+// [futures.overview]
+enum class future_errc
+{
+    future_already_retrieved = 1,
+    promise_already_satisfied,
+    no_state,
+    broken_promise
+};
+
+enum class launch
+{
+    async = 1,
+    deferred = 2,
+    any = async | deferred
+};
+
+constexpr launch operator& (launch __x, launch __y)
+{ return launch (int (__x) & int (__y)); }
+constexpr launch operator| (launch __x, launch __y)
+{ return launch (int (__x) | int (__y)); }
+constexpr launch operator^ (launch __x, launch __y)
+{ return launch (int (__x) ^ int (__y)); }
+constexpr launch operator~ (launch __x)
+{ return launch (~int (__x) & 3); }
+inline launch& operator&= (launch& __x, launch __y) { return __x = __x & __y; }
+inline launch& operator|= (launch& __x, launch __y) { return __x = __x | __y; }
+inline launch& operator^= (launch& __x, launch __y) { return __x = __x ^ __y; }
+
+enum class future_status { ready, timeout, deferred };
+
+template <> struct is_error_code_enum<future_errc> : true_type { };
+
+namespace __rw_c11 {
+
+class __future_error_category : public error_category
+{
+public:
+    const char* name () const noexcept { return "future"; }
+    string message (int __ev) const
+    {
+        switch (future_errc (__ev)) {
+        case future_errc::broken_promise:
+            return "The associated promise has been destructed prior "
+                   "to the associated state becoming ready.";
+        case future_errc::future_already_retrieved:
+            return "The future has already been retrieved from "
+                   "the promise or packaged_task.";
+        case future_errc::promise_already_satisfied:
+            return "The state of the promise has already been set.";
+        case future_errc::no_state:
+            return "Operation not permitted on an object without "
+                   "an associated state.";
+        }
+        return "unspecified future_errc value\n";
+    }
+};
+
+}   // namespace __rw_c11
+
+inline const error_category& future_category () noexcept
+{
+    static __rw_c11::__future_error_category __category;
+    return __category;
+}
+
+inline error_code make_error_code (future_errc __e) noexcept
+{
+    return error_code (int (__e), future_category ());
+}
+
+inline error_condition make_error_condition (future_errc __e) noexcept
+{
+    return error_condition (int (__e), future_category ());
+}
+
+// [futures.future_error]
+class future_error : public logic_error
+{
+    error_code __ec;
+
+public:
+    explicit future_error (error_code __e) : logic_error (__e.message ()), __ec (__e) { }
+    const error_code& code () const noexcept { return __ec; }
+};
+
+template <class _Rp> class future;
+template <class _Rp> class shared_future;
+template <class _Rp> class promise;
+template <class _Fp> class packaged_task;
+
+namespace __rw_c11 {
+
+[[noreturn]] inline void __throw_future_error (future_errc __e)
+{
+    throw future_error (make_error_code (__e));
+}
+
+// [futures.state]: the shared state, reference counted
+class __assoc_sub_state
+{
+protected:
+    exception_ptr __exc;
+    mutable mutex __mut;
+    mutable condition_variable __cv;
+    unsigned __state;
+    long __refs;
+
+    // destroys the state when the last reference goes
+    virtual void __on_zero_shared () noexcept { delete this; }
+
+    void __check_unset () const
+    {
+        if (__has_value ())
+            __throw_future_error (future_errc::promise_already_satisfied);
+    }
+
+    template <class _Lock>
+    void __sub_wait (_Lock& __lk)
+    {
+        if (__state & __ready)
+            return;
+        if (__state & __deferred) {
+            __state &= ~__deferred;
+            __lk.unlock ();
+            __execute ();
+            __lk.lock ();
+        }
+        while (!(__state & __ready))
+            __cv.wait (__lk);
+    }
+
+    struct __ready_at_exit : __at_thread_exit
+    {
+        __assoc_sub_state* __s;
+        explicit __ready_at_exit (__assoc_sub_state* __p) : __s (__p) { __s->__add_shared (); }
+        void __run ()
+        {
+            __s->__make_ready ();
+            __s->__release_shared ();
+        }
+    };
+
+public:
+    enum
+    {
+        __constructed = 1,        // a value is stored (or a void value set)
+        __future_attached = 2,
+        __ready = 4,
+        __deferred = 8            // __execute runs the function on first wait
+    };
+
+    __assoc_sub_state () : __state (0), __refs (1) { }
+    virtual ~__assoc_sub_state () { }
+
+    __assoc_sub_state (const __assoc_sub_state&) = delete;
+    __assoc_sub_state& operator= (const __assoc_sub_state&) = delete;
+
+    void __add_shared () noexcept { __sync_add_and_fetch (&__refs, 1L); }
+    void __release_shared () noexcept
+    {
+        if (__sync_sub_and_fetch (&__refs, 1L) == 0)
+            __on_zero_shared ();
+    }
+    long __use_count () const noexcept
+    {
+        return *static_cast<const volatile long*>(&__refs);
+    }
+
+    void __attach_future ()
+    {
+        lock_guard<mutex> __g (__mut);
+        if (__state & __future_attached)
+            __throw_future_error (future_errc::future_already_retrieved);
+        __add_shared ();
+        __state |= __future_attached;
+    }
+
+    void __set_deferred () { __state |= __deferred; }
+
+    void __make_ready ()
+    {
+        lock_guard<mutex> __g (__mut);
+        __state |= __ready;
+        __cv.notify_all ();
+    }
+
+    bool __has_value () const
+    {
+        return (__state & __constructed) || static_cast<bool>(__exc);
+    }
+
+    // promise destruction without a value ([futures.promise] 7)
+    void __abandon ()
+    {
+        if (!__has_value () && __use_count () > 1)
+            set_exception (make_exception_ptr (
+                future_error (make_error_code (future_errc::broken_promise))));
+    }
+
+    virtual void __execute () { }
+
+    void set_value ()
+    {
+        lock_guard<mutex> __g (__mut);
+        __check_unset ();
+        __state |= __constructed | __ready;
+        __cv.notify_all ();
+    }
+    void set_value_at_thread_exit ()
+    {
+        lock_guard<mutex> __g (__mut);
+        __check_unset ();
+        __state |= __constructed;
+        __thread_exit_key<>::__add (new __ready_at_exit (this));
+    }
+    void set_exception (exception_ptr __p)
+    {
+        lock_guard<mutex> __g (__mut);
+        __check_unset ();
+        __exc = __p;
+        __state |= __ready;
+        __cv.notify_all ();
+    }
+    void set_exception_at_thread_exit (exception_ptr __p)
+    {
+        lock_guard<mutex> __g (__mut);
+        __check_unset ();
+        __exc = __p;
+        __thread_exit_key<>::__add (new __ready_at_exit (this));
+    }
+
+    // the result: future<void>::get and shared_future<void>::get
+    void __get_unique ()
+    {
+        unique_lock<mutex> __lk (__mut);
+        __sub_wait (__lk);
+        if (__exc)
+            rethrow_exception (__exc);
+    }
+    void __get_shared () { __get_unique (); }
+
+    void wait ()
+    {
+        unique_lock<mutex> __lk (__mut);
+        __sub_wait (__lk);
+    }
+    template <class _Clock, class _Duration>
+    future_status wait_until (const chrono::time_point<_Clock, _Duration>& __t)
+    {
+        unique_lock<mutex> __lk (__mut);
+        if (__state & __deferred)
+            return future_status::deferred;
+        while (!(__state & __ready) && _Clock::now () < __t)
+            __cv.wait_until (__lk, __t);
+        return (__state & __ready) ? future_status::ready : future_status::timeout;
+    }
+    template <class _Rep, class _Period>
+    future_status wait_for (const chrono::duration<_Rep, _Period>& __d)
+    {
+        return wait_until (chrono::steady_clock::now () + __d);
+    }
+};
+
+template <class _Rp>
+class __assoc_state : public __assoc_sub_state
+{
+    typename aligned_storage<sizeof (_Rp), alignment_of<_Rp>::value>::type __buf;
+
+    _Rp* __value () { return static_cast<_Rp*>(static_cast<void*>(&__buf)); }
+
+public:
+    __assoc_state () { }
+    ~__assoc_state ()
+    {
+        if (__state & __constructed)
+            __value ()->~_Rp ();
+    }
+
+    template <class _Arg>
+    void set_value (_Arg&& __arg)
+    {
+        lock_guard<mutex> __g (__mut);
+        __check_unset ();
+        ::new (static_cast<void*>(&__buf)) _Rp (std::forward<_Arg>(__arg));
+        __state |= __constructed | __ready;
+        __cv.notify_all ();
+    }
+    template <class _Arg>
+    void set_value_at_thread_exit (_Arg&& __arg)
+    {
+        lock_guard<mutex> __g (__mut);
+        __check_unset ();
+        ::new (static_cast<void*>(&__buf)) _Rp (std::forward<_Arg>(__arg));
+        __state |= __constructed;
+        __thread_exit_key<>::__add (new __ready_at_exit (this));
+    }
+
+    _Rp __get_unique ()
+    {
+        unique_lock<mutex> __lk (__mut);
+        __sub_wait (__lk);
+        if (__exc)
+            rethrow_exception (__exc);
+        return std::move (*__value ());
+    }
+    const _Rp& __get_shared ()
+    {
+        unique_lock<mutex> __lk (__mut);
+        __sub_wait (__lk);
+        if (__exc)
+            rethrow_exception (__exc);
+        return *__value ();
+    }
+};
+
+template <class _Rp>
+class __assoc_state<_Rp&> : public __assoc_sub_state
+{
+    _Rp* __value;
+
+public:
+    __assoc_state () : __value (0) { }
+
+    void set_value (_Rp& __arg)
+    {
+        lock_guard<mutex> __g (__mut);
+        __check_unset ();
+        __value = std::addressof (__arg);
+        __state |= __constructed | __ready;
+        __cv.notify_all ();
+    }
+    void set_value_at_thread_exit (_Rp& __arg)
+    {
+        lock_guard<mutex> __g (__mut);
+        __check_unset ();
+        __value = std::addressof (__arg);
+        __state |= __constructed;
+        __thread_exit_key<>::__add (new __ready_at_exit (this));
+    }
+
+    _Rp& __get_unique ()
+    {
+        unique_lock<mutex> __lk (__mut);
+        __sub_wait (__lk);
+        if (__exc)
+            rethrow_exception (__exc);
+        return *__value;
+    }
+    _Rp& __get_shared () { return __get_unique (); }
+};
+
+template <class _Rp> struct __state_for { typedef __assoc_state<_Rp> type; };
+template <> struct __state_for<void> { typedef __assoc_sub_state type; };
+
+// a state allocated (and freed) by a user's allocator
+template <class _Base, class _Alloc>
+class __alloc_state : public _Base
+{
+    typedef typename allocator_traits<_Alloc>::template rebind_alloc<__alloc_state> _Al;
+    typedef allocator_traits<_Al> _Traits;
+    typedef pointer_traits<typename _Traits::pointer> _Ptraits;
+
+    _Al __a;
+
+    void __on_zero_shared () noexcept
+    {
+        _Al __a2 (std::move (__a));
+        const typename _Traits::pointer __p = _Ptraits::pointer_to (*this);
+        this->~__alloc_state ();
+        _Traits::deallocate (__a2, __p, 1);
+    }
+
+public:
+    explicit __alloc_state (const _Al& __al) : __a (__al) { }
+
+    static _Base* __make (const _Alloc& __alloc)
+    {
+        _Al __al (__alloc);
+        const typename _Traits::pointer __p = _Traits::allocate (__al, 1);
+        try {
+            return ::new (static_cast<void*>(std::addressof (*__p))) __alloc_state (__al);
+        }
+        catch (...) {
+            _Traits::deallocate (__al, __p, 1);
+            throw;
+        }
+    }
+};
+
+// releases a state on scope exit
+template <class _State>
+struct __state_release
+{
+    _State* __s;
+    ~__state_release () { __s->__release_shared (); }
+};
+
+struct __state_tag { };
+
+// sets a state from a callable's result, or from its exception
+template <class _Rp>
+struct __set_result
+{
+    template <class _State, class _Fn>
+    static void __now (_State* __s, _Fn&& __f)
+    { __s->set_value (std::forward<_Fn>(__f)()); }
+    template <class _State, class _Fn>
+    static void __at_exit (_State* __s, _Fn&& __f)
+    { __s->set_value_at_thread_exit (std::forward<_Fn>(__f)()); }
+};
+template <>
+struct __set_result<void>
+{
+    template <class _State, class _Fn>
+    static void __now (_State* __s, _Fn&& __f)
+    {
+        std::forward<_Fn>(__f)();
+        __s->set_value ();
+    }
+    template <class _State, class _Fn>
+    static void __at_exit (_State* __s, _Fn&& __f)
+    {
+        std::forward<_Fn>(__f)();
+        __s->set_value_at_thread_exit ();
+    }
+};
+
+// the common part of future and shared_future
+template <class _Rp>
+class __future_base
+{
+protected:
+    typedef typename __state_for<_Rp>::type _State;
+    _State* __s;
+
+    __future_base () noexcept : __s (0) { }
+    explicit __future_base (_State* __p) noexcept : __s (__p) { }
+    ~__future_base ()
+    {
+        if (__s)
+            __s->__release_shared ();
+    }
+
+    void __swap (__future_base& __x) noexcept { std::swap (__s, __x.__s); }
+
+    _State* __get_state () const
+    {
+        if (!__s)
+            __throw_future_error (future_errc::no_state);
+        return __s;
+    }
+
+public:
+    bool valid () const noexcept { return __s != 0; }
+
+    void wait () const { __get_state ()->wait (); }
+    template <class _Rep, class _Period>
+    future_status wait_for (const chrono::duration<_Rep, _Period>& __d) const
+    { return __get_state ()->wait_for (__d); }
+    template <class _Clock, class _Duration>
+    future_status wait_until (const chrono::time_point<_Clock, _Duration>& __t) const
+    { return __get_state ()->wait_until (__t); }
+};
+
+template <class _Rp> struct __shared_get { typedef const _Rp& type; };
+template <class _Rp> struct __shared_get<_Rp&> { typedef _Rp& type; };
+template <> struct __shared_get<void> { typedef void type; };
+
+}   // namespace __rw_c11
+
+// [futures.unique_future]
+template <class _Rp>
+class future : public __rw_c11::__future_base<_Rp>
+{
+    typedef __rw_c11::__future_base<_Rp> _Base;
+    typedef typename _Base::_State _State;
+
+public:
+    future () noexcept { }
+    // attaches to a state (an internal constructor)
+    future (__rw_c11::__state_tag, _State* __p) : _Base (__p) { __p->__attach_future (); }
+
+    future (future&& __f) noexcept : _Base (__f.__s) { __f.__s = 0; }
+    future& operator= (future&& __f) noexcept
+    {
+        future (std::move (__f)).__swap (*this);
+        return *this;
+    }
+    future (const future&) = delete;
+    future& operator= (const future&) = delete;
+
+    shared_future<_Rp> share () noexcept { return shared_future<_Rp>(std::move (*this)); }
+
+    _Rp get ()
+    {
+        _State* const __p = this->__get_state ();
+        this->__s = 0;
+        __rw_c11::__state_release<_State> __g = { __p };
+        return __p->__get_unique ();
+    }
+
+    template <class> friend class shared_future;
+};
+
+// [futures.shared_future]
+template <class _Rp>
+class shared_future : public __rw_c11::__future_base<_Rp>
+{
+    typedef __rw_c11::__future_base<_Rp> _Base;
+
+public:
+    shared_future () noexcept { }
+    shared_future (const shared_future& __f) noexcept : _Base (__f.__s)
+    {
+        if (this->__s)
+            this->__s->__add_shared ();
+    }
+    shared_future (future<_Rp>&& __f) noexcept : _Base (__f.__s) { __f.__s = 0; }
+    shared_future (shared_future&& __f) noexcept : _Base (__f.__s) { __f.__s = 0; }
+
+    shared_future& operator= (const shared_future& __f)
+    {
+        shared_future (__f).__swap (*this);
+        return *this;
+    }
+    shared_future& operator= (shared_future&& __f) noexcept
+    {
+        shared_future (std::move (__f)).__swap (*this);
+        return *this;
+    }
+
+    typename __rw_c11::__shared_get<_Rp>::type get () const
+    {
+        return this->__get_state ()->__get_shared ();
+    }
+};
+
+namespace __rw_c11 {
+
+// the common part of the promises
+template <class _Rp>
+class __promise_base
+{
+protected:
+    typedef typename __state_for<_Rp>::type _State;
+    _State* __s;
+
+    __promise_base () : __s (new _State) { }
+    template <class _Alloc>
+    __promise_base (allocator_arg_t, const _Alloc& __a)
+        : __s (__alloc_state<_State, _Alloc>::__make (__a)) { }
+    __promise_base (__promise_base&& __p) noexcept : __s (__p.__s) { __p.__s = 0; }
+    ~__promise_base ()
+    {
+        if (__s) {
+            __s->__abandon ();
+            __s->__release_shared ();
+        }
+    }
+
+    _State* __get_state () const
+    {
+        if (!__s)
+            __throw_future_error (future_errc::no_state);
+        return __s;
+    }
+
+public:
+    future<_Rp> get_future ()
+    {
+        return future<_Rp>(__state_tag (), __get_state ());
+    }
+
+    void set_exception (exception_ptr __p) { __get_state ()->set_exception (__p); }
+    void set_exception_at_thread_exit (exception_ptr __p)
+    { __get_state ()->set_exception_at_thread_exit (__p); }
+};
+
+}   // namespace __rw_c11
+
+// [futures.promise]
+template <class _Rp>
+class promise : public __rw_c11::__promise_base<_Rp>
+{
+    typedef __rw_c11::__promise_base<_Rp> _Base;
+
+public:
+    promise () { }
+    template <class _Alloc>
+    promise (allocator_arg_t, const _Alloc& __a) : _Base (allocator_arg, __a) { }
+    promise (promise&& __p) noexcept : _Base (std::move (__p)) { }
+    promise& operator= (promise&& __p) noexcept
+    {
+        promise (std::move (__p)).swap (*this);
+        return *this;
+    }
+    promise (const promise&) = delete;
+    promise& operator= (const promise&) = delete;
+
+    void swap (promise& __p) noexcept { std::swap (this->__s, __p.__s); }
+
+    void set_value (const _Rp& __v) { this->__get_state ()->set_value (__v); }
+    void set_value (_Rp&& __v) { this->__get_state ()->set_value (std::move (__v)); }
+    void set_value_at_thread_exit (const _Rp& __v)
+    { this->__get_state ()->set_value_at_thread_exit (__v); }
+    void set_value_at_thread_exit (_Rp&& __v)
+    { this->__get_state ()->set_value_at_thread_exit (std::move (__v)); }
+};
+
+template <class _Rp>
+class promise<_Rp&> : public __rw_c11::__promise_base<_Rp&>
+{
+    typedef __rw_c11::__promise_base<_Rp&> _Base;
+
+public:
+    promise () { }
+    template <class _Alloc>
+    promise (allocator_arg_t, const _Alloc& __a) : _Base (allocator_arg, __a) { }
+    promise (promise&& __p) noexcept : _Base (std::move (__p)) { }
+    promise& operator= (promise&& __p) noexcept
+    {
+        promise (std::move (__p)).swap (*this);
+        return *this;
+    }
+    promise (const promise&) = delete;
+    promise& operator= (const promise&) = delete;
+
+    void swap (promise& __p) noexcept { std::swap (this->__s, __p.__s); }
+
+    void set_value (_Rp& __v) { this->__get_state ()->set_value (__v); }
+    void set_value_at_thread_exit (_Rp& __v)
+    { this->__get_state ()->set_value_at_thread_exit (__v); }
+};
+
+template <>
+class promise<void> : public __rw_c11::__promise_base<void>
+{
+    typedef __rw_c11::__promise_base<void> _Base;
+
+public:
+    promise () { }
+    template <class _Alloc>
+    promise (allocator_arg_t, const _Alloc& __a) : _Base (allocator_arg, __a) { }
+    promise (promise&& __p) noexcept : _Base (std::move (__p)) { }
+    promise& operator= (promise&& __p) noexcept
+    {
+        promise (std::move (__p)).swap (*this);
+        return *this;
+    }
+    promise (const promise&) = delete;
+    promise& operator= (const promise&) = delete;
+
+    void swap (promise& __p) noexcept { std::swap (this->__s, __p.__s); }
+
+    void set_value () { this->__get_state ()->set_value (); }
+    void set_value_at_thread_exit () { this->__get_state ()->set_value_at_thread_exit (); }
+};
+
+template <class _Rp>
+inline void swap (promise<_Rp>& __x, promise<_Rp>& __y) noexcept { __x.swap (__y); }
+
+template <class _Rp, class _Alloc>
+struct uses_allocator<promise<_Rp>, _Alloc> : true_type { };
+
+namespace __rw_c11 {
+
+// packaged_task's function: type-erased, move-only, allocator-aware
+template <class _Rp, class... _Args>
+struct __pt_base
+{
+    virtual _Rp __call (_Args&&...) = 0;
+    virtual void __destroy () noexcept = 0;
+protected:
+    ~__pt_base () { }
+};
+
+template <class _Fp, class _Alloc, class _Rp, class... _Args>
+class __pt_func : public __pt_base<_Rp, _Args...>
+{
+    typedef typename allocator_traits<_Alloc>::template rebind_alloc<__pt_func> _Al;
+    typedef allocator_traits<_Al> _Traits;
+    typedef pointer_traits<typename _Traits::pointer> _Ptraits;
+
+    _Fp __f;
+    _Al __a;
+
+public:
+    template <class _Gp>
+    __pt_func (_Gp&& __g, const _Al& __al) : __f (std::forward<_Gp>(__g)), __a (__al) { }
+
+    _Rp __call (_Args&&... __args)
+    {
+        return __invoke_r<_Rp>::__call (__f, std::forward<_Args>(__args)...);
+    }
+
+    void __destroy () noexcept
+    {
+        _Al __a2 (std::move (__a));
+        const typename _Traits::pointer __p = _Ptraits::pointer_to (*this);
+        this->~__pt_func ();
+        _Traits::deallocate (__a2, __p, 1);
+    }
+
+    template <class _Gp>
+    static __pt_base<_Rp, _Args...>* __make (_Gp&& __g, const _Alloc& __alloc)
+    {
+        _Al __al (__alloc);
+        const typename _Traits::pointer __p = _Traits::allocate (__al, 1);
+        try {
+            return ::new (static_cast<void*>(std::addressof (*__p)))
+                __pt_func (std::forward<_Gp>(__g), __al);
+        }
+        catch (...) {
+            _Traits::deallocate (__al, __p, 1);
+            throw;
+        }
+    }
+};
+
+}   // namespace __rw_c11
+
+// [futures.task]
+template <class _Rp, class... _Args>
+class packaged_task<_Rp (_Args...)>
+{
+    typedef __rw_c11::__pt_base<_Rp, _Args...> _Func;
+    typedef typename __rw_c11::__state_for<_Rp>::type _State;
+
+    _Func* __f;
+    _State* __s;
+
+    // binds the stored function to the call's arguments
+    struct __bound
+    {
+        _Func* __f;
+        tuple<_Args&&...> __args;
+
+        template <size_t... _Ip>
+        _Rp __run (__rw_c11::__tuple_indices<_Ip...>)
+        {
+            return __f->__call (std::forward<_Args>(std::get<_Ip>(__args))...);
+        }
+        _Rp operator() ()
+        {
+            return __run (typename __rw_c11::__make_tuple_indices<sizeof... (_Args)>::type ());
+        }
+    };
+
+    _State* __check_call () const
+    {
+        if (!__s)
+            __rw_c11::__throw_future_error (future_errc::no_state);
+        if (__s->__has_value ())
+            __rw_c11::__throw_future_error (future_errc::promise_already_satisfied);
+        return __s;
+    }
+
+    void __reset_state ()
+    {
+        if (__s) {
+            __s->__abandon ();
+            __s->__release_shared ();
+        }
+    }
+
+public:
+    typedef _Rp result_type;
+
+    packaged_task () noexcept : __f (0), __s (0) { }
+
+    template <class _Fp, class = typename enable_if<
+        !is_same<typename decay<_Fp>::type, packaged_task>::value>::type>
+    explicit packaged_task (_Fp&& __fn)
+        : __f (__rw_c11::__pt_func<typename decay<_Fp>::type, allocator<int>, _Rp,
+                                   _Args...>::__make (std::forward<_Fp>(__fn), allocator<int>())),
+          __s (0)
+    {
+        try {
+            __s = new _State;
+        }
+        catch (...) {
+            __f->__destroy ();
+            throw;
+        }
+    }
+
+    template <class _Fp, class _Alloc, class = typename enable_if<
+        !is_same<typename decay<_Fp>::type, packaged_task>::value>::type>
+    packaged_task (allocator_arg_t, const _Alloc& __a, _Fp&& __fn)
+        : __f (__rw_c11::__pt_func<typename decay<_Fp>::type, _Alloc, _Rp,
+                                   _Args...>::__make (std::forward<_Fp>(__fn), __a)),
+          __s (0)
+    {
+        try {
+            __s = __rw_c11::__alloc_state<_State, _Alloc>::__make (__a);
+        }
+        catch (...) {
+            __f->__destroy ();
+            throw;
+        }
+    }
+
+    ~packaged_task ()
+    {
+        __reset_state ();
+        if (__f)
+            __f->__destroy ();
+    }
+
+    packaged_task (const packaged_task&) = delete;
+    packaged_task& operator= (const packaged_task&) = delete;
+
+    packaged_task (packaged_task&& __p) noexcept : __f (__p.__f), __s (__p.__s)
+    {
+        __p.__f = 0;
+        __p.__s = 0;
+    }
+    packaged_task& operator= (packaged_task&& __p) noexcept
+    {
+        packaged_task (std::move (__p)).swap (*this);
+        return *this;
+    }
+
+    void swap (packaged_task& __p) noexcept
+    {
+        std::swap (__f, __p.__f);
+        std::swap (__s, __p.__s);
+    }
+
+    bool valid () const noexcept { return __s != 0; }
+
+    future<_Rp> get_future ()
+    {
+        if (!__s)
+            __rw_c11::__throw_future_error (future_errc::no_state);
+        return future<_Rp>(__rw_c11::__state_tag (), __s);
+    }
+
+    void operator() (_Args... __args)
+    {
+        _State* const __p = __check_call ();
+        __bound __b = { __f, tuple<_Args&&...>(std::forward<_Args>(__args)...) };
+        try {
+            __rw_c11::__set_result<_Rp>::__now (__p, __b);
+        }
+        catch (...) {
+            __p->set_exception (current_exception ());
+        }
+    }
+
+    void make_ready_at_thread_exit (_Args... __args)
+    {
+        _State* const __p = __check_call ();
+        __bound __b = { __f, tuple<_Args&&...>(std::forward<_Args>(__args)...) };
+        try {
+            __rw_c11::__set_result<_Rp>::__at_exit (__p, __b);
+        }
+        catch (...) {
+            __p->set_exception_at_thread_exit (current_exception ());
+        }
+    }
+
+    void reset ()
+    {
+        if (!__s)
+            __rw_c11::__throw_future_error (future_errc::no_state);
+        _State* const __n = new _State;
+        __reset_state ();
+        __s = __n;
+    }
+};
+
+template <class _Fp>
+inline void swap (packaged_task<_Fp>& __x, packaged_task<_Fp>& __y) noexcept
+{
+    __x.swap (__y);
+}
+
+template <class _Fp, class _Alloc>
+struct uses_allocator<packaged_task<_Fp>, _Alloc> : true_type { };
+
+namespace __rw_c11 {
+
+// async's callable and arguments, decay-copied
+template <class _Rp, class _Fp, class... _Args>
+struct __async_func
+{
+    _Fp __f;
+    tuple<_Args...> __args;
+
+    template <class _Gp, class... _Brgs>
+    explicit __async_func (_Gp&& __g, _Brgs&&... __b)
+        : __f (std::forward<_Gp>(__g)), __args (std::forward<_Brgs>(__b)...) { }
+
+    template <size_t... _Ip>
+    _Rp __run (__tuple_indices<_Ip...>)
+    {
+        return __invoke_r<_Rp>::__call (std::move (__f), std::move (std::get<_Ip>(__args))...);
+    }
+    _Rp operator() ()
+    {
+        return __run (typename __make_tuple_indices<sizeof... (_Args)>::type ());
+    }
+};
+
+// launch::deferred: the first wait runs the function
+template <class _Rp, class _Fn>
+class __deferred_state : public __state_for<_Rp>::type
+{
+    _Fn __fn;
+
+public:
+    explicit __deferred_state (_Fn&& __f) : __fn (std::move (__f)) { this->__set_deferred (); }
+
+    void __execute ()
+    {
+        try {
+            __set_result<_Rp>::__now (this, __fn);
+        }
+        catch (...) {
+            this->set_exception (current_exception ());
+        }
+    }
+};
+
+// launch::async: a detached thread runs the function; the last release
+// (the future's) waits for it ([futures.async] 5)
+template <class _Rp, class _Fn>
+class __async_state : public __state_for<_Rp>::type
+{
+    _Fn __fn;
+
+    void __on_zero_shared () noexcept
+    {
+        this->wait ();
+        delete this;
+    }
+
+public:
+    explicit __async_state (_Fn&& __f) : __fn (std::move (__f)) { }
+
+    void __execute ()
+    {
+        try {
+            __set_result<_Rp>::__now (this, __fn);
+        }
+        catch (...) {
+            this->set_exception (current_exception ());
+        }
+    }
+
+    static void __thread_main (__async_state* __s) { __s->__execute (); }
+};
+
+template <class _Fp, class... _Args>
+struct __async_result
+{
+    typedef typename __rw_tt::__invoke_result<void, typename decay<_Fp>::type,
+                                              typename decay<_Args>::type...>::type type;
+};
+
+}   // namespace __rw_c11
+
+// [futures.async]
+template <class _Fp, class... _Args>
+future<typename __rw_c11::__async_result<_Fp, _Args...>::type>
+async (launch __policy, _Fp&& __f, _Args&&... __args)
+{
+    typedef typename __rw_c11::__async_result<_Fp, _Args...>::type _Rp;
+    typedef __rw_c11::__async_func<_Rp, typename decay<_Fp>::type,
+                                   typename decay<_Args>::type...> _Fn;
+
+    if (int (__policy) & int (launch::async)) {
+        typedef __rw_c11::__async_state<_Rp, _Fn> _State;
+        unique_ptr<_State> __s (new _State (_Fn (std::forward<_Fp>(__f),
+                                                 std::forward<_Args>(__args)...)));
+        future<_Rp> __r (__rw_c11::__state_tag (), __s.get ());
+        // the future holds a reference now; drop the creator's
+        _State* const __p = __s.release ();
+        __p->__release_shared ();
+        try {
+            thread (&_State::__thread_main, __p).detach ();
+        }
+        catch (...) {
+            // make the state ready, so that __r's release does not wait
+            __p->set_exception (current_exception ());
+            throw;
+        }
+        return __r;
+    }
+    if (int (__policy) & int (launch::deferred)) {
+        typedef __rw_c11::__deferred_state<_Rp, _Fn> _State;
+        unique_ptr<_State> __s (new _State (_Fn (std::forward<_Fp>(__f),
+                                                 std::forward<_Args>(__args)...)));
+        future<_Rp> __r (__rw_c11::__state_tag (), __s.get ());
+        __s.release ()->__release_shared ();
+        return __r;
+    }
+    return future<_Rp>();
+}
+
+template <class _Fp, class... _Args, class = typename enable_if<
+    !is_same<typename decay<_Fp>::type, launch>::value>::type>
+inline future<typename __rw_c11::__async_result<_Fp, _Args...>::type>
+async (_Fp&& __f, _Args&&... __args)
+{
+    return std::async (launch::any, std::forward<_Fp>(__f), std::forward<_Args>(__args)...);
+}
+
+}   // namespace std
+
+#endif   // _RWSTD_CXX11
+
+#endif   // _RWSTD_FUTURE_INCLUDED

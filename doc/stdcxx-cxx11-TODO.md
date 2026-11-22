@@ -14,10 +14,10 @@ pooled-list allocation-test differences. The first random batch implements
 `shuffle` and unblocks algorithm references, exposing the remaining constexpr
 and move-only `inplace_merge` gaps described below.
 
-Phase 4 still contains substantial new work: futures and the rest of regex.
+Phase 4 still contains substantial new work: the rest of regex.
 The associative and unordered containers, forward_list, the adaptors,
 ratio, chrono, typeindex, scoped_allocator, atomic, thread, mutex,
-condition_variable and shared_mutex are done (2026-11-21/22). IRIX n32/big-endian validation and the decision about
+condition_variable, shared_mutex and future are done (2026-11-21/22). IRIX n32/big-endian validation and the decision about
 C++11 runtime-library additions remain open. The phase tables below distinguish
 implemented headers from planned work; unchecked checkbox counts alone omit
 most of that scope.
@@ -225,6 +225,32 @@ test without the library before fixing it in clang2whirl.
   `__sync_val_compare_and_swap` returns wrong values on x86-64 (the back
   end's narrow forms look broken). `<atomic>` avoids them; fix the back end
   before lowering them in `c2w_builtin.cxx`.
+- [x] **Unconstructed temporaries destroyed on unwind.** Cleanup lists are
+  built after the whole full-expression, so every temporary was in every
+  call's list, including the call that constructs it: `f = make ()` whose
+  `make` throws destroyed the never-built result (a moved-from `promise`'s
+  `get_future`). A temporary whose constructing call is known (its first
+  argument is the temporary's address) now stays out of the lists until the
+  EH-region walk has passed that call. `compiler-unconstructed-temporary.pass.cpp`.
+- [x] **Aggregate member from a constructor call.** `S s = { W (x) };` (an
+  elided move of a materialized temporary) asserted "Bad return type in
+  WN_CreateIstore": the member was built in place, then stored over with
+  its own address. `compiler-aggregate-elided-member.pass.cpp`.
+- [x] **`return f (...);` in a void function** skipped every cleanup: neither
+  the call's argument temporaries nor the function's locals were destroyed
+  (C++98 code too). `std::thread` invokes through such a return, so a
+  `packaged_task` passed by value never broke its promise.
+  `compiler-void-return-cleanup.pass.cpp`.
+- [ ] **Class prvalue from a comma expression.** `return T (), check (b), T ();`
+  copies the result bitwise and destroys it twice (double free), and never
+  destroys the discarded `T ()`. Found while reducing the temporaries bug;
+  present before it; not yet reduced further.
+- [ ] **Host-compiler link of `compiler-array-length.pass.cpp`.** With
+  `--host`, the test's replacement `operator new[](size_t, nothrow_t)`
+  collides with the definition in `libstl.a`'s `memory_cpp.o` (multiple
+  definition at -O0; at -O2 the test asserts). psclang links and passes.
+  Not caused by the thread/future work; replacement operators may need
+  their own object files in `src/memory.cpp`.
 - [x] **Call result read across a branchy conversion (back end).** At -O2,
   a call's result register could be read after a float-to-unsigned-64
   conversion that CG expands with branches; localization only followed
@@ -640,7 +666,7 @@ remains a WIP port.
 | `<system_error>` | `diagnostics/syserr` (57) | Implemented: errc, categories, codes/conditions, comparisons, hashes and system_error; 56 applicable references pass, one C++17 trait-variable test excluded. Allocation-free exception copies and the modern stream-failure hierarchy are implemented; rebuild clients for the new exception ABI. |
 | `<atomic>` | `atomics` (52) | Done on `__sync` (every order sequentially consistent; 1/2-byte objects by a CAS on their 4-byte word; other sizes from a spin-lock pool): 51/51 in C++11 and C++14. Native `__c11_atomic_*`/`__atomic_*` lowering in `c2w_builtin.cxx` (for weaker orders) remains open. |
 | `<thread>`, `<mutex>`, `<condition_variable>`, `<shared_mutex>` | `thread` except `futures` (151) | Done, header-only on pthreads: 112/112 (C++11), 143/143 (C++14; `shared_timed_mutex`, `shared_lock`); the rest are C++17. Timed mutexes are a flag under a mutex and condition (IRIX has no `pthread_mutex_timedlock`); `call_once` and the thread-exit list keep their state in class-template statics (the library binary is C++98). |
-| `<future>` | `thread/futures` (77) | Next: `promise`, `future`, `shared_future`, `packaged_task`, `async`; `set_value_at_thread_exit` reuses the thread-exit list in `rw/_c11_mutex_base.h`. |
+| `<future>` | `thread/futures` (77) | Done, header-only: 66/66 in C++11 and C++14 (the rest are `.fail.cpp`). A reference-counted shared state (allocator-aware for `promise` and `packaged_task`), deferred and asynchronous states that run their function in `__execute`, a type-erased move-only `packaged_task` function; `*_at_thread_exit` use the thread-exit list in `rw/_c11_mutex_base.h`. Three psclang bugs fixed on the way (see the compiler list). |
 | `<random>` | `numerics/rand` (493) | All C++11 seed/engine/adapter/distribution APIs, POSIX random_device and shuffle are implemented (Codex). The weighted distribution checkpoint completes the template inventory; earlier fixed-sample higher-moment RUN differences remain open. This is not a whole-header conformance claim. |
 | `<regex>` | `re` (167) | In progress (Codex): constants, errors, traits, capture/results formatting and an initial ECMAScript search/match kernel. regex_iterator and regex_replace are implemented. Other grammar modes, lookahead and token iterators remain open. |
 | `<typeindex>` | `utilities/type.index` (10) | Done, 10/10; `type_info::hash_code` is inline in `<typeinfo>`. |

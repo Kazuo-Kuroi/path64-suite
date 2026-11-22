@@ -50,6 +50,7 @@ the reference for the design. Its test suite is the conformance test.
 | `<typeindex>` | `type_index`, `hash<type_index>`; inline `type_info::hash_code` | type.index: 10/10 |
 | `<atomic>` | `atomic` (generic, integral, pointer), `atomic_flag`, free functions, fences, typedefs and lock-free macros on `__sync`: sequentially consistent throughout, 1/2-byte objects by a CAS on their aligned word, other sizes from a spin-lock pool | atomics: 51/51 |
 | `<thread>`, `<mutex>`, `<condition_variable>`, `<shared_mutex>` | Header-only on pthreads (`rw/_c11_mutex_base.h`): `thread` and `this_thread`, the four mutexes (timed ones as a flag under a mutex and condition), `lock_guard`, `unique_lock`, variadic `lock`/`try_lock`, `call_once` (one shared lock, exception retry), `condition_variable(_any)`, `notify_all_at_thread_exit` (a pthread-key destructor), C++14 `shared_timed_mutex`/`shared_lock` | thread (without futures): 112/112 (C++11), 143/143 (C++14) |
+| `<future>` | `promise`, `future`, `shared_future`, `packaged_task`, `async` (async and deferred), `future_error`/`future_category`; reference-counted shared states, allocator-aware for `promise` and `packaged_task` | futures: 66/66 |
 | `<scoped_allocator>` | `scoped_allocator_adaptor`: uses-allocator construction through the outermost allocator, piecewise `pair` construction, propagation traits from all allocators | allocator.adaptor: 30/30 |
 | `<cstddef>`, `<cstdint>` | `nullptr_t`, `max_align_t`; `<cstdint>` in C++11 mode | |
 | `<limits>` | constexpr/noexcept numeric limits, lowest/max_digits10, Unicode/cv types and header-defined static-member storage | 34/37 psclang, 37/37 host; three runtime int128 compiler failures |
@@ -76,8 +77,8 @@ test tools in `compiler/stdcxx/tests/cxx11`.
    `basic_string`, `map`/`set`.
 2. Remaining algorithm dependencies (`<random>`) and list-backed insertion coverage.
 3. Streams and bitset additions. Exception handles and nested exceptions are implemented.
-4. New headers: `<future>` and the rest of `<regex>` (`<thread>`,
-   `<mutex>`, `<condition_variable>` and `<shared_mutex>` are done).
+4. New headers: the rest of `<regex>` (`<thread>`, `<mutex>`,
+   `<condition_variable>`, `<shared_mutex>` and `<future>` are done).
 
 ## Compiler bugs found on the way (psclang, fixed)
 
@@ -136,6 +137,12 @@ C++98 code as well:
 * **Nontrivial return values** use the hidden return pointer convention.
 * **Out-of-line methods, vtables and thunks** export their ABI entry points.
 * **Template static members** instantiate definitions through Sema.
+* **Unconstructed temporaries** are not destroyed when their constructing
+  call (or an earlier one) throws.
+* **Aggregate members initialized by a constructor call** (`{ W (x) }`)
+  compile; they asserted in `WN_CreateIstore`.
+* **`return f (...);` in a void function** destroys the argument temporaries
+  and the locals; it skipped both.
 * **Inline-function local statics and guards** coalesce across object files,
   so shared-pointer atomic operations share one lock pool. Inline function
   definitions also use weak external linkage.
@@ -992,5 +999,17 @@ Including both `<memory>` and `<atomic>` used to fail, because each defined
 `memory_order`; the enum is now in `rw/_c11_memory_order.h`.
 `threads-once-headers.pass.cpp` covers that, concurrent `call_once` whose
 first attempt throws, and `condition_variable_any`. The libc++ thread tests
-(except futures) pass with psclang and with host Clang, repeatedly at -O2. The full check now passes 1881/1881 (C++11) and 1938/1938 (C++14) at
+(except futures) pass with psclang and with host Clang, repeatedly at -O2.
+
+`<future>` (2026-11-22) adds a reference-counted shared state with a
+mutex and condition (allocator-aware for `promise` and `packaged_task`),
+deferred and asynchronous states that run their function in `__execute`
+(the future from `async` waits in its last release), and a type-erased,
+move-only `packaged_task` function. `futures`: 66/66 in C++11 and C++14.
+It found three psclang bugs, now fixed: unconstructed temporaries destroyed
+by the landing pad of the call that constructs them, aggregate members
+built by a constructor call asserting in `WN_CreateIstore`, and
+`return f (...);` in a void function skipping all cleanups. The full check
+passes 1950/1950 (C++11) and 2007/2007 (C++14) at -O0/-O2; the probes,
+compiler-rt and ABI checks are unchanged. The full check now passes 1881/1881 (C++11) and 1938/1938 (C++14) at
 -O0/-O2; the probes, compiler-rt and ABI checks are unchanged.

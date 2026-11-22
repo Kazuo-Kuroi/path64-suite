@@ -290,8 +290,8 @@ utilities/allocator.adaptor
 utilities/ratio
 utilities/time
 utilities/type.index
-# Threads: <thread>, <mutex>, <condition_variable>, <shared_mutex>
-# (futures not yet).
+# Threads: <thread>, <mutex>, <condition_variable>, <shared_mutex>, <future>.
+thread/futures
 thread/macro.pass.cpp
 thread/thread.condition
 thread/thread.general
