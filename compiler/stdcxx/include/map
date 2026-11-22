@@ -43,6 +43,12 @@
 #ifndef _RWSTD_MAP_INCLUDED
 #define _RWSTD_MAP_INCLUDED
 
+#include <rw/_defs.h>
+
+#ifdef _RWSTD_CXX11
+#  include <rw/_c11_map.h>
+#else   // !_RWSTD_CXX11
+
 
 #include <rw/_allocator.h>   // for allocator
 #include <rw/_funcbase.h>    // for less
@@ -624,5 +630,7 @@ void swap (multimap<_Key, _TypeT, _Compare, _Allocator> &__x,
 
 }   // namespace std
 
+
+#endif   // _RWSTD_CXX11
 
 #endif   // _RWSTD_MAP_INCLUDED

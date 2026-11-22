@@ -6,7 +6,7 @@ This file lists what is left, for anyone who wants to take a piece. Put
 your name on an item before you start, and tick it off (or update the
 numbers) in the same change that does it.
 
-## Remaining scope (2026-11-20)
+## Remaining scope (2026-11-21)
 
 The TODO is not nearly complete as a whole. Most Phase 1–3 implementation
 items are checked off, with recorded tuple/vector reference limitations and
@@ -14,9 +14,10 @@ pooled-list allocation-test differences. The first random batch implements
 `shuffle` and unblocks algorithm references, exposing the remaining constexpr
 and move-only `inplace_merge` gaps described below.
 
-Phase 4 still contains substantial new work: forward/unordered containers,
-ratio/chrono, atomics, threading/synchronization/futures, random, regex,
-typeindex and scoped allocators. IRIX n32/big-endian validation and the decision about
+Phase 4 still contains substantial new work: atomics,
+threading/synchronization/futures and the rest of regex.
+The associative and unordered containers, forward_list, the adaptors,
+ratio, chrono, typeindex and scoped_allocator are done (2026-11-21). IRIX n32/big-endian validation and the decision about
 C++11 runtime-library additions remain open. The phase tables below distinguish
 implemented headers from planned work; unchecked checkbox counts alone omit
 most of that scope.
@@ -209,6 +210,16 @@ excluded from each denominator. `PR31384` is the sole remaining run failure.
 
 These fail with psclang and pass with `--host`. Reduce each one to a small
 test without the library before fixing it in clang2whirl.
+- [x] **Copying an empty class with an empty base.** The trivial copy (or
+  value-initialization) stored one byte at the shared address, overwriting
+  a subobject there (a stateful allocator next to `std::less` in `std::set`).
+  `compiler-empty-base-copy.pass.cpp`.
+- [x] **Call result read across a branchy conversion (back end).** At -O2,
+  a call's result register could be read after a float-to-unsigned-64
+  conversion that CG expands with branches; localization only followed
+  unique predecessors back to the call and asserted. It now accepts a merge
+  block all of whose predecessors reach the same call (`be/cg/localize.cxx`).
+  Seen in an unordered container's rehash; `compiler-call-result-branch.pass.cpp`.
 - [x] (Codex) **`std::function` from lambdas and functors.** Placement-new
   destinations preserve the allocation pointer type, including member pointers.
 - [x] (Codex) **`std::function` small-buffer assignment.** Conditional
@@ -369,8 +380,8 @@ Construct elements with `allocator_traits<A>::construct`, so that
 | vector\<bool\> | `vector` | `containers/sequences/vector.bool` (44) |
 | deque | `deque`, `deque.ipp` | `containers/sequences/deque` (64) |
 | list | `list`, `list.ipp` | `containers/sequences/list` (63) |
-| map, multimap, set, multiset | `map`, `set`, `rw/_tree.h` | `containers/associative` (246) |
-| stack, queue, priority_queue | `stack`, `queue` | `containers/container.adaptors` (99) |
+| map, multimap, set, multiset | `map`, `set`, `rw/_c11_tree.h` | `containers/associative` (246): done, 220/220 in C++14, 202/202 + 10 C++11 XFAIL in C++11 |
+| stack, queue, priority_queue | `stack`, `queue`, `rw/_c11_adaptors.h` | `containers/container.adaptors` (99): done, 96/96 |
 | basic_string | `string`, `string.ipp` | `strings/basic.string` (217) |
 
 `basic_string` is reference-counted (copy-on-write) in stdcxx. C++11
@@ -611,18 +622,18 @@ remains a WIP port.
 
 | Header | libc++ tests | Notes |
 |---|---|---|
-| `<forward_list>` | `containers/sequences/forwardlist` (67) | |
-| `<unordered_map>`, `<unordered_set>` | `containers/unord` (329) | needs `hash<string>` |
-| `<ratio>` | `utilities/ratio` (13) | header-only, easy start |
-| `<chrono>` | `utilities/time` (269) | clocks via `clock_gettime` (inline) |
+| `<forward_list>` | `containers/sequences/forwardlist` (67) | Done: `rw/_c11_forward_list.h`, 64/64 in C++11 and C++14 (three C++17/20 tests excluded). |
+| `<unordered_map>`, `<unordered_set>` | `containers/unord` (329) | Done: `rw/_c11_hashtable.h` (libc++'s layout: one list, buckets point before their first node), 303/303 in C++11 and C++14. |
+| `<ratio>` | `utilities/ratio` (13) | Done, 13/13. |
+| `<chrono>` | `utilities/time` (269) | Done for C++11/14: clocks via inline `clock_gettime`, `is_steady` from a class-template base (the library binary is C++98). 72/72 (C++11), 75/75 (C++14); the rest are C++17/20. |
 | `<system_error>` | `diagnostics/syserr` (57) | Implemented: errc, categories, codes/conditions, comparisons, hashes and system_error; 56 applicable references pass, one C++17 trait-variable test excluded. Allocation-free exception copies and the modern stream-failure hierarchy are implemented; rebuild clients for the new exception ABI. |
 | `<atomic>` | `atomics` (52) | `__sync` is available. Native `__c11_atomic_*` and `__atomic_*` lowering remains to be implemented in `c2w_builtin.cxx`. |
 | `<thread>`, `<mutex>`, `<condition_variable>` | `thread` (219) | pthreads; `call_once` |
 | `<future>` | in `thread` | after the three above |
 | `<random>` | `numerics/rand` (493) | All C++11 seed/engine/adapter/distribution APIs, POSIX random_device and shuffle are implemented (Codex). The weighted distribution checkpoint completes the template inventory; earlier fixed-sample higher-moment RUN differences remain open. This is not a whole-header conformance claim. |
 | `<regex>` | `re` (167) | In progress (Codex): constants, errors, traits, capture/results formatting and an initial ECMAScript search/match kernel. regex_iterator and regex_replace are implemented. Other grammar modes, lookahead and token iterators remain open. |
-| `<typeindex>` | `utilities/type.index` (10) | small |
-| `<scoped_allocator>` | `utilities/allocator.adaptor` (30) | |
+| `<typeindex>` | `utilities/type.index` (10) | Done, 10/10; `type_info::hash_code` is inline in `<typeinfo>`. |
+| `<scoped_allocator>` | `utilities/allocator.adaptor` (30) | Done, 30/30 in C++11 and C++14. |
 | `<codecvt>` | `localization/locale.stdcvt` (24) | Implemented: original `codecvt_utf8`, `codecvt_utf16`, `codecvt_utf8_utf16`; 24/24 references pass with both compilers. |
 | `<cuchar>` | | |
 

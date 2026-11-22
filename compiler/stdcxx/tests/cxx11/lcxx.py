@@ -16,7 +16,7 @@ utilities/tuple) or absolute.
 Results: PASS, COMPILE (does not compile), RUN (fails or crashes),
 TIMEOUT, UNSUPPORTED (libc++'s UNSUPPORTED/REQUIRES markers exclude it for
 this -std), XFAIL (libc++ marks it XFAIL for clang-3 or clang-4, as
-psclang is Clang 4.0.1).
+psclang is Clang 4.0.1, or for this -std).
 """
 import argparse, concurrent.futures as cf, json, os, re, shlex, signal, subprocess, tempfile
 
@@ -53,18 +53,20 @@ def unsupported(src, std):
             return True
     return False
 
-def xfail(src):
+def xfail(src, std):
+    """libc++ expects a failure: for clang-3 or clang-4 (psclang is Clang
+    4.0.1), or for this -std (for example C++14 features tested in C++11)."""
     head = open(src, errors="replace").read(4000)
     for m in re.finditer(r"//\s*XFAIL:(.*)", head):
         items = [x.strip() for x in m.group(1).split(",")]
-        if "clang-4" in items or "clang-3" in items:
+        if "clang-4" in items or "clang-3" in items or std in items:
             return True
     return False
 
 def run_one(a, src, work):
     rel = os.path.relpath(src, a.tests)
     st, msg = run_one0(a, src, rel, work)
-    if xfail(src) and st not in ("PASS", "UNSUPPORTED"):
+    if xfail(src, a.std) and st not in ("PASS", "UNSUPPORTED"):
         st = "XFAIL"
     return rel, st, msg
 

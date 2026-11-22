@@ -43,6 +43,12 @@
 #ifndef _RWSTD_QUEUE_INCLUDED
 #define _RWSTD_QUEUE_INCLUDED
 
+#include <rw/_defs.h>
+
+#ifdef _RWSTD_CXX11
+#  include <rw/_c11_queue.h>
+#else   // !_RWSTD_CXX11
+
 #include <deque>
 #include <functional>
 #include <vector>
@@ -235,5 +241,7 @@ public:
 
 }   // namespace std
 
+
+#endif   // _RWSTD_CXX11
 
 #endif   // _RWSTD_QUEUE_INCLUDED

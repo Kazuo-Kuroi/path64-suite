@@ -263,3 +263,16 @@ language.support/support.limits/limits/numeric.limits.members/traps.pass.cpp
 language.support/support.limits/limits/numeric.limits/default.pass.cpp
 language.support/support.limits/limits/numeric.special/nothing_to_do.pass.cpp
 language.support/support.limits/limits/round.style/check_values.pass.cpp
+# Containers: the C++11 associative (red-black tree) and unordered (hash
+# table) containers, forward_list, the adaptors, array and vector<bool>.
+containers/associative
+containers/sequences/forwardlist
+containers/unord
+containers/container.adaptors
+containers/sequences/array
+containers/sequences/vector.bool
+# ratio, chrono, type_index and scoped_allocator_adaptor.
+utilities/allocator.adaptor
+utilities/ratio
+utilities/time
+utilities/type.index

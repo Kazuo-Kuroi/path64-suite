@@ -43,6 +43,12 @@
 #ifndef _RWSTD_SET_INCLUDED
 #define _RWSTD_SET_INCLUDED
 
+#include <rw/_defs.h>
+
+#ifdef _RWSTD_CXX11
+#  include <rw/_c11_set.h>
+#else   // !_RWSTD_CXX11
+
 
 #include <rw/_allocator.h>  // for allocator
 #include <rw/_funcbase.h>   // for less
@@ -581,5 +587,7 @@ void swap (multiset<_Key,_Compare,_Allocator>& __a,
 
 }   // namespace std
 
+
+#endif   // _RWSTD_CXX11
 
 #endif   // _RWSTD_SET_INCLUDED

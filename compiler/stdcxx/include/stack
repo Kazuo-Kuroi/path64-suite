@@ -43,6 +43,12 @@
 #ifndef _RWSTD_STACK_INCLUDED
 #define _RWSTD_STACK_INCLUDED
 
+#include <rw/_defs.h>
+
+#ifdef _RWSTD_CXX11
+#  include <rw/_c11_stack.h>
+#else   // !_RWSTD_CXX11
+
 #include <deque>
 #include <rw/_defs.h>
 
@@ -160,5 +166,7 @@ inline bool operator<= (const stack<_TypeT, _Container> &__x,
 
 
 }   // namespace std
+
+#endif   // _RWSTD_CXX11
 
 #endif   // _RWSTD_STACK_INCLUDED

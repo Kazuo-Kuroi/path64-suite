@@ -32,6 +32,9 @@
 
 #include <exception>
 #include <rw/_defs.h>
+#ifdef _RWSTD_CXX11
+#  include <cstddef>   // size_t, for hash_code
+#endif
 
 
 #ifndef _RWSTD_NO_STD_TYPE_INFO
@@ -73,6 +76,23 @@ public:
     _RWSTD_EXPORT bool operator== (const type_info&) const;
 
     _RWSTD_EXPORT bool operator!= (const type_info&) const;
+
+#ifdef _RWSTD_CXX11
+    // [type.info] 7: C++11; inline and not virtual (the layout and the
+    // runtime library do not change): FNV-1a of the name, which equal
+    // type_infos share
+    size_t hash_code () const noexcept
+    {
+        const unsigned char* __c = reinterpret_cast<const unsigned char*>(name ());
+        size_t __h = sizeof (size_t) == 8 ? size_t (14695981039346656037ULL)
+                                          : size_t (2166136261U);
+        const size_t __p = sizeof (size_t) == 8 ? size_t (1099511628211ULL)
+                                                : size_t (16777619U);
+        for (; *__c; ++__c)
+            __h = (__h ^ *__c) * __p;
+        return __h;
+    }
+#endif   // _RWSTD_CXX11
 
 protected:
 

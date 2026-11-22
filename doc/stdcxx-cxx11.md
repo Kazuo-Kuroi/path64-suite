@@ -41,6 +41,14 @@ the reference for the design. Its test suite is the conformance test.
 | `<numeric>` | `iota`, move assignment in adjacent differences, safe inner-product iterator increments | numeric.ops: 9/9 applicable tests |
 | `<exception>` | Exception handles, current/make/rethrow operations, nested exceptions, handler getters | propagation/nested: 10/10; original ownership/catch checks: 2/2 |
 | `<array>` | `array` | array: 27/27 |
+| `<map>`, `<set>` | Header-only red-black tree (`rw/_c11_tree.h`): allocator-aware nodes, POCCA/POCMA/POCS, piecewise moves of `pair<const K, V>`, libc++-style key extraction (no allocation for duplicate inserts), hints, C++14 transparent lookup | associative: 202/202 + 10 C++11 XFAIL (C++11), 220/220 (C++14) |
+| `<unordered_map>`, `<unordered_set>` | Hash table (`rw/_c11_hashtable.h`) after libc++'s layout: one singly-linked list, each bucket pointing to the node before its first; prime or power-of-two bucket counts; local iterators; hash policy; `operator==` by equal-key groups | unord: 303/303 |
+| `<forward_list>` | Header-only `forward_list` (`rw/_c11_forward_list.h`): links without values so `T` may be incomplete, chains built apart for exception safety, node-reusing `assign`, stable merge sort, aliasing-safe `remove`/`unique` | forwardlist: 64/64 |
+| `<stack>`, `<queue>` | C++11 adaptors (`rw/_c11_adaptors.h`, `_c11_stack.h`, `_c11_queue.h`): container moves, allocator-extended constructors, `emplace`, `swap`, `uses_allocator` | container.adaptors: 96/96 |
+| `<ratio>` | `ratio`, SI typedefs, overflow-checked arithmetic and comparisons | ratio: 13/13 |
+| `<chrono>` | `duration`, `time_point`, casts, `system_clock`, `steady_clock` (inline `clock_gettime`), C++14 literals | time: 72/72 (C++11), 75/75 (C++14); the rest are C++17/20 |
+| `<typeindex>` | `type_index`, `hash<type_index>`; inline `type_info::hash_code` | type.index: 10/10 |
+| `<scoped_allocator>` | `scoped_allocator_adaptor`: uses-allocator construction through the outermost allocator, piecewise `pair` construction, propagation traits from all allocators | allocator.adaptor: 30/30 |
 | `<cstddef>`, `<cstdint>` | `nullptr_t`, `max_align_t`; `<cstdint>` in C++11 mode | |
 | `<limits>` | constexpr/noexcept numeric limits, lowest/max_digits10, Unicode/cv types and header-defined static-member storage | 34/37 psclang, 37/37 host; three runtime int128 compiler failures |
 | `<cmath>` | C99 functions and suffixed forms, arithmetic overloads, boolean classification and comparison predicates | c.math: 3/3 |
@@ -66,10 +74,8 @@ test tools in `compiler/stdcxx/tests/cxx11`.
    `basic_string`, `map`/`set`.
 2. Remaining algorithm dependencies (`<random>`) and list-backed insertion coverage.
 3. Streams and bitset additions. Exception handles and nested exceptions are implemented.
-4. New headers: `<forward_list>`, `<unordered_map>`, `<unordered_set>`,
-   `<ratio>`, `<chrono>`, `<system_error>`, `<atomic>`, `<thread>`,
-   `<mutex>`, `<condition_variable>`, `<random>`; later `<future>`,
-   `<regex>`, `<codecvt>`, `<scoped_allocator>`, `<typeindex>`.
+4. New headers: `<atomic>`, `<thread>`, `<mutex>`,
+   `<condition_variable>`; later `<future>` and the rest of `<regex>`.
 
 ## Compiler bugs found on the way (psclang, fixed)
 
@@ -923,3 +929,29 @@ The 37-reference plus four-original matrix passes 41/41 with host Clang and
 are exactly the recorded int128 runtime cases.
 No third-party implementation code was imported. Execution is Linux x86-64;
 Phase 4 and the earlier statistical reference follow-ups remain open.
+
+### Containers, ratio, chrono, typeindex and scoped_allocator (2026-11-21)
+
+`map`/`set` and their multi forms use a new header-only red-black tree;
+`unordered_map`/`unordered_set` and their multi forms a new hash table; both
+follow libc++ 8's observable allocator behaviour, which its allocator
+requirement tests check exactly (the argument types passed to `construct`,
+no allocation for a duplicate key). The C++98 headers are unchanged under
+`!_RWSTD_CXX11`. `stack`, `queue` and `priority_queue` are rewritten for
+C++11. `<forward_list>`, `<ratio>`, `<chrono>`, `<typeindex>` and
+`<scoped_allocator>` are new and header-only;
+`steady_clock::is_steady` and `system_clock::is_steady` come from a class
+template base so that odr-uses link without a library definition.
+
+Two compiler defects were found and fixed. clang2whirl copied a byte for a
+trivially copied empty class with an empty base, overwriting the subobject
+sharing its address. The back end's localization asserted when a call's
+result register was read in the block after a branchy conversion expansion
+(float to unsigned 64-bit at -O2); it now follows merge blocks whose
+predecessors all reach the same call.
+
+The reference suites (associative, unord, forwardlist, container.adaptors, array,
+vector.bool, ratio, time, type.index, allocator.adaptor) are in the checkpoint; all pass with
+psclang in C++11 and C++14 at -O0/-O2 and with host Clang. The full check
+(`check.py`) passed 849/851/854/854 before this batch; the C/C++ probes,
+compiler-rt and ABI checks are unchanged.
