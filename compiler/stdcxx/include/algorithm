@@ -1249,10 +1249,10 @@ set_symmetric_difference (_InputIter1 __first1, _InputIter1 __last1,
 // 25.3.7, p7
 _EXPORT
 template <class _FwdIter, class _Compare>
-_FwdIter min_element (_FwdIter, _FwdIter, _Compare);
+_RWSTD_CONSTEXPR14 _FwdIter min_element (_FwdIter, _FwdIter, _Compare);
 
 template <class _FwdIter>
-inline _FwdIter min_element (_FwdIter __first, _FwdIter __last)
+inline _RWSTD_CONSTEXPR14 _FwdIter min_element (_FwdIter __first, _FwdIter __last)
 {
     return _STD::min_element (__first, __last, _RWSTD_LESS (_FwdIter));
 }
@@ -1261,11 +1261,11 @@ inline _FwdIter min_element (_FwdIter __first, _FwdIter __last)
 // 25.3.7, p9
 _EXPORT
 template <class _FwdIter, class _Compare>
-_FwdIter max_element (_FwdIter, _FwdIter, _Compare);
+_RWSTD_CONSTEXPR14 _FwdIter max_element (_FwdIter, _FwdIter, _Compare);
 
 
 template <class _FwdIter>
-inline _FwdIter max_element (_FwdIter __first, _FwdIter __last)
+inline _RWSTD_CONSTEXPR14 _FwdIter max_element (_FwdIter __first, _FwdIter __last)
 {
     return _STD::max_element (__first, __last, _RWSTD_LESS (_FwdIter));
 }
@@ -1577,7 +1577,8 @@ void shuffle(_RandomAccessIter __first,_RandomAccessIter __last,_URBG&& __g) {
     typedef typename iterator_traits<_RandomAccessIter>::difference_type _D;
     for (_D __n=__last-__first;__n>1;--__n) {
         _D __index=_D(__rw_random::__below(__g,static_cast<unsigned long long>(__n)));
-        std::iter_swap(__first+(__n-1),__first+__index);
+        if (__index != __n-1)
+            std::iter_swap(__first+(__n-1),__first+__index);
     }
 }
 #endif

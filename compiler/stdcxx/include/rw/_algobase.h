@@ -173,7 +173,7 @@ _RWSTD_NAMESPACE (__rw) {
 struct __rw_lt
 {
     template <class _TypeT, class _TypeU>
-    bool operator() (const _TypeT &__lhs, const _TypeU &__rhs) const {
+    _RWSTD_CONSTEXPR14 bool operator() (const _TypeT &__lhs, const _TypeU &__rhs) const {
         // cast away constness in case operator<
         // takes a non-const argument
         return   _RWSTD_CONST_CAST (_TypeT&, __lhs)

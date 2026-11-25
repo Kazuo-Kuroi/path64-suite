@@ -300,3 +300,7 @@ thread/thread.req
 thread/thread.threads
 # C++11 Unicode conversion header.
 strings/c.strings/cuchar.pass.cpp
+
+# Buffered merging and constexpr element queries.
+algorithms/alg.sorting/alg.merge
+algorithms/alg.sorting/alg.min.max

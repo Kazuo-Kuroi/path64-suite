@@ -5,6 +5,8 @@
 #include <cassert>
 #include <cstddef>
 #include <vector>
+#include <list>
+#include <iterator>
 
 // Substitute the library's raw-buffer provider to exercise full, partial,
 // and failed allocation deterministically; the public algorithm is unchanged.
@@ -31,6 +33,7 @@ struct value {
         move_check(); key = other.key; id = other.id; other.id = -1; ++alive;
     }
     value& operator=(value&& other) {
+        assert(this != &other);
         move_check();
         key = other.key; id = other.id; other.id = -1; return *this;
     }
@@ -90,10 +93,58 @@ static void larger(int n, int pattern, bool reverse) {
     if (capacity >= std::size_t(n/2)) assert(calls <= 2 * (n+1) * bits);
     assert(outstanding == 0);
 }
+static void merge_runs(int split, int move_limit, int pred_limit) {
+    // Both runs contain ties. A list exercises the bidirectional-only path.
+    std::list<value> items;
+    for (int i = 0; i < split; ++i) items.emplace_back(i/2+1, i);
+    for (int i = split; i < 8; ++i) items.emplace_back((i-split)/2, i);
+    auto middle = std::next(items.begin(), split);
+    int calls = 0;
+    value::budget = move_limit;
+    try {
+        std::inplace_merge(items.begin(), middle, items.end(),
+                           compare{&calls, &pred_limit, false});
+        int prev_key = -1, prev_id = -1;
+        bool seen[8] = {};
+        for (const value& item : items) {
+            assert(item.id >= 0 && item.id < 8 && !seen[item.id]);
+            seen[item.id] = true;
+            assert(item.key > prev_key ||
+                   (item.key == prev_key && item.id > prev_id));
+            prev_key = item.key;
+            prev_id = item.id;
+        }
+        if (capacity >= 3) assert(calls <= 7);
+    }
+    catch (int e) { assert(e == 1 || e == 2); }
+    value::budget = -1;
+    assert(value::alive == 8 && outstanding == 0);
+}
+struct OneEngine {
+    typedef unsigned result_type;
+    unsigned calls = 0;
+    static constexpr unsigned min() { return 0; }
+    static constexpr unsigned max() { return 1; }
+    unsigned operator()() { ++calls; return 1; }
+};
+
 int main() {
+    {
+        value pair[] = {{0,0}, {1,1}};
+        OneEngine engine;
+        std::shuffle(pair, pair+2, engine);
+        assert(engine.calls == 1 && pair[0].id == 0 && pair[1].id == 1);
+    }
     const std::size_t limits[] = {0,1,2,3,4,8,64,512};
     for (unsigned c = 0; c < sizeof(limits)/sizeof(*limits); ++c) {
         capacity = limits[c];
+        for (int split : {3, 5}) {
+            merge_runs(split,-1,-1); assert(value::alive == 0);
+            for (int failure = 0; failure < 9; ++failure) {
+                merge_runs(split,failure,-1); assert(value::alive == 0);
+                merge_runs(split,-1,failure); assert(value::alive == 0);
+            }
+        }
         for (int n = 0; n <= 257; n = n < 16 ? n+1 : n < 257 ? (std::min)(257, n*2+1) : 258)
             for (int pattern = 0; pattern != 4; ++pattern) {
                 larger(n, pattern, false); assert(value::alive == 0);
