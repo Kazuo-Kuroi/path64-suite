@@ -6,21 +6,43 @@ This file lists what is left, for anyone who wants to take a piece. Put
 your name on an item before you start, and tick it off (or update the
 numbers) in the same change that does it.
 
-## Remaining scope (2026-11-21)
+## Remaining scope (2026-11-25)
 
-The TODO is not nearly complete as a whole. Most Phase 1–3 implementation
-items are checked off, with recorded tuple/vector reference limitations and
-pooled-list allocation-test differences. The first random batch implements
-`shuffle` and unblocks algorithm references, exposing the remaining constexpr
-and move-only `inplace_merge` gaps described below.
+The November 21–22 contributions implement associative and unordered containers,
+container adaptors, forward_list, ratio, chrono, typeindex, scoped_allocator,
+atomic, thread, mutex, condition_variable, shared_mutex and future. The Phase 4
+table records the supported library versions and reference coverage.
 
-Phase 4 still contains substantial new work: the rest of regex.
-The associative and unordered containers, forward_list, the adaptors,
-ratio, chrono, typeindex, scoped_allocator, atomic, thread, mutex,
-condition_variable, shared_mutex and future are done (2026-11-21/22). IRIX n32/big-endian validation and the decision about
-C++11 runtime-library additions remain open. The phase tables below distinguish
-implemented headers from planned work; unchecked checkbox counts alone omit
-most of that scope.
+The remaining Phase 4 implementation work is regex token iteration, lookahead,
+the other grammar modes, and syntax and locale coverage. Phase 3 still has
+constexpr element queries and move-aware inplace_merge work. Random sampling
+has open statistical reference differences. Compiler follow-ups include native
+atomics, narrow __sync operations and runtime __int128. The host array-length
+test and IRIX validation are separate items below.
+
+The other tracked TODO files are component backlogs for the assembler,
+libunwind and PathDB. This checkpoint covers the active PathScale C++11/14
+library and compiler backlog.
+
+### November 25 verification
+
+On native Linux x86-64, `ninja -C build-x86-audit stdcxx-check` passed
+80/80 original tests in C++11 and 81/81 in C++14 at O0 and O2. The
+CMake configuration had the optional reference path unset. The approved
+libc++ 8.0.1 references were run separately with psclang in C++14 at O2.
+
+| Reference selection | Result |
+| --- | --- |
+| Contribution checkpoint for containers, atomics, ratio, chrono, typeindex, scoped_allocator, threads and futures | 1,146/1,146 applicable files passed. The runner excluded 260. |
+| Algorithms | 137/143 passed. Five compile failures and one runtime failure remain. The runner excluded five and classified two as XFAIL. |
+| Random | 477/493 passed. All 16 previously recorded higher-moment failures reproduced. |
+| Regex | 113/151 passed. There were 14 compile failures, 24 runtime failures and 16 exclusions. Remaining cases include token iterators, grammar and lookahead, syntax and error codes, resource-limit behavior and locale traits. |
+| Runtime int128 min, max and lowest | All three reference files reproduced the psclang frontend failure. |
+| cuchar | 1/1 passed. |
+
+These are pass-file runs. The results cover the Linux stage and the listed
+test configurations. The broader reference matrix and IRIX runtime checks
+remain open.
 
 ## Getting set up
 
@@ -224,7 +246,9 @@ test without the library before fixing it in clang2whirl.
   other than 4 or 8 bytes"), and the legacy front end's 1-byte
   `__sync_val_compare_and_swap` returns wrong values on x86-64 (the back
   end's narrow forms look broken). `<atomic>` avoids them; fix the back end
-  before lowering them in `c2w_builtin.cxx`.
+  before lowering them in `c2w_builtin.cxx`. A two-width compare-and-swap
+  probe reproduced the psclang rejection and the GCC frontend’s 1-byte
+  failure on Linux x86-64 on November 25.
 - [x] **Unconstructed temporaries destroyed on unwind.** Cleanup lists are
   built after the whole full-expression, so every temporary was in every
   call's list, including the call that constructs it: `f = make ()` whose
@@ -257,7 +281,8 @@ test without the library before fixing it in clang2whirl.
   collides with the definition in `libstl.a`'s `memory_cpp.o` (multiple
   definition at -O0; at -O2 the test asserts). psclang links and passes.
   Not caused by the thread/future work; replacement operators may need
-  their own object files in `src/memory.cpp`.
+  their own object files in `src/memory.cpp`. Reproduced both host
+  failure modes on November 25 in C++14.
 - [x] **Call result read across a branchy conversion (back end).** At -O2,
   a call's result register could be read after a float-to-unsigned-64
   conversion that CG expands with branches; localization only followed
@@ -503,14 +528,11 @@ C++11 and 24 C++14 tests.
     left-run ties; undersized/failed allocations use rotation-based merging.
     Original tests cover stable identity ordering, both comparator directions,
     packed-bit proxies, comparison bounds and throwing moves/comparisons.
-  * `algorithms` (150 tests): **137/145** runner-selected tests pass in C++14
-    at `-O0`/`-O2` with psclang after adding `<random>` (previously 115/145).
-    Five references are excluded. Seven compile failures remain: two unmarked
-    C++17 `clamp` tests, four C++14 constexpr min/max-element tests and the
-    move-only comparator `inplace_merge` test. The ordinary `inplace_merge`
-    reference runs but detects self-move assignment. The newly exposed
-    constexpr and merge failures were previously masked by missing `<random>`.
-    The overall item remains open.
+  * `algorithms` (150 tests): **137/143** applicable references pass on the
+    November 25 C++14 O2 rerun. Five are unsupported and the two C++17 clamp
+    references are marked XFAIL in C++14. Five compile failures remain across
+    the four constexpr min/max-element checks and move-only inplace_merge.
+    The ordinary inplace_merge reference detects self-move at runtime.
 - [x] (Codex) **`<numeric>`:** `iota`; move assignment in
   `adjacent_difference` and safe iterator increments in `inner_product`.
   `numerics/numeric.ops`: 9/9 applicable tests; 16 later-standard tests
@@ -669,17 +691,21 @@ remains a WIP port.
 | `<forward_list>` | `containers/sequences/forwardlist` (67) | Done: `rw/_c11_forward_list.h`, 64/64 in C++11 and C++14 (three C++17/20 tests excluded). |
 | `<unordered_map>`, `<unordered_set>` | `containers/unord` (329) | Done: `rw/_c11_hashtable.h` (libc++'s layout: one list, buckets point before their first node), 303/303 in C++11 and C++14. |
 | `<ratio>` | `utilities/ratio` (13) | Done, 13/13. |
-| `<chrono>` | `utilities/time` (269) | Done for C++11/14: clocks via inline `clock_gettime`, `is_steady` from a class-template base (the library binary is C++98). 72/72 (C++11), 75/75 (C++14); the rest are C++17/20. |
+| `<chrono>` | `utilities/time` (269) | Done for C++11/14: clocks via inline `clock_gettime`, `is_steady` from a class-template base (the library binary is C++98). 72/72 in the prior C++11 batch. The November 25 C++14 O2 sweep passed all 79 applicable files and excluded 190. |
 | `<system_error>` | `diagnostics/syserr` (57) | Implemented: errc, categories, codes/conditions, comparisons, hashes and system_error; 56 applicable references pass, one C++17 trait-variable test excluded. Allocation-free exception copies and the modern stream-failure hierarchy are implemented; rebuild clients for the new exception ABI. |
 | `<atomic>` | `atomics` (52) | Done on `__sync` (every order sequentially consistent; 1/2-byte objects by a CAS on their 4-byte word; other sizes from a spin-lock pool): 51/51 in C++11 and C++14. Native `__c11_atomic_*`/`__atomic_*` lowering in `c2w_builtin.cxx` (for weaker orders) remains open. |
 | `<thread>`, `<mutex>`, `<condition_variable>`, `<shared_mutex>` | `thread` except `futures` (151) | Done, header-only on pthreads: 112/112 (C++11), 143/143 (C++14; `shared_timed_mutex`, `shared_lock`); the rest are C++17. Timed mutexes are a flag under a mutex and condition (IRIX has no `pthread_mutex_timedlock`); `call_once` and the thread-exit list keep their state in class-template statics (the library binary is C++98). |
-| `<future>` | `thread/futures` (77) | Done, header-only: 66/66 in C++11 and C++14 (the rest are `.fail.cpp`). A reference-counted shared state (allocator-aware for `promise` and `packaged_task`), deferred and asynchronous states that run their function in `__execute`, a type-erased move-only `packaged_task` function; `*_at_thread_exit` use the thread-exit list in `rw/_c11_mutex_base.h`. Three psclang bugs fixed on the way (see the compiler list). |
+| `<future>` | `thread/futures` (77) | Done, header-only: 66/66 applicable in C++11 and C++14. The C++14 sweep excluded two pass files by their markers. The negative compilation files are outside the pass runner. A reference-counted shared state (allocator-aware for `promise` and `packaged_task`), deferred and asynchronous states that run their function in `__execute`, a type-erased move-only `packaged_task` function; `*_at_thread_exit` use the thread-exit list in `rw/_c11_mutex_base.h`. Three psclang bugs fixed on the way (see the compiler list). |
 | `<random>` | `numerics/rand` (493) | All C++11 seed/engine/adapter/distribution APIs, POSIX random_device and shuffle are implemented (Codex). The weighted distribution checkpoint completes the template inventory; earlier fixed-sample higher-moment RUN differences remain open. This is not a whole-header conformance claim. |
 | `<regex>` | `re` (167) | In progress (Codex): constants, errors, traits, capture/results formatting and an initial ECMAScript search/match kernel. regex_iterator and regex_replace are implemented. Other grammar modes, lookahead and token iterators remain open. |
 | `<typeindex>` | `utilities/type.index` (10) | Done, 10/10; `type_info::hash_code` is inline in `<typeinfo>`. |
 | `<scoped_allocator>` | `utilities/allocator.adaptor` (30) | Done, 30/30 in C++11 and C++14. |
 | `<codecvt>` | `localization/locale.stdcvt` (24) | Implemented: original `codecvt_utf8`, `codecvt_utf16`, `codecvt_utf8_utf16`; 24/24 references pass with both compilers. |
-| `<cuchar>` | | |
+| `<cuchar>` | `strings/c.strings/cuchar.pass.cpp` (1) | Implemented in `include/ansi/cuchar`. The wrapper imports the system C conversion functions and mbstate_t. The reference passes on native Linux with psclang in C++11 O0 and host Clang in C++14 O2. |
+
+- [ ] **Native atomic builtins in psclang.** A relaxed `__atomic_load_n`
+  probe still fails in `ConvertAtomicExpr` with the C11/GNU atomic builtin
+  diagnostic. The C++11 header uses the existing `__sync` lowering.
 
 ### Random and regex foundation checkpoint (2026-11-20)
 
@@ -1172,7 +1198,9 @@ Phase 4 and the earlier statistical reference follow-ups remain open.
 - [ ] **`-std=c++14` and `-O2` across the board.** Completed batches record
   their C++11/C++14 optimization matrix above; extend it to the remaining work.
 - [ ] **IRIX (n32, big-endian).** The C++11 headers are untested there.
-  The IRIX psclang target is still to come.
-- [ ] **A C++11 `libstl`?** Whether something must go into a C++11-built
-  part of the library (for example `random_device`, `thread` with a
-  non-inline `hardware_concurrency`) or can stay inline.
+  The local n32 build has `PATH64_ENABLE_CLANG_FE=OFF` and no staged psclang.
+  A C++11-capable IRIX stage and target runtime validation are still needed.
+- [x] **Runtime placement for the implemented Phase 4 headers.** The
+  current implementations use the existing C++98 libstl with their C++11/14
+  interfaces in headers. random_device, clocks and hardware_concurrency
+  are inline. Threading and futures use pthreads and header-defined state.

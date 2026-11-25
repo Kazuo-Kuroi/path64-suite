@@ -298,3 +298,5 @@ thread/thread.general
 thread/thread.mutex
 thread/thread.req
 thread/thread.threads
+# C++11 Unicode conversion header.
+strings/c.strings/cuchar.pass.cpp

@@ -111,10 +111,10 @@ metadata so splice and merge preserve nodes after source destruction. Rebuild
 all C++11/14 list users. Earlier binaries and C++98 list objects are incompatible
 with this representation; the separate C++98 implementation remains available.
 
-The algorithm reference suite now passes 137/145 runner-selected tests in
-C++14 at both optimization levels. Adding the first `<random>` components
-unblocked these references; remaining gaps include constexpr min/max-element
-operations, move-only `inplace_merge` and two unmarked C++17 tests. `<random>`
+The November 25 algorithm reference run passed 137/143 applicable tests in
+C++14 at O2. Remaining gaps include constexpr min/max-element
+operations and move-aware `inplace_merge`. The two C++17 `clamp` references
+are expected failures in C++14. `<random>`
 currently supplies seed sequences, engines/adapters, a POSIX entropy source,
 all C++11 distribution templates (including discrete and both piecewise
 distributions) and `shuffle`. Fixed-sample statistical reference differences
