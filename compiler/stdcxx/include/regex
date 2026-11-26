@@ -323,7 +323,7 @@ typedef match_results<wstring::const_iterator> wsmatch;
 namespace __rw_regex {
 static const size_t __none=size_t(-1);
 template<class _C,class _T> struct __program {
-    enum __kind { __empty,__literal,__any,__set,__cat,__alt,__repeat,__group,__bol,__eol,__word,__backref,__jump,__split,__loop,__open,__close,__clear,__accept };
+    enum __kind { __empty,__literal,__any,__set,__cat,__alt,__repeat,__group,__bol,__eol,__word,__backref,__jump,__split,__loop,__open,__close,__clear,__look,__look_accept,__accept };
     struct __term {
         _C lo,hi; typename _T::char_class_type mask; bool classified,negate;
         __term() : lo(),hi(),mask(),classified(false),negate(false) {}
@@ -404,11 +404,22 @@ template<class _C,class _T> struct __program {
         if (c==_C('(')) {
             if (++depth>128) fail(regex_constants::error_complexity);
             bool capture=true;
-            if (peek('?')) { ++at; if (!peek(':')) fail(regex_constants::error_paren); ++at; capture=false; }
+            if (peek('?')) {
+                ++at;
+                if (peek('=') || peek('!')) {
+                    n.kind=__look;
+                    n.negate=peek('!');
+                } else if (!peek(':')) {
+                    fail(regex_constants::error_paren);
+                }
+                ++at;
+                capture=false;
+            }
             size_t id=capture?++marks:0;
             int child=expression();
             if (!peek(')')) fail(regex_constants::error_paren);
             ++at; --depth;
+            if (n.kind==__look) { n.left=child; return put(n); }
             if (!capture) return child;
             n.kind=__group; n.left=child; n.group=id; n.last_group=marks; return put(n);
         }
@@ -466,7 +477,7 @@ template<class _C,class _T> struct __program {
             if (!peek('}')) fail(regex_constants::error_brace);
             ++at; if (n.high!=__none && n.high<n.low) fail(regex_constants::error_badbrace);
         } else return child;
-        if (ast[child].kind==__bol || ast[child].kind==__eol || ast[child].kind==__word) fail(regex_constants::error_badrepeat);
+        if (ast[child].kind==__bol || ast[child].kind==__eol || ast[child].kind==__word || ast[child].kind==__look) fail(regex_constants::error_badrepeat);
         if (peek('?')) { ++at; n.lazy=true; }
         return put(n);
     }
@@ -506,6 +517,13 @@ template<class _C,class _T> struct __program {
             __fragment f(put(open,true)),child=compile(n.left,nesting+1);
             f=concatenate(f,child); __node close(__close); close.group=n.group;
             return concatenate(f,__fragment(put(close,true)));
+        }
+        if (n.kind==__look) {
+            __fragment body=compile(n.left,nesting+1);
+            patch(body.pending,put(__node(__look_accept),true));
+            n.right=body.first;
+            n.left=-1;
+            return __fragment(put(n,true));
         }
         if (n.kind==__repeat) {
             __fragment f(put(__node(__jump),true));
@@ -553,13 +571,26 @@ template<class _C,class _T> struct __program {
     };
     bool run(const vector<_C>& input,size_t start,regex_constants::match_flag_type f,bool whole,bool previous_word,vector<capture>& result,size_t& budget) const {
         if (entry<0) return false;
-        vector<__state> stack; stack.push_back(__state(entry,start,marks,code.size()));
+        const size_t state_limit=1048576/(code.size()+2*(marks+1));
+        return run_from(input,__state(entry,start,marks,code.size()),f,whole,
+                        previous_word,result,budget,state_limit);
+    }
+    bool run_from(const vector<_C>& input,__state initial,regex_constants::match_flag_type f,
+                  bool whole,bool previous_word,vector<capture>& result,
+                  size_t& budget,size_t state_limit) const {
+        const size_t start=initial.pos;
+        vector<__state> stack;
+        stack.push_back(std::move(initial));
         const _C wordname=_C('w'); typename _T::char_class_type wordmask=traits.lookup_classname(&wordname,&wordname+1);
         while (!stack.empty()) {
             __state state=std::move(stack.back()); stack.pop_back();
             for (;;) {
                 if (!budget--) fail(regex_constants::error_complexity);
                 const __node& n=code[state.pc]; size_t pos=state.pos; bool ok=true;
+                if (n.kind==__look_accept) {
+                    result=std::move(state.captures);
+                    return true;
+                }
                 if (n.kind==__accept) {
                     if ((whole && pos!=input.size()) || ((f&regex_constants::match_not_null) && pos==start)) break;
                     state.captures[0].second=pos; result=std::move(state.captures); return true;
@@ -571,8 +602,7 @@ template<class _C,class _T> struct __program {
                     }
                     // Bound saved VM data rather than input length: a long
                     // linear repetition can keep many small exit states.
-                    size_t state_cost=code.size()+2*(marks+1);
-                    if (stack.size()>=1048576/state_cost) fail(regex_constants::error_stack);
+                    if (stack.size()>=state_limit) fail(regex_constants::error_stack);
                     __state alternative=state; alternative.pc=n.lazy?n.left:n.right;
                     stack.push_back(std::move(alternative)); state.pc=n.lazy?n.right:n.left; continue;
                 }
@@ -592,6 +622,17 @@ template<class _C,class _T> struct __program {
                     if (pos==0 && !(f&regex_constants::match_prev_avail) && (f&regex_constants::match_not_bow)) ok=false;
                     if (pos==input.size() && (f&regex_constants::match_not_eow)) ok=false;
                     if (n.negate) ok=!ok;
+                } else if (n.kind==__look) {
+                    // The assertion shares the input coordinates and work budget.
+                    // Its first success commits captures without consuming input.
+                    if (stack.size()+1>=state_limit) fail(regex_constants::error_stack);
+                    __state probe=state;
+                    probe.pc=n.right;
+                    vector<capture> captures;
+                    bool matched=run_from(input,std::move(probe),f,false,previous_word,
+                                          captures,budget,state_limit-stack.size()-1);
+                    ok=matched!=n.negate;
+                    if (ok && matched) state.captures.swap(captures);
                 } else if (n.kind==__backref) {
                     capture c=state.captures[n.group];
                     if (c.second!=__none) {
@@ -779,6 +820,124 @@ typedef regex_iterator<const char*> cregex_iterator;
 typedef regex_iterator<const wchar_t*> wcregex_iterator;
 typedef regex_iterator<string::const_iterator> sregex_iterator;
 typedef regex_iterator<wstring::const_iterator> wsregex_iterator;
+template<class _I, class _C=typename iterator_traits<_I>::value_type,
+         class _T=regex_traits<_C> >
+class regex_token_iterator {
+public:
+    typedef basic_regex<_C,_T> regex_type;
+    typedef sub_match<_I> value_type;
+    typedef ptrdiff_t difference_type;
+    typedef const value_type* pointer;
+    typedef const value_type& reference;
+    typedef forward_iterator_tag iterator_category;
+
+private:
+    typedef regex_iterator<_I,_C,_T> __position_iterator;
+    __position_iterator __position;
+    vector<int> __indices;
+    size_t __index;
+    value_type __suffix;
+    bool __splitting;
+    enum __phase { __done, __matches, __tail };
+    __phase __phase_value;
+
+    void __initialize(_I __first, _I __last, const regex_type& __re,
+                      regex_constants::match_flag_type __flags) {
+        if (__indices.empty()) return;
+        __splitting = std::find(__indices.begin(), __indices.end(), -1) != __indices.end();
+        __position = __position_iterator(__first, __last, __re, __flags);
+        if (__position != __position_iterator()) {
+            __phase_value = __matches;
+        } else if (__splitting) {
+            __suffix.first = __first;
+            __suffix.second = __last;
+            __suffix.matched = true;
+            __phase_value = __tail;
+        }
+    }
+
+public:
+    regex_token_iterator() : __index(0), __splitting(false), __phase_value(__done) {}
+
+    regex_token_iterator(_I __first, _I __last, const regex_type& __re, int __sub=0,
+                         regex_constants::match_flag_type __flags=regex_constants::match_default)
+        : regex_token_iterator(__first, __last, __re, vector<int>(1, __sub), __flags) {}
+
+    regex_token_iterator(_I __first, _I __last, const regex_type& __re,
+                         const vector<int>& __subs,
+                         regex_constants::match_flag_type __flags=regex_constants::match_default)
+        : __indices(__subs), __index(0), __splitting(false), __phase_value(__done) {
+        __initialize(__first, __last, __re, __flags);
+    }
+
+    regex_token_iterator(_I __first, _I __last, const regex_type& __re,
+                         initializer_list<int> __subs,
+                         regex_constants::match_flag_type __flags=regex_constants::match_default)
+        : regex_token_iterator(__first, __last, __re,
+                               vector<int>(__subs.begin(), __subs.end()), __flags) {}
+
+    template<size_t _N>
+    regex_token_iterator(_I __first, _I __last, const regex_type& __re,
+                         const int (&__subs)[_N],
+                         regex_constants::match_flag_type __flags=regex_constants::match_default)
+        : regex_token_iterator(__first, __last, __re,
+                               vector<int>(__subs, __subs+_N), __flags) {}
+
+    regex_token_iterator(_I, _I, const regex_type&&, int=0,
+                         regex_constants::match_flag_type=regex_constants::match_default) = delete;
+    regex_token_iterator(_I, _I, const regex_type&&, const vector<int>&,
+                         regex_constants::match_flag_type=regex_constants::match_default) = delete;
+    regex_token_iterator(_I, _I, const regex_type&&, initializer_list<int>,
+                         regex_constants::match_flag_type=regex_constants::match_default) = delete;
+    template<size_t _N>
+    regex_token_iterator(_I, _I, const regex_type&&, const int (&)[_N],
+                         regex_constants::match_flag_type=regex_constants::match_default) = delete;
+
+    reference operator*() const {
+        if (__phase_value == __tail) return __suffix;
+        const int __sub = __indices[__index];
+        return __sub == -1 ? __position->prefix() : (*__position)[__sub];
+    }
+
+    pointer operator->() const { return &**this; }
+
+    regex_token_iterator& operator++() {
+        if (__phase_value != __matches) {
+            __phase_value = __done;
+        } else if (__index+1 < __indices.size()) {
+            ++__index;
+        } else {
+            if (__splitting) __suffix = __position->suffix();
+            ++__position;
+            __index = 0;
+            if (__position == __position_iterator())
+                __phase_value = __splitting && __suffix.matched ? __tail : __done;
+        }
+        return *this;
+    }
+
+    regex_token_iterator operator++(int) {
+        regex_token_iterator __old = *this;
+        ++*this;
+        return __old;
+    }
+
+    bool operator==(const regex_token_iterator& __other) const {
+        if (__phase_value != __other.__phase_value) return false;
+        if (__phase_value == __done) return true;
+        if (__phase_value == __tail) return __suffix == __other.__suffix;
+        return __position == __other.__position && __index == __other.__index
+            && __indices == __other.__indices;
+    }
+
+    bool operator!=(const regex_token_iterator& __other) const { return !(*this == __other); }
+};
+
+typedef regex_token_iterator<const char*> cregex_token_iterator;
+typedef regex_token_iterator<const wchar_t*> wcregex_token_iterator;
+typedef regex_token_iterator<string::const_iterator> sregex_token_iterator;
+typedef regex_token_iterator<wstring::const_iterator> wsregex_token_iterator;
+
 namespace __rw_regex {
 template<class _O,class _I,class _C,class _T,class _F> _O __replace(_O _Out,_I _First,_I _Last,const basic_regex<_C,_T>& _Expression,const _F& _Format,regex_constants::match_flag_type _Flags) {
     regex_iterator<_I,_C,_T> _Current(_First,_Last,_Expression,_Flags),_End;

@@ -33,6 +33,13 @@ re/re.results/re.results.acc/position.pass.cpp
 
 # Regex iteration and replacement within the supported ECMAScript subset.
 re/re.iter/re.regiter
+re/re.iter/re.tokiter
+re/re.syn/cregex_token_iterator.pass.cpp
+re/re.syn/sregex_token_iterator.pass.cpp
+re/re.syn/wcregex_token_iterator.pass.cpp
+re/re.syn/wsregex_token_iterator.pass.cpp
+re/re.alg/re.alg.match/lookahead_capture.pass.cpp
+re/re.alg/re.alg.search/lookahead.pass.cpp
 re/re.alg/re.alg.replace
 # Integer distribution API/state checks. Fixed-sample higher-moment eval and
 # eval_param files remain separately reported RUNs; original PMF tests always run.

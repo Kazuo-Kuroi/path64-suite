@@ -13,8 +13,8 @@ container adaptors, forward_list, ratio, chrono, typeindex, scoped_allocator,
 atomic, thread, mutex, condition_variable, shared_mutex and future. The Phase 4
 table records the supported library versions and reference coverage.
 
-The remaining Phase 4 implementation work is regex token iteration, lookahead,
-the other grammar modes, and syntax and locale coverage. The algorithm
+The remaining Phase 4 regex work covers the other grammar modes, syntax,
+locale coverage, and resource-limit behavior. The algorithm
 follow-up below closes the six failures from the November 25 audit. Random
 sampling still differs from the fixed-seed reference assertions. Compiler follow-ups include native
 atomics, narrow __sync operations and runtime __int128. The host array-length
@@ -67,6 +67,27 @@ The reference laws come from probability recurrences or theoretical
 cumulants and moments through order eight. The focused suite passes with
 psclang and host Clang in C++11 and C++14 at O0 and O2. The native original
 suite passes 81/81 in C++11 and 82/82 in C++14 at both optimization levels.
+
+### Native regex follow-up (2026-11-26)
+
+Token iterators adapt the existing match iterator and enumerate whole matches,
+captures and gaps. Copies keep their own cursor and suffix state. A split emits
+the entire range when there is no match, and omits an empty suffix after the
+last match. [Token iterator specification](https://eel.is/c++draft/re.tokiter)
+
+ECMAScript lookahead runs an assertion from the current input position under
+the enclosing match's work and saved-state limits. Positive assertions keep
+captures from the first successful branch. Negative assertions discard their
+probe captures. The enclosing match resumes at the same input position.
+
+The original regression checks atomic lookahead, outer backreferences,
+zero-width matches, capture isolation, token copies and suffix behavior.
+The approved checkpoint now includes the token iterator and lookahead tests.
+The 15 reference files plus the original regression pass with psclang and
+host Clang in C++11 and C++14 at O0 and O2. The full regex reference sweep
+passes 128/151 applicable cases in C++14 at O2, up from 113/151. All 15 status
+changes are passes. There are 22 existing runtime failures and one compile
+failure for ctype_base::blank, with 16 reference exclusions.
 
 ## Getting set up
 
@@ -723,7 +744,7 @@ remains a WIP port.
 | `<thread>`, `<mutex>`, `<condition_variable>`, `<shared_mutex>` | `thread` except `futures` (151) | Done, header-only on pthreads: 112/112 (C++11), 143/143 (C++14; `shared_timed_mutex`, `shared_lock`); the rest are C++17. Timed mutexes are a flag under a mutex and condition (IRIX has no `pthread_mutex_timedlock`); `call_once` and the thread-exit list keep their state in class-template statics (the library binary is C++98). |
 | `<future>` | `thread/futures` (77) | Done, header-only: 66/66 applicable in C++11 and C++14. The C++14 sweep excluded two pass files by their markers. The negative compilation files are outside the pass runner. A reference-counted shared state (allocator-aware for `promise` and `packaged_task`), deferred and asynchronous states that run their function in `__execute`, a type-erased move-only `packaged_task` function; `*_at_thread_exit` use the thread-exit list in `rw/_c11_mutex_base.h`. Three psclang bugs fixed on the way (see the compiler list). |
 | `<random>` | `numerics/rand` (493) | All C++11 seed/engine/adapter/distribution APIs, POSIX random_device and shuffle are implemented (Codex). The weighted distribution checkpoint completes the template inventory; earlier fixed-sample higher-moment RUN differences remain open. This is not a whole-header conformance claim. |
-| `<regex>` | `re` (167) | In progress (Codex): constants, errors, traits, capture/results formatting and an initial ECMAScript search/match kernel. regex_iterator and regex_replace are implemented. Other grammar modes, lookahead and token iterators remain open. |
+| `<regex>` | `re` (167) | In progress (Codex): constants, errors, traits, capture/results formatting and an initial ECMAScript search/match kernel. Match and token iteration, replacement and ECMAScript lookahead are implemented. Other grammar modes and locale coverage remain open. |
 | `<typeindex>` | `utilities/type.index` (10) | Done, 10/10; `type_info::hash_code` is inline in `<typeinfo>`. |
 | `<scoped_allocator>` | `utilities/allocator.adaptor` (30) | Done, 30/30 in C++11 and C++14. |
 | `<codecvt>` | `localization/locale.stdcvt` (24) | Implemented: original `codecvt_utf8`, `codecvt_utf16`, `codecvt_utf8_utf16`; 24/24 references pass with both compilers. |
@@ -794,10 +815,13 @@ remains a WIP port.
   not a whole-header or whole-grammar conformance claim.
 - [x] (Codex) regex_iterator and regex_replace, including empty-match
   progression, original-input positions, wide/noncontiguous input and format flags.
-- [ ] Other grammar modes, lookahead, regex token iterators,
-  complete syntax validation and locale-specific
-  primary/multicharacter collation. Unsupported modes/lookahead currently
-  throw regex_error. The
+- [x] (Codex) regex_token_iterator and narrow/wide aliases, including
+  capture lists, the -1 field split, suffix handling and independent copies.
+- [x] (Codex) Positive and negative ECMAScript lookahead. Assertions share
+  the matcher's work and saved-state limits and commit only the first
+  successful positive assertion's captures.
+- [ ] Other grammar modes, complete syntax validation and locale-specific
+  primary/multicharacter collation. Unsupported modes throw regex_error. The
   legacy `ctype_base` lacks `blank`, blocking one trait reference; the original
   traits test still checks blank classification. Regex diagnostic wording is
   implementation-defined: our per-code messages differ from libc++'s exact
