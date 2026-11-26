@@ -323,7 +323,7 @@ typedef match_results<wstring::const_iterator> wsmatch;
 namespace __rw_regex {
 static const size_t __none=size_t(-1);
 template<class _C,class _T> struct __program {
-    enum __kind { __empty,__literal,__any,__set,__cat,__alt,__repeat,__group,__bol,__eol,__word,__backref,__jump,__split,__loop,__open,__close,__clear,__look,__look_accept,__accept };
+    enum __kind { __empty,__literal,__any,__set,__cat,__alt,__repeat,__repeat_char,__group,__bol,__eol,__word,__backref,__jump,__split,__loop,__open,__close,__clear,__look,__look_accept,__accept };
     struct __term {
         _C lo,hi; typename _T::char_class_type mask; bool classified,negate;
         __term() : lo(),hi(),mask(),classified(false),negate(false) {}
@@ -459,8 +459,11 @@ template<class _C,class _T> struct __program {
     size_t number() {
         if (at==pattern.size() || pattern[at]<_C('0') || pattern[at]>_C('9')) fail(regex_constants::error_badbrace);
         size_t value=0;
+        const size_t limit=(numeric_limits<int>::max)();
         while (at<pattern.size() && pattern[at]>=_C('0') && pattern[at]<=_C('9')) {
-            value=value*10+size_t(pattern[at++]-_C('0')); if (value>10000) fail(regex_constants::error_space);
+            const size_t digit=size_t(pattern[at++]-_C('0'));
+            if (value>(limit-digit)/10) fail(regex_constants::error_badbrace);
+            value=value*10+digit;
         }
         return value;
     }
@@ -526,6 +529,13 @@ template<class _C,class _T> struct __program {
             return __fragment(put(n,true));
         }
         if (n.kind==__repeat) {
+            const __kind body_kind=ast[n.left].kind;
+            if (body_kind==__literal || body_kind==__any || body_kind==__set) {
+                n.right=put(ast[n.left],true);
+                n.left=-1;
+                n.kind=__repeat_char;
+                return __fragment(put(n,true));
+            }
             __fragment f(put(__node(__jump),true));
             for (size_t i=0;i<n.low;++i) f=concatenate(f,repeated(n,nesting));
             if (n.high==__none) {
@@ -564,11 +574,66 @@ template<class _C,class _T> struct __program {
         }
         return n.negate?!found:found;
     }
+    bool matches_char(const __node& n,_C c) const {
+        if (n.kind==__literal) return equal(c,n.value);
+        if (n.kind==__set) return contains(n,c);
+        return c!=_C('\n') && c!=_C('\r')
+            && !(sizeof(_C)>1 && (c==_C(0x2028) || c==_C(0x2029)));
+    }
+    static void spend(size_t& budget) {
+        if (!budget) fail(regex_constants::error_complexity);
+        --budget;
+    }
     typedef pair<size_t,size_t> capture;
     struct __state {
-        int pc; size_t pos; vector<capture> captures; vector<size_t> loops;
-        __state(int p,size_t start,size_t groups,size_t instructions) : pc(p),pos(start),captures(groups+1,capture(__none,__none)),loops(instructions,__none) { captures[0].first=start; }
+        int pc;
+        size_t pos,repeat_boundary;
+        vector<capture> captures;
+        vector<size_t> loops;
+        __state(int p,size_t start,size_t groups,size_t instructions)
+            : pc(p),pos(start),repeat_boundary(__none),
+              captures(groups+1,capture(__none,__none)),loops(instructions,__none) {
+            captures[0].first=start;
+        }
     };
+    // One pending continuation stands for the remaining lengths of this run.
+    // A greedy retry steps down within the scanned run. A lazy retry tests
+    // one more character only after the shorter match has failed.
+    bool repeat_char(const __node& n,const vector<_C>& input,__state& state,
+                     vector<__state>& stack,size_t& budget,size_t state_limit) const {
+        const __node& atom=code[n.right];
+        size_t boundary=state.repeat_boundary;
+        if (boundary==__none) {
+            const size_t start=state.pos;
+            const size_t available=input.size()-start;
+            const size_t count=n.high<available?n.high:available;
+            if (count<n.low) return false;
+            const size_t minimum=start+n.low;
+            const size_t target=n.lazy?minimum:start+count;
+            while (state.pos<target) {
+                spend(budget);
+                if (!matches_char(atom,input[state.pos])) break;
+                ++state.pos;
+            }
+            if (state.pos<minimum) return false;
+            boundary=n.lazy?start+count:minimum;
+        } else if (n.lazy) {
+            spend(budget);
+            if (!matches_char(atom,input[state.pos])) return false;
+            ++state.pos;
+        }
+
+        const bool has_alternative=n.lazy?state.pos<boundary:state.pos>boundary;
+        if (has_alternative) {
+            if (stack.size()>=state_limit) fail(regex_constants::error_stack);
+            __state retry=state;
+            retry.repeat_boundary=boundary;
+            if (!n.lazy) --retry.pos;
+            stack.push_back(std::move(retry));
+        }
+        state.repeat_boundary=__none;
+        return true;
+    }
     bool run(const vector<_C>& input,size_t start,regex_constants::match_flag_type f,bool whole,bool previous_word,vector<capture>& result,size_t& budget) const {
         if (entry<0) return false;
         const size_t state_limit=1048576/(code.size()+2*(marks+1));
@@ -585,7 +650,7 @@ template<class _C,class _T> struct __program {
         while (!stack.empty()) {
             __state state=std::move(stack.back()); stack.pop_back();
             for (;;) {
-                if (!budget--) fail(regex_constants::error_complexity);
+                spend(budget);
                 const __node& n=code[state.pc]; size_t pos=state.pos; bool ok=true;
                 if (n.kind==__look_accept) {
                     result=std::move(state.captures);
@@ -606,9 +671,12 @@ template<class _C,class _T> struct __program {
                     __state alternative=state; alternative.pc=n.lazy?n.left:n.right;
                     stack.push_back(std::move(alternative)); state.pc=n.lazy?n.right:n.left; continue;
                 }
-                if (n.kind==__literal) { ok=pos<input.size() && equal(input[pos],n.value); if (ok) ++state.pos; }
-                else if (n.kind==__any) { ok=pos<input.size() && input[pos]!=_C('\n') && input[pos]!=_C('\r') && !(sizeof(_C)>1 && (input[pos]==_C(0x2028) || input[pos]==_C(0x2029))); if (ok) ++state.pos; }
-                else if (n.kind==__set) { ok=pos<input.size() && contains(n,input[pos]); if (ok) ++state.pos; }
+                if (n.kind==__repeat_char)
+                    ok=repeat_char(n,input,state,stack,budget,state_limit);
+                else if (n.kind==__literal || n.kind==__any || n.kind==__set) {
+                    ok=pos<input.size() && matches_char(n,input[pos]);
+                    if (ok) ++state.pos;
+                }
                 else if (n.kind==__open || n.kind==__clear) {
                     for (size_t i=n.group;i<=n.last_group;++i) state.captures[i]=capture(__none,__none);
                     if (n.kind==__open) state.captures[n.group].first=pos;
@@ -637,7 +705,10 @@ template<class _C,class _T> struct __program {
                     capture c=state.captures[n.group];
                     if (c.second!=__none) {
                         size_t count=c.second-c.first; ok=count<=input.size()-pos;
-                        for (size_t i=0;ok && i<count;++i) ok=equal(input[c.first+i],input[pos+i]);
+                        for (size_t i=0;ok && i<count;++i) {
+                            spend(budget);
+                            ok=equal(input[c.first+i],input[pos+i]);
+                        }
                         if (ok) state.pos+=count;
                     }
                 }
@@ -673,7 +744,13 @@ struct __access {
         if (flags&regex_constants::match_prev_avail) {
             _I prev=first; --prev; const _C word=_C('w'); previous=p.traits.isctype(*prev,p.traits.lookup_classname(&word,&word+1));
         }
-        size_t budget=1000000; bool matched=false;
+        // Keep the fixed allowance for small inputs. Large inputs can use a
+        // linear number of steps even when their program contains several ops
+        // per character. Saturate the arithmetic for very large ranges.
+        const size_t ceiling=(numeric_limits<size_t>::max)();
+        size_t budget=input.size()>(ceiling-1000000)/8
+            ? ceiling : 1000000+8*input.size();
+        bool matched=false;
         for (size_t start=0;start<=input.size();++start) {
             if (p.run(input,start,flags,whole,previous,captures,budget)) { matched=true; break; }
             if (whole || (flags&regex_constants::match_continuous)) break;

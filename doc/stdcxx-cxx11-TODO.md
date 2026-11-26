@@ -102,6 +102,28 @@ The full regex sweep passes 129/151 applicable cases in C++14 at O2, with
 suite passes 82/82 in C++11 and 83/83 in C++14 at O0 and O2.
 [Regex traits specification](https://eel.is/c++draft/re.traits)
 
+### Regex repetition follow-up (2026-11-26)
+
+The native matcher used to fill its saved-state stack on a linear
+500,000-character match with a*. Repetitions of literals, dots and character
+classes now store one pending continuation per run. Greedy retries shorten
+the scanned run. Lazy retries extend it only when the shorter choice fails.
+Finite bounds on these atoms use the same representation, so large valid
+bounds no longer expand the compiled program.
+
+The execution budget allows linear work as the input grows and charges for
+characters inspected inside repetitions and backreferences. Ambiguous
+patterns still hit the complexity guard. A repetition count outside the
+supported integer range reports error_badbrace instead of error_space.
+[Regex error conditions](https://eel.is/c++draft/re.err)
+
+The original regression covers long matches, long failures, greedy and lazy
+ordering, finite bounds, and the exponential-pattern guard. A comparison
+against the prior implementation found identical match and capture results
+across 321,408 short-input checks. The full C++14 O2 regex sweep remains
+129/151 with identical per-file statuses. The multi-grammar resource
+reference cases still exercise unsupported grammars.
+
 ## Getting set up
 
 1. **Build the suite** as usual. The build's stage directory,

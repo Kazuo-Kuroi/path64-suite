@@ -46,7 +46,32 @@ int main() {
     std::wcmatch wm; assert(std::regex_search(L"123 xyz",wm,std::wregex(L"(\\d+)\\s+(\\w+)")) && wm.str(2)==L"xyz");
     const char high_byte[]={char(0xff)}; assert(std::regex_match(high_byte,high_byte+1,std::regex("[\\x00-\\xff]+")));
     assert(std::regex_match("AB",std::regex("\\x41\\u0042")));
-    assert(std::regex_match(std::string(10000,'a'),std::regex("a*")));
+    const std::string long_run(500000,'a');
+    assert(std::regex_match(long_run,std::regex("a*")));
+    assert(std::regex_match(long_run,std::regex("[ab]{500000}")));
+    assert(std::regex_search(long_run.c_str(),m,std::regex("a*?")) && m.length()==0);
+    const std::string with_tail=long_run+"b";
+    assert(std::regex_search(with_tail.c_str(),m,std::regex("^a*?b$")) && m.length()==500001);
+    assert(!std::regex_match(long_run,std::regex("a*b")));
+    // Retries must honor the minimum, the maximum and the ordering of lengths.
+    assert(std::regex_search("aaaaa",m,std::regex("a{2,4}a")) && m.length()==5);
+    assert(std::regex_search("aaaaa",m,std::regex("a{2,4}?a")) && m.length()==3);
+    assert(!std::regex_match("aaa",std::regex("a{3,4}a")));
+    assert(std::regex_match("123x",std::regex(".*x")));
+    assert(!std::regex_match("123\nx",std::regex(".*x")));
+    assert(std::regex_match("ab",std::regex("a[xyz]{0}b")));
+    assert(std::regex_match("AAA",std::regex("[a-c]+",std::regex::icase)));
+    try { std::regex bad_count("a{999999999999999999999}"); assert(false); }
+    catch(const std::regex_error& e) { assert(e.code()==std::regex_constants::error_badbrace); }
+    try {
+        std::string costly;
+        for(int i=0;i<20;++i) costly+="a?";
+        costly+=std::string(20,'a');
+        std::regex_match(std::string(20,'a'),std::regex(costly));
+        assert(false);
+    } catch(const std::regex_error& e) {
+        assert(e.code()==std::regex_constants::error_complexity);
+    }
     try { std::regex bad_escape("\\a"); assert(false); } catch(const std::regex_error& e) { assert(e.code()==std::regex_constants::error_escape); }
     try { std::regex invalid("\\2(a)"); assert(false); } catch(const std::regex_error& e) { assert(e.code()==std::regex_constants::error_backref); }
     try { std::regex unsupported("a",std::regex::extended); assert(false); } catch(const std::regex_error&) {}
