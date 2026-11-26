@@ -335,7 +335,11 @@ template<class _C,class _T> struct __program {
     };
     struct __fragment { int first; vector<int> pending; explicit __fragment(int p) : first(p) { pending.push_back(p*2); } };
     _T traits; regex_constants::syntax_option_type flags;
-    basic_string<_C> pattern; vector<__node> ast,code; size_t at,marks,depth,max_ref; int entry;
+    basic_string<_C> pattern;
+    vector<__node> ast,code;
+    vector<size_t> open_groups;
+    size_t at,marks,depth,max_ref;
+    int entry;
     __program() : flags(regex_constants::ECMAScript),at(0),marks(0),depth(0),max_ref(0),entry(-1) {}
     static void fail(regex_constants::error_type e) {
 #if defined(__EXCEPTIONS) && !defined(_RWSTD_NO_EXCEPTIONS)
@@ -345,6 +349,22 @@ template<class _C,class _T> struct __program {
 #endif
     }
     bool peek(char c) const { return at<pattern.size() && pattern[at]==_C(c); }
+    unsigned grammar() const {
+        return flags&(regex_constants::basic|regex_constants::extended|
+                       regex_constants::awk|regex_constants::grep|regex_constants::egrep);
+    }
+    bool basic_grammar() const {
+        return (flags&(regex_constants::basic|regex_constants::grep))!=0;
+    }
+    bool group_or_interval(char c) const {
+        if (!basic_grammar()) return peek(c);
+        return peek('\\') && at+1<pattern.size() && pattern[at+1]==_C(c);
+    }
+    void consume_group_or_interval() { at+=basic_grammar()?2:1; }
+    bool alternative() const {
+        return (!basic_grammar() && peek('|')) ||
+            ((flags&(regex_constants::grep|regex_constants::egrep)) && peek('\n'));
+    }
     int put(__node n,bool compiled=false) {
         vector<__node>& out=compiled?code:ast;
         if (out.size()>=32768) fail(regex_constants::error_space);
@@ -374,6 +394,29 @@ template<class _C,class _T> struct __program {
         if ((lower>=_C('a') && lower<=_C('z')) || (c>=_C('0') && c<=_C('9'))) fail(regex_constants::error_escape);
         return c;
     }
+    _C awk_escape(_C c) {
+        if (c>=_C('0') && c<=_C('7')) {
+            unsigned value=unsigned(c-_C('0'));
+            for (unsigned count=1;count<3 && at<pattern.size();++count) {
+                if (pattern[at]<_C('0') || pattern[at]>_C('7')) break;
+                value=value*8+unsigned(pattern[at++]-_C('0'));
+            }
+            return _C(value);
+        }
+        if (c==_C('a')) return _C('\a');
+        if (c==_C('b')) return _C('\b');
+        if (c==_C('n') || c==_C('r') || c==_C('t') || c==_C('v') || c==_C('f'))
+            return escaped_char(c);
+        if (c==_C('"') || c==_C('/')) return c;
+        return posix_escape(c);
+    }
+    static _C posix_escape(_C c) {
+        const char* specials=".^$[\\](){}*+?|";
+        for (;*specials;++specials)
+            if (c==_C(*specials)) return c;
+        fail(regex_constants::error_escape);
+        return c;
+    }
     bool shorthand(_C c,__term& term) {
         _C lower=traits.translate_nocase(c);
         if (lower!=_C('d') && lower!=_C('w') && lower!=_C('s')) return false;
@@ -383,10 +426,14 @@ template<class _C,class _T> struct __program {
     __term class_term() {
         if (at==pattern.size()) fail(regex_constants::error_brack);
         __term t; _C c=pattern[at++];
-        if (c==_C('\\')) {
+        if (c==_C('\\') && (!grammar() || (flags&regex_constants::awk))) {
             if (at==pattern.size()) fail(regex_constants::error_escape);
-            c=pattern[at++]; if (shorthand(c,t)) return t;
-            c=c==_C('b')?_C('\b'):escaped_char(c);
+            c=pattern[at++];
+            if (flags&regex_constants::awk) c=awk_escape(c);
+            else {
+                if (shorthand(c,t)) return t;
+                c=c==_C('b')?_C('\b'):escaped_char(c);
+            }
         } else if (c==_C('[') && peek(':')) {
             ++at; size_t start=at;
             while (at<pattern.size() && !peek(':')) ++at;
@@ -395,16 +442,32 @@ template<class _C,class _T> struct __program {
             t.mask=traits.lookup_classname(pattern.begin()+start,pattern.begin()+at,(flags&regex_constants::icase)!=0);
             if (t.mask==typename _T::char_class_type()) fail(regex_constants::error_ctype);
             at+=2; return t;
+        } else if (c==_C('[') && peek('.')) {
+            const size_t start=++at;
+            while (at<pattern.size() && !peek('.')) ++at;
+            if (at+1>=pattern.size() || pattern[at+1]!=_C(']'))
+                fail(regex_constants::error_collate);
+            typename _T::string_type name=
+                traits.lookup_collatename(pattern.begin()+start,pattern.begin()+at);
+            if (name.empty()) fail(regex_constants::error_collate);
+            if (name.size()!=1) fail(regex_constants::error_complexity);
+            c=name[0];
+            at+=2;
         }
         t.lo=t.hi=c; return t;
     }
-    int atom() {
+    int atom(bool first) {
         if (at==pattern.size()) return put(__node());
-        _C c=pattern[at++]; __node n(__literal); n.value=c;
-        if (c==_C('(')) {
+        const bool group=group_or_interval('(');
+        const bool brace=group_or_interval('{');
+        if (group) consume_group_or_interval();
+        const _C c=group?_C('('):pattern[at++];
+        __node n(__literal);
+        n.value=c;
+        if (group) {
             if (++depth>128) fail(regex_constants::error_complexity);
             bool capture=true;
-            if (peek('?')) {
+            if (!grammar() && peek('?')) {
                 ++at;
                 if (peek('=') || peek('!')) {
                     n.kind=__look;
@@ -416,16 +479,18 @@ template<class _C,class _T> struct __program {
                 capture=false;
             }
             size_t id=capture?++marks:0;
+            if (basic_grammar()) open_groups.push_back(id);
             int child=expression();
-            if (!peek(')')) fail(regex_constants::error_paren);
-            ++at; --depth;
+            if (basic_grammar()) open_groups.pop_back();
+            if (!group_or_interval(')')) fail(regex_constants::error_paren);
+            consume_group_or_interval(); --depth;
             if (n.kind==__look) { n.left=child; return put(n); }
             if (!capture) return child;
             n.kind=__group; n.left=child; n.group=id; n.last_group=marks; return put(n);
         }
         if (c==_C('[')) {
             n.kind=__set; if (peek('^')) { n.negate=true; ++at; }
-            while (at<pattern.size() && !peek(']')) {
+            while (at<pattern.size() && (!peek(']') || (grammar() && n.terms.empty()))) {
                 __term t=class_term();
                 if (peek('-') && at+1<pattern.size() && pattern[at+1]!=_C(']')) {
                     ++at; __term last=class_term();
@@ -438,22 +503,37 @@ template<class _C,class _T> struct __program {
             ++at; return put(n);
         }
         if (c==_C('.')) n.kind=__any;
-        else if (c==_C('^')) n.kind=__bol;
-        else if (c==_C('$')) n.kind=__eol;
+        else if (c==_C('^') && (!basic_grammar() || first)) n.kind=__bol;
+        else if (c==_C('$') && (!basic_grammar() || at==pattern.size() ||
+                                group_or_interval(')') || alternative())) n.kind=__eol;
+        else if (brace || (c==_C('*') && !(basic_grammar() && first)) ||
+                 (!basic_grammar() && (c==_C('+') || c==_C('?'))))
+            fail(regex_constants::error_badrepeat);
         else if (c==_C('\\')) {
             if (at==pattern.size()) fail(regex_constants::error_escape);
-            c=pattern[at++]; __term t;
-            if (shorthand(c,t)) { n.kind=__set; n.terms.push_back(t); }
-            else if (c==_C('b') || c==_C('B')) { n.kind=__word; n.negate=c==_C('B'); }
-            else if (c>=_C('1') && c<=_C('9')) {
-                n.kind=__backref; n.group=size_t(c-_C('0'));
-                while (at<pattern.size() && pattern[at]>=_C('0') && pattern[at]<=_C('9')) {
+            const _C escaped=pattern[at++];
+            __term t;
+            if (flags&regex_constants::awk) n.value=awk_escape(escaped);
+            else if (!grammar() && shorthand(escaped,t)) {
+                n.kind=__set;
+                n.terms.push_back(t);
+            } else if (!grammar() && (escaped==_C('b') || escaped==_C('B'))) {
+                n.kind=__word;
+                n.negate=escaped==_C('B');
+            } else if ((!grammar() || basic_grammar()) && escaped>=_C('1') && escaped<=_C('9')) {
+                n.kind=__backref;
+                n.group=size_t(escaped-_C('0'));
+                if (basic_grammar() && (n.group>marks ||
+                    std::find(open_groups.begin(),open_groups.end(),n.group)!=open_groups.end()))
+                    fail(regex_constants::error_backref);
+                while (!grammar() && at<pattern.size() &&
+                       pattern[at]>=_C('0') && pattern[at]<=_C('9')) {
                     if (n.group>10000) fail(regex_constants::error_backref);
                     n.group=n.group*10+size_t(pattern[at++]-_C('0'));
                 }
                 if (n.group>max_ref) max_ref=n.group;
-            } else n.value=escaped_char(c);
-        } else if (c==_C('*') || c==_C('+') || c==_C('?') || c==_C('{')) fail(regex_constants::error_badrepeat);
+            } else n.value=grammar()?posix_escape(escaped):escaped_char(escaped);
+        }
         return put(n);
     }
     size_t number() {
@@ -467,31 +547,38 @@ template<class _C,class _T> struct __program {
         }
         return value;
     }
-    int piece() {
+    int piece(bool first) {
         size_t first_group=marks+1;
-        int child=atom(); if (at==pattern.size()) return child;
+        int child=atom(first); if (at==pattern.size()) return child;
         __node n(__repeat); n.left=child; n.group=first_group; n.last_group=marks;
-        if (peek('*')) { ++at; n.high=__none; }
-        else if (peek('+')) { ++at; n.low=1; n.high=__none; }
-        else if (peek('?')) { ++at; n.high=1; }
-        else if (peek('{')) {
-            ++at; n.low=n.high=number();
-            if (peek(',')) { ++at; n.high=peek('}')?__none:number(); }
-            if (!peek('}')) fail(regex_constants::error_brace);
-            ++at; if (n.high!=__none && n.high<n.low) fail(regex_constants::error_badbrace);
+        if (peek('*') && !(basic_grammar() && ast[child].kind==__bol)) {
+            ++at; n.high=__none;
+        }
+        else if (!basic_grammar() && peek('+')) { ++at; n.low=1; n.high=__none; }
+        else if (!basic_grammar() && peek('?')) { ++at; n.high=1; }
+        else if (group_or_interval('{')) {
+            consume_group_or_interval(); n.low=n.high=number();
+            if (peek(',')) { ++at; n.high=group_or_interval('}')?__none:number(); }
+            if (!group_or_interval('}')) fail(regex_constants::error_brace);
+            consume_group_or_interval(); if (n.high!=__none && n.high<n.low) fail(regex_constants::error_badbrace);
         } else return child;
         if (ast[child].kind==__bol || ast[child].kind==__eol || ast[child].kind==__word || ast[child].kind==__look) fail(regex_constants::error_badrepeat);
-        if (peek('?')) { ++at; n.lazy=true; }
+        if (!grammar() && peek('?')) { ++at; n.lazy=true; }
         return put(n);
     }
     int sequence() {
         int result=put(__node());
-        while (at<pattern.size() && !peek(')') && !peek('|')) result=join(__cat,result,piece());
+        bool first=true;
+        while (at<pattern.size() && !group_or_interval(')') && !alternative()) {
+            const int part=piece(first);
+            result=join(__cat,result,part);
+            first=first && basic_grammar() && ast[part].kind==__bol;
+        }
         return result;
     }
     int expression() {
         int result=sequence();
-        while (peek('|')) { ++at; result=join(__alt,result,sequence()); }
+        while (alternative()) { ++at; result=join(__alt,result,sequence()); }
         return result;
     }
     void patch(const vector<int>& list,int target) {
@@ -553,7 +640,9 @@ template<class _C,class _T> struct __program {
     }
     template<class _I> void assign(_I first,_I last,regex_constants::syntax_option_type f) {
         flags=f;
-        if (f&(regex_constants::basic|regex_constants::extended|regex_constants::awk|regex_constants::grep|regex_constants::egrep|regex_constants::collate)) fail(regex_constants::error_complexity);
+        const unsigned mode=grammar();
+        if ((mode && (mode&(mode-1))) || (f&regex_constants::collate))
+            fail(regex_constants::error_complexity);
         for (;first!=last;++first) { if (pattern.size()>=8192) fail(regex_constants::error_space); pattern.push_back(*first); }
         int root=expression(); if (at!=pattern.size()) fail(regex_constants::error_paren);
         if (max_ref>marks) fail(regex_constants::error_backref);
@@ -577,6 +666,7 @@ template<class _C,class _T> struct __program {
     bool matches_char(const __node& n,_C c) const {
         if (n.kind==__literal) return equal(c,n.value);
         if (n.kind==__set) return contains(n,c);
+        if (grammar()) return c!=_C(0);
         return c!=_C('\n') && c!=_C('\r')
             && !(sizeof(_C)>1 && (c==_C(0x2028) || c==_C(0x2029)));
     }
@@ -585,6 +675,24 @@ template<class _C,class _T> struct __program {
         --budget;
     }
     typedef pair<size_t,size_t> capture;
+    // Called only for acceptances at the same start position. Earlier
+    // subexpressions have priority. An empty matched group beats no group.
+    static bool longer(const vector<capture>& candidate,const vector<capture>& best) {
+        if (best.empty()) return true;
+        if (candidate[0].second!=best[0].second)
+            return candidate[0].second>best[0].second;
+        for (size_t i=1;i<candidate.size();++i) {
+            const bool matched=candidate[i].second!=__none;
+            const bool previous=best[i].second!=__none;
+            if (matched!=previous) return matched;
+            if (matched) {
+                const size_t length=candidate[i].second-candidate[i].first;
+                const size_t old_length=best[i].second-best[i].first;
+                if (length!=old_length) return length>old_length;
+            }
+        }
+        return false;
+    }
     struct __state {
         int pc;
         size_t pos,repeat_boundary;
@@ -644,6 +752,8 @@ template<class _C,class _T> struct __program {
                   bool whole,bool previous_word,vector<capture>& result,
                   size_t& budget,size_t state_limit) const {
         const size_t start=initial.pos;
+        const bool longest=grammar() && !(f&regex_constants::match_any);
+        vector<capture> best;
         vector<__state> stack;
         stack.push_back(std::move(initial));
         const _C wordname=_C('w'); typename _T::char_class_type wordmask=traits.lookup_classname(&wordname,&wordname+1);
@@ -658,7 +768,13 @@ template<class _C,class _T> struct __program {
                 }
                 if (n.kind==__accept) {
                     if ((whole && pos!=input.size()) || ((f&regex_constants::match_not_null) && pos==start)) break;
-                    state.captures[0].second=pos; result=std::move(state.captures); return true;
+                    state.captures[0].second=pos;
+                    if (!longest || (pos==input.size() && (!marks || (flags&regex_constants::nosubs)))) {
+                        result=std::move(state.captures);
+                        return true;
+                    }
+                    if (longer(state.captures,best)) best.swap(state.captures);
+                    break;
                 }
                 if (n.kind==__split || n.kind==__loop) {
                     if (n.kind==__loop) {
@@ -715,6 +831,10 @@ template<class _C,class _T> struct __program {
                 if (!ok) break;
                 state.pc=n.left;
             }
+        }
+        if (!best.empty()) {
+            result.swap(best);
+            return true;
         }
         return false;
     }

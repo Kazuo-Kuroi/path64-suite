@@ -59,9 +59,9 @@ the reference for the design. Its test suite is the conformance test.
 
 New headers under validation are `<random>` (seed sequences, engines/adapters,
 POSIX entropy, all C++11 distribution templates and shuffle) and `<regex>`
-(traits, capture results, ECMAScript search and match with lookahead,
+(traits, capture results, ECMAScript lookahead, POSIX grammar modes,
 match and token iteration, and replacement). Fixed-sample random reference
-differences and regex grammar and locale coverage remain open.
+differences and some regex syntax and locale coverage remain open.
 
 The libc++ tuple-extension test `PR31384` differs from stdcxx and the
 system C++ library. The remaining C++11 library work includes

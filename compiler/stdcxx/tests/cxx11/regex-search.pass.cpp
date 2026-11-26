@@ -74,7 +74,7 @@ int main() {
     }
     try { std::regex bad_escape("\\a"); assert(false); } catch(const std::regex_error& e) { assert(e.code()==std::regex_constants::error_escape); }
     try { std::regex invalid("\\2(a)"); assert(false); } catch(const std::regex_error& e) { assert(e.code()==std::regex_constants::error_backref); }
-    try { std::regex unsupported("a",std::regex::extended); assert(false); } catch(const std::regex_error&) {}
+    try { std::regex unsupported("a",std::regex::collate); assert(false); } catch(const std::regex_error&) {}
     try { std::regex huge(std::string(9000,'a')); assert(false); } catch(const std::regex_error& e) { assert(e.code()==std::regex_constants::error_space); }
     try { std::regex_match(std::string(40,'a')+"!",std::regex("(a|aa)*")); assert(false); }
     catch(const std::regex_error& e) { assert(e.code()==std::regex_constants::error_complexity || e.code()==std::regex_constants::error_stack); }

@@ -42,6 +42,28 @@ re/re.syn/wsregex_token_iterator.pass.cpp
 re/re.alg/re.alg.match/lookahead_capture.pass.cpp
 re/re.alg/re.alg.search/lookahead.pass.cpp
 re/re.alg/re.alg.replace
+# Native POSIX grammar and resource-limit cases.
+re/re.alg/re.alg.match/egrep.pass.cpp
+re/re.alg/re.alg.match/exponential.pass.cpp
+re/re.alg/re.alg.match/grep.pass.cpp
+re/re.alg/re.alg.match/parse_curly_brackets.pass.cpp
+re/re.alg/re.alg.search/egrep.pass.cpp
+re/re.alg/re.alg.search/exponential.pass.cpp
+re/re.alg/re.alg.search/grep.pass.cpp
+re/re.const/re.matchflag/match_not_null.pass.cpp
+re/re.grammar/excessive_brace_count.pass.cpp
+re/re.regex/re.regex.assign/assign.il.pass.cpp
+re/re.regex/re.regex.assign/assign_iter_iter_flag.pass.cpp
+re/re.regex/re.regex.assign/assign_ptr_flag.pass.cpp
+re/re.regex/re.regex.assign/assign_ptr_size_flag.pass.cpp
+re/re.regex/re.regex.assign/assign_string_flag.pass.cpp
+re/re.regex/re.regex.construct/awk_oct.pass.cpp
+re/re.regex/re.regex.construct/il_flg.pass.cpp
+re/re.regex/re.regex.construct/iter_iter_flg.pass.cpp
+re/re.regex/re.regex.construct/ptr_flg.pass.cpp
+re/re.regex/re.regex.construct/ptr_size_flg.pass.cpp
+re/re.regex/re.regex.construct/string_flg.pass.cpp
+re/re.results/re.results.acc/index.pass.cpp
 # Integer distribution API/state checks. Fixed-sample higher-moment eval and
 # eval_param files remain separately reported RUNs; original PMF tests always run.
 numerics/rand/rand.dis/rand.dist.bern/rand.dist.bern.bin/assign.pass.cpp
