@@ -12,6 +12,7 @@ re/re.const/re.synopt
 re/re.const/re.err
 re/re.const/re.matchflag/match_flag_type.pass.cpp
 re/re.traits/isctype.pass.cpp
+re/re.traits/lookup_classname.pass.cpp
 re/re.traits/value.pass.cpp
 re/re.traits/length.pass.cpp
 # Random adapters unblock full uniform-distribution evaluation references.

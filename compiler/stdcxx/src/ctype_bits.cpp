@@ -47,6 +47,7 @@ _RWSTD_DEFINE_STATIC_CONST (const ctype_base::mask ctype_base::punct);
 _RWSTD_DEFINE_STATIC_CONST (const ctype_base::mask ctype_base::xdigit);
 _RWSTD_DEFINE_STATIC_CONST (const ctype_base::mask ctype_base::alnum);
 _RWSTD_DEFINE_STATIC_CONST (const ctype_base::mask ctype_base::graph);
+_RWSTD_DEFINE_STATIC_CONST (const ctype_base::mask ctype_base::blank);
 
 _RWSTD_DEFINE_STATIC_CONST (const _RWSTD_SIZE_T ctype<char>::table_size);
 

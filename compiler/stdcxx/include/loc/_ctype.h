@@ -54,7 +54,8 @@ enum __rw_ctype_mask {
     __rw_xdigit = 0x0100,
     __rw_alnum  = __rw_alpha | __rw_digit,
     __rw_graph  = 0x0200,
-    __rw_all    = 0x03ff
+    __rw_blank  = 0x0400,
+    __rw_all    = 0x07ff
 };
 
 _RWSTD_DEFINE_BITMASK_OPERATORS (__rw_ctype_mask);
@@ -83,6 +84,9 @@ struct _RWSTD_EXPORT ctype_base
     _RWSTD_STATIC_CONST (mask, xdigit = _RW::__rw_xdigit);
     _RWSTD_STATIC_CONST (mask, alnum  = _RW::__rw_alnum);
     _RWSTD_STATIC_CONST (mask, graph  = _RW::__rw_graph);
+#if defined (_RWSTD_CXX11) || defined (_RWSTD_LIB_SRC)
+    _RWSTD_STATIC_CONST (mask, blank  = _RW::__rw_blank);
+#endif
 };
 
 

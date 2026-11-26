@@ -89,6 +89,19 @@ passes 128/151 applicable cases in C++14 at O2, up from 113/151. All 15 status
 changes are passes. There are 22 existing runtime failures and one compile
 failure for ctype_base::blank, with 16 reference exclusions.
 
+The locale follow-up adds ctype_base::blank without changing the mask size or
+the locale database layout. Classic and libc-backed narrow and wide facets
+classify blanks, and localedef records the class from new input. Existing
+databases keep space and tab classification, with additional locale-specific
+blanks available when encoded in the database. A probe exercised old-format
+tables and the native C.utf8 locale. The class-name reference also checks that
+case-insensitive upper and lower include the alphabetic mask. It now passes
+with both compilers and both optimization levels in C++11 and C++14.
+The full regex sweep passes 129/151 applicable cases in C++14 at O2, with
+22 existing runtime failures and no compile failures. The full native original
+suite passes 82/82 in C++11 and 83/83 in C++14 at O0 and O2.
+[Regex traits specification](https://eel.is/c++draft/re.traits)
+
 ## Getting set up
 
 1. **Build the suite** as usual. The build's stage directory,
@@ -820,12 +833,12 @@ remains a WIP port.
 - [x] (Codex) Positive and negative ECMAScript lookahead. Assertions share
   the matcher's work and saved-state limits and commit only the first
   successful positive assertion's captures.
+- [x] (Codex) ctype_base::blank, locale-backed blank classification, and
+  case-insensitive upper/lower classes. The class-name reference passes.
 - [ ] Other grammar modes, complete syntax validation and locale-specific
-  primary/multicharacter collation. Unsupported modes throw regex_error. The
-  legacy `ctype_base` lacks `blank`, blocking one trait reference; the original
-  traits test still checks blank classification. Regex diagnostic wording is
-  implementation-defined: our per-code messages differ from libc++'s exact
-  text, so its exact-message test remains a recorded RUN difference.
+  primary/multicharacter collation. Unsupported modes throw regex_error.
+  The reference exact-message check still differs because diagnostic wording
+  is implementation-defined.
 
 The selected new references pass **106/110** in C++14 at both levels with
 psclang: 98 random and eight regex passes, three compile failures and one

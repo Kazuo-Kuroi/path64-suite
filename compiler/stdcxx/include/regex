@@ -128,7 +128,7 @@ public:
         string __key=__name(__first,__last); char_class_type __mask=0;
         if (__key=="alnum") __mask=ctype_base::alnum;
         else if (__key=="alpha") __mask=ctype_base::alpha;
-        else if (__key=="blank") __mask=__blank;
+        else if (__key=="blank") __mask=ctype_base::blank;
         else if (__key=="cntrl") __mask=ctype_base::cntrl;
         else if (__key=="digit" || __key=="d") __mask=ctype_base::digit;
         else if (__key=="graph") __mask=ctype_base::graph;
@@ -139,13 +139,13 @@ public:
         else if (__key=="upper") __mask=ctype_base::upper;
         else if (__key=="xdigit") __mask=ctype_base::xdigit;
         else if (__key=="w") __mask=ctype_base::alnum|ctype_base::upper|ctype_base::lower|__word;
-        if (__icase && (__mask&(ctype_base::lower|ctype_base::upper))) __mask|=ctype_base::lower|ctype_base::upper;
+        // In case-insensitive matching, upper and lower both include alpha.
+        if (__icase && (__mask&(ctype_base::lower|ctype_base::upper))) __mask|=ctype_base::alpha;
         return __mask;
     }
     bool isctype(_C __value,char_class_type __mask) const {
-        return ((__mask&__blank) && (__value==__ctype().widen(' ') || __value==__ctype().widen('\t'))) ||
-            ((__mask&__word) && __value==__ctype().widen('_')) ||
-            __ctype().is(ctype_base::mask(__mask&~(__word|__blank)),__value);
+        return ((__mask&__word) && __value==__ctype().widen('_')) ||
+            __ctype().is(ctype_base::mask(__mask&~__word),__value);
     }
     int value(_C __value,int __radix) const {
         char __c=__ctype().narrow(__value,'\0');
@@ -154,7 +154,7 @@ public:
     }
     locale_type imbue(locale_type __loc) { locale_type __old=__locale; __locale=__loc; return __old; }
     locale_type getloc() const { return __locale; }
-private: static constexpr char_class_type __word=1ULL<<32, __blank=1ULL<<33;
+private: static constexpr char_class_type __word=1ULL<<32;
 };
 // Capture ranges are non-owning. An unmatched range behaves as an empty string
 // even if its iterators still refer to nonempty input.

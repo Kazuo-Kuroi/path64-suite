@@ -68,7 +68,7 @@ __rw_classic_tab [_STD::ctype<char>::table_size] = {
     /* 0x06 */ __rw_cntrl,
     /* 0x07 */ __rw_cntrl,
     /* 0x08 */ __rw_cntrl,
-    /* 0x09 */ MASK (__rw_space | __rw_cntrl),
+    /* 0x09 */ MASK (__rw_space | __rw_cntrl | __rw_blank),
     /* 0x0a */ MASK (__rw_space | __rw_cntrl),
     /* 0x0b */ MASK (__rw_space | __rw_cntrl),
     /* 0x0c */ MASK (__rw_space | __rw_cntrl),
@@ -91,7 +91,7 @@ __rw_classic_tab [_STD::ctype<char>::table_size] = {
     /* 0x1d */ __rw_cntrl,
     /* 0x1e */ __rw_cntrl,
     /* 0x1f */ __rw_cntrl,
-    /* ' '  */ MASK (__rw_space | __rw_print),
+    /* ' '  */ MASK (__rw_space | __rw_print | __rw_blank),
     /* '!'  */ MASK (__rw_print | __rw_punct | __rw_graph),
     /* '"'  */ MASK (__rw_print | __rw_punct | __rw_graph),
     /* '#'  */ MASK (__rw_print | __rw_punct | __rw_graph),
@@ -196,7 +196,7 @@ __rw_classic_tab [_STD::ctype<char>::table_size] = {
     /* STX */ __rw_cntrl,
     /* ETX */ __rw_cntrl,
     /* PF  */ __rw_cntrl,
-    /* HT  */ __rw_cntrl,
+    /* HT  */ MASK (__rw_cntrl | __rw_blank),
     /* LC  */ __rw_cntrl,
     /* DEL */ __rw_cntrl,
     /*     */ MASK (0),
@@ -255,7 +255,7 @@ __rw_classic_tab [_STD::ctype<char>::table_size] = {
     /* NAK */ __rw_cntrl,
     /*     */ MASK (0),
     /* SUB */ __rw_cntrl,
-    /* SP  */ __rw_cntrl,
+    /* SP  */ MASK (__rw_cntrl | __rw_blank),
     /*     */ MASK (0),
     /*     */ MASK (0),
     /*     */ MASK (0),
@@ -899,6 +899,12 @@ ctype_byname<char>::ctype_byname (const char *name, _RWSTD_SIZE_T refs)
 
             if ((::isspace)(i))
                 m |= _RW::__rw_space;
+#if defined (__linux__) && !defined (_RWSTD_NO_ISBLANK)
+            if ((::isblank)(i))
+#else
+            if (i == ' ' || i == '\t')
+#endif
+                m |= _RW::__rw_blank;
             if ((::isprint)(i))
                 m |= _RW::__rw_print;
             if ((::iscntrl)(i))
@@ -935,18 +941,35 @@ ctype_byname<char>::ctype_byname (const char *name, _RWSTD_SIZE_T refs)
         }
     }
     else {
-        _C_delete_it = false;
-
-        _C_upper_tab = impl->toupper_tab;
-        _C_lower_tab = impl->tolower_tab;
-
         const mask *mask_tab =
             _RWSTD_REINTERPRET_CAST (const mask*, impl->mask_tab);
-
-        // verify that mask is the same size
         _RWSTD_ASSERT (sizeof *mask_tab == sizeof *impl->mask_tab);
 
-        _C_mask_tab = _RWSTD_CONST_CAST (mask*, mask_tab);
+        // Databases generated before the blank mask can still classify the
+        // two portable blanks. Keep their mapped tables intact.
+        if (!(mask_tab [' '] & _RW::__rw_blank) ||
+            !(mask_tab ['\t'] & _RW::__rw_blank)) {
+            mask *masks = new mask [table_size];
+            _TRY {
+                _C_upper_tab = new unsigned char [table_size * 2];
+            }
+            _CATCH (...) {
+                delete[] masks;
+                _RETHROW;
+            }
+            _C_lower_tab = _C_upper_tab + table_size;
+            ::memcpy (masks, mask_tab, table_size * sizeof (mask));
+            ::memcpy (_C_upper_tab, impl->toupper_tab, table_size);
+            ::memcpy (_C_lower_tab, impl->tolower_tab, table_size);
+            masks [' '] |= _RW::__rw_blank;
+            masks ['\t'] |= _RW::__rw_blank;
+            _C_mask_tab = masks;
+            _C_delete_it = true;
+        } else {
+            _C_upper_tab = impl->toupper_tab;
+            _C_lower_tab = impl->tolower_tab;
+            _C_mask_tab = mask_tab;
+        }
     }
 }
 

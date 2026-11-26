@@ -13,7 +13,22 @@ template<class C> void traits() {
     auto w=t.lookup_classname(word,word+1);
     assert(t.isctype(C('_'),w) && t.isctype(C('A'),w) && !t.isctype(C('-'),w));
     auto b=t.lookup_classname(blank,blank+5);
+    assert(b == std::ctype_base::blank);
+    const auto& facet = std::use_facet<std::ctype<C>>(std::locale::classic());
+    const C text[] = {C('\n'), C(' '), C('\t'), C('a')};
+    std::ctype_base::mask masks[4];
+    facet.is(text, text+4, masks);
+    assert(!(masks[0] & std::ctype_base::blank) &&
+           (masks[1] & std::ctype_base::blank) &&
+           (masks[2] & std::ctype_base::blank) &&
+           !(masks[3] & std::ctype_base::blank));
+    assert(facet.scan_is(std::ctype_base::blank, text, text+4) == text+1);
+    assert(facet.scan_not(std::ctype_base::blank, text+1, text+4) == text+3);
     assert(t.isctype(C(' '),b) && t.isctype(C('\t'),b) && !t.isctype(C('\n'),b));
+    const C lower[]={C('l'),C('o'),C('w'),C('e'),C('r')};
+    const auto folded=t.lookup_classname(lower,lower+5,true);
+    assert(t.isctype(C('A'),folded) && t.isctype(C('a'),folded));
+    assert(!t.isctype(C('1'),folded));
     assert(!t.isctype(C('A'),0));
     assert(t.value(C('f'),16)==15 && t.value(C('f'),10)==-1 && t.value(C('8'),8)==-1);
     assert(t.translate_nocase(C('A'))==C('a'));

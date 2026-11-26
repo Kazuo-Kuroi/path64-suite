@@ -85,46 +85,31 @@ __rw_get_mask (__rw_ctype_t    *impl,
 
         for (; beg != end; ++beg) {
 
-            // using binary search look up the character and its mask
-            _RWSTD_SIZE_T low  = 0;
+            // Use a half-open range, including when the table is empty.
+            _RWSTD_SIZE_T low = 0;
             _RWSTD_SIZE_T high = (_RWSTD_SIZE_T)impl->wmask_s;
+            const _RWSTD_UINT32_T target = static_cast<_RWSTD_UINT32_T> (*beg);
+            int classes = (*beg == L' ' || *beg == L'\t') ? __rw_blank : 0;
 
-            if (vec)
-                *vec = MaskT ();
-
-            while (low <= high) {
-
-                const _RWSTD_SIZE_T cur = (low + high) / 2;
-                const __rw_mask_elm next_elm = impl->wmask_tab (cur);
-
-                if (next_elm.ch == *beg) {
-
-                    // character found
-                    // if vec is non-0, fill it with the character's mask
-                    // otherwise, if scanning for a match and the char's
-                    // mask matches, or if scanning for a mismatch and
-                    // the char's mask does not match, return the pointer
-                    // to the current character; otherwise continue
-                    if (vec)
-                        *vec = MaskT (next_elm.mask & mask);
-                    else if (    scan_is && next_elm.mask & mask
-                             || !scan_is && !(next_elm.mask & mask))
-                        return beg;
-
+            while (low < high) {
+                const _RWSTD_SIZE_T cur = low + (high - low) / 2;
+                const __rw_mask_elm entry = impl->wmask_tab (cur);
+                const _RWSTD_UINT32_T code = static_cast<_RWSTD_UINT32_T> (entry.ch);
+                if (code == target) {
+                    classes |= entry.mask;
                     break;
                 }
-
-                // convert both sides to a sufficiently large type
-                // with the same signedness
-                if (  _RWSTD_STATIC_CAST (_RWSTD_UINT32_T, next_elm.ch)
-                    < _RWSTD_STATIC_CAST (_RWSTD_UINT32_T, *beg))
+                if (code < target)
                     low = cur + 1;
                 else
-                    high = cur - 1;
+                    high = cur;
             }
 
+            const int found = classes & mask;
             if (vec)
-                ++vec;
+                *vec++ = MaskT (found);
+            else if (scan_is == (found != 0))
+                return beg;
         }
 
         return beg;
@@ -132,6 +117,7 @@ __rw_get_mask (__rw_ctype_t    *impl,
 
     const __rw_setlocale clocale (locname, LC_CTYPE);
 
+    const wctype_t blank = mask & __rw_blank ? (::wctype)("blank") : wctype_t ();
     for (; beg != end; ++beg) {
 
         int m = 0;
@@ -143,6 +129,10 @@ __rw_get_mask (__rw_ctype_t    *impl,
         // `fits_char' is not used if all wide character
         // classification functions use below are present
         _RWSTD_UNUSED (fits_char);
+
+        if ((mask & __rw_blank) &&
+            (blank ? (::iswctype)(*beg, blank) != 0 : *beg == L' ' || *beg == L'\t'))
+            m |= __rw_blank;
 
         if (mask & __rw_space) {
 #ifndef _RWSTD_NO_ISWSPACE
@@ -650,9 +640,13 @@ ctype_byname (const char *name, _RWSTD_SIZE_T refs)
             _RETHROW;
         }
 
+        const wctype_t blank = (::wctype)("blank");
         for (char_type i = 0; i <= char_type (_RWSTD_UCHAR_MAX); i++) {
 
             int m = 0;
+
+            if (blank ? (::iswctype)(i, blank) != 0 : i == L' ' || i == L'\t')
+                m |= _RW::__rw_blank;
 
 #ifndef _RWSTD_NO_ISWSPACE
             if ((::iswspace)(i))

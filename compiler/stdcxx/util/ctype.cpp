@@ -789,7 +789,7 @@ process_ctype ()
             break;
 
         case Scanner::tok_blank:
-            scanner_.ignore_line();
+            process_mask (_RW::__rw_blank, "blank");
             break;
 
         case Scanner::tok_xlit_start:
