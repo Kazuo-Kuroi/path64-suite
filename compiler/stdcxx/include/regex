@@ -324,9 +324,14 @@ namespace __rw_regex {
 static const size_t __none=size_t(-1);
 template<class _C,class _T> struct __program {
     enum __kind { __empty,__literal,__any,__set,__cat,__alt,__repeat,__repeat_char,__group,__bol,__eol,__word,__backref,__jump,__split,__loop,__open,__close,__clear,__look,__look_accept,__accept };
+    typedef typename _T::string_type __key;
     struct __term {
-        _C lo,hi; typename _T::char_class_type mask; bool classified,negate;
-        __term() : lo(),hi(),mask(),classified(false),negate(false) {}
+        enum __kind { __single,__range,__class,__collated_range,__equivalence } kind;
+        _C lo,hi;
+        typename _T::char_class_type mask;
+        __key lower_key,upper_key;
+        bool negate;
+        __term() : kind(__single),lo(),hi(),mask(),negate(false) {}
     };
     struct __node {
         __kind kind; int left,right; _C value; size_t low,high,group,last_group; bool negate,lazy;
@@ -420,7 +425,7 @@ template<class _C,class _T> struct __program {
     bool shorthand(_C c,__term& term) {
         _C lower=traits.translate_nocase(c);
         if (lower!=_C('d') && lower!=_C('w') && lower!=_C('s')) return false;
-        term.classified=true; term.negate=c!=lower;
+        term.kind=__term::__class; term.negate=c!=lower;
         term.mask=traits.lookup_classname(&lower,&lower+1,(flags&regex_constants::icase)!=0); return true;
     }
     __term class_term() {
@@ -438,21 +443,28 @@ template<class _C,class _T> struct __program {
             ++at; size_t start=at;
             while (at<pattern.size() && !peek(':')) ++at;
             if (at==pattern.size() || at+1==pattern.size() || pattern[at+1]!=_C(']')) fail(regex_constants::error_ctype);
-            t.classified=true;
+            t.kind=__term::__class;
             t.mask=traits.lookup_classname(pattern.begin()+start,pattern.begin()+at,(flags&regex_constants::icase)!=0);
             if (t.mask==typename _T::char_class_type()) fail(regex_constants::error_ctype);
             at+=2; return t;
-        } else if (c==_C('[') && peek('.')) {
+        } else if (c==_C('[') && (peek('.') || peek('='))) {
+            const _C delimiter=pattern[at];
             const size_t start=++at;
-            while (at<pattern.size() && !peek('.')) ++at;
+            while (at<pattern.size() && pattern[at]!=delimiter) ++at;
             if (at+1>=pattern.size() || pattern[at+1]!=_C(']'))
                 fail(regex_constants::error_collate);
-            typename _T::string_type name=
+            const __key name=
                 traits.lookup_collatename(pattern.begin()+start,pattern.begin()+at);
             if (name.empty()) fail(regex_constants::error_collate);
+            at+=2;
+            if (delimiter==_C('=')) {
+                t.kind=__term::__equivalence;
+                t.lower_key=traits.transform_primary(name.begin(),name.end());
+                if (t.lower_key.empty()) fail(regex_constants::error_collate);
+                return t;
+            }
             if (name.size()!=1) fail(regex_constants::error_complexity);
             c=name[0];
-            at+=2;
         }
         t.lo=t.hi=c; return t;
     }
@@ -494,8 +506,18 @@ template<class _C,class _T> struct __program {
                 __term t=class_term();
                 if (peek('-') && at+1<pattern.size() && pattern[at+1]!=_C(']')) {
                     ++at; __term last=class_term();
-                    if (t.classified || last.classified || char_traits<_C>::lt(last.lo,t.lo)) fail(regex_constants::error_range);
+                    if (t.kind!=__term::__single || last.kind!=__term::__single)
+                        fail(regex_constants::error_range);
                     t.hi=last.lo;
+                    if (flags&regex_constants::collate) {
+                        t.kind=__term::__collated_range;
+                        t.lower_key=range_key(t.lo);
+                        t.upper_key=range_key(t.hi);
+                        if (t.upper_key<t.lower_key) fail(regex_constants::error_range);
+                    } else {
+                        t.kind=__term::__range;
+                        if (char_traits<_C>::lt(t.hi,t.lo)) fail(regex_constants::error_range);
+                    }
                 }
                 n.terms.push_back(t);
             }
@@ -641,27 +663,54 @@ template<class _C,class _T> struct __program {
     template<class _I> void assign(_I first,_I last,regex_constants::syntax_option_type f) {
         flags=f;
         const unsigned mode=grammar();
-        if ((mode && (mode&(mode-1))) || (f&regex_constants::collate))
-            fail(regex_constants::error_complexity);
+        if (mode && (mode&(mode-1))) fail(regex_constants::error_complexity);
         for (;first!=last;++first) { if (pattern.size()>=8192) fail(regex_constants::error_space); pattern.push_back(*first); }
         int root=expression(); if (at!=pattern.size()) fail(regex_constants::error_paren);
         if (max_ref>marks) fail(regex_constants::error_backref);
         __fragment result=compile(root); int accept=put(__node(__accept),true); patch(result.pending,accept); entry=result.first;
         vector<__node>().swap(ast);
     }
-    bool equal(_C a,_C b) const { return flags&regex_constants::icase?traits.translate_nocase(a)==traits.translate_nocase(b):a==b; }
+    bool equal(_C a,_C b) const {
+        if (flags&regex_constants::icase) return traits.translate_nocase(a)==traits.translate_nocase(b);
+        if (flags&regex_constants::collate) return traits.translate(a)==traits.translate(b);
+        return a==b;
+    }
+    __key range_key(_C c) const {
+        c=flags&regex_constants::icase?traits.translate_nocase(c):traits.translate(c);
+        return traits.transform(&c,&c+1);
+    }
+    static bool in_range(_C c,_C lo,_C hi) {
+        return !char_traits<_C>::lt(c,lo) && !char_traits<_C>::lt(hi,c);
+    }
     bool contains(const __node& n,_C c) const {
-        bool found=false;
         for (size_t i=0;i<n.terms.size();++i) {
-            const __term& t=n.terms[i]; bool hit;
-            if (t.classified) hit=traits.isctype(c,t.mask);
-            else {
-                hit=!char_traits<_C>::lt(c,t.lo) && !char_traits<_C>::lt(t.hi,c);
-                if (flags&regex_constants::icase) { _C folded=traits.translate_nocase(c); hit=hit || (!char_traits<_C>::lt(folded,traits.translate_nocase(t.lo)) && !char_traits<_C>::lt(traits.translate_nocase(t.hi),folded)); }
+            const __term& t=n.terms[i];
+            bool hit=false;
+            switch (t.kind) {
+            case __term::__single:
+                hit=equal(c,t.lo);
+                break;
+            case __term::__range:
+                hit=in_range(c,t.lo,t.hi);
+                if (!hit && (flags&regex_constants::icase))
+                    hit=in_range(traits.translate_nocase(c),traits.translate_nocase(t.lo),
+                                 traits.translate_nocase(t.hi));
+                break;
+            case __term::__class:
+                hit=traits.isctype(c,t.mask);
+                break;
+            case __term::__collated_range: {
+                const __key key=range_key(c);
+                hit=!(key<t.lower_key) && !(t.upper_key<key);
+                break;
             }
-            found=found || (t.negate?!hit:hit);
+            case __term::__equivalence:
+                hit=traits.transform_primary(&c,&c+1)==t.lower_key;
+                break;
+            }
+            if (hit!=t.negate) return !n.negate;
         }
-        return n.negate?!found:found;
+        return n.negate;
     }
     bool matches_char(const __node& n,_C c) const {
         if (n.kind==__literal) return equal(c,n.value);

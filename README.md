@@ -122,9 +122,10 @@ remain documented in the C++11 TODO.
 Unicode character limits. Three runtime `__int128` reference checks remain
 blocked by compiler lowering. `<regex>` supports ECMAScript lookahead and
 matching with the basic, extended, awk, grep, and egrep grammar flags. It also
-provides capture results, match and token iteration, and replacement.
-Locale collation and some syntax coverage remain open. Move-only `sort`,
-heap operations, `partial_sort` and
+provides capture results, match and token iteration, replacement, and
+locale-sensitive ranges with the `collate` flag. Locale-specific primary
+weights, multicharacter collating elements, and some syntax coverage remain
+open. Move-only `sort`, heap operations, `partial_sort`,
 `stable_partition`, `nth_element` and `stable_sort` are covered by original
 tests, including packed-bit iterators, stable ordering and temporary-buffer
 exception cleanup. C++11 math overloads and the C library header wrappers

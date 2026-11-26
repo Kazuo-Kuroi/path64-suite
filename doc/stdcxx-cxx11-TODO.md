@@ -13,8 +13,9 @@ container adaptors, forward_list, ratio, chrono, typeindex, scoped_allocator,
 atomic, thread, mutex, condition_variable, shared_mutex and future. The Phase 4
 table records the supported library versions and reference coverage.
 
-The remaining Phase 4 regex work covers syntax edge cases, locale collation,
-and resource behavior beyond the tested cases. The algorithm
+The remaining Phase 4 regex work covers syntax edge cases, named-locale
+primary weights, multicharacter collation, and resource behavior beyond the
+tested cases. The algorithm
 follow-up below closes the six failures from the November 25 audit. Random
 sampling still differs from the fixed-seed reference assertions. Compiler follow-ups include native
 atomics, narrow __sync operations and runtime __int128. The host array-length
@@ -146,9 +147,28 @@ C++11 at O0 and are in the checkpoint. The native original suite passes
 comparison of 6,643 short-input ERE searches agreed with glibc on whether
 a match exists and on its position and length.
 
-Locale-sensitive ranges, equivalence classes and multicharacter collating
-elements remain open. The exact-message comparison for error_collate remains
-a reference difference.
+### Regex collation
+
+With `collate`, range endpoints are compiled into sort keys from the regex
+traits. The matcher compares each character's key with those endpoints.
+`icase` folds characters before the range transform. Equality for literals,
+bracket members, and backreferences applies the relevant traits translation.
+Single-character equivalence expressions compare `transform_primary` keys.
+[Regex grammar and traits comparisons](https://eel.is/c++draft/re.grammar)
+
+Original tests cover narrow and wide collation facets with a reordered
+alphabet, case-insensitive and negated ranges, custom traits, invalid keys,
+and preservation of the old regex after a failed assignment. A native probe
+also matched `ä` in `[a-b]` with `collate` in `de_DE.utf8`.
+
+The native original suite passes 84/84 in C++11 and 85/85 in C++14 at O0
+and O2. The native C++14 O2 regex reference sweep remains at 150/151 with
+16 exclusions and identical per-file outcomes.
+
+The default traits still derive equivalence keys by folding case and applying
+the locale's full transform. Obtaining primary-only weights from named locales
+and recognizing multicharacter collating elements remain open. The reference
+comparison of exact `error_collate` wording remains a diagnostic difference.
 
 ## Getting set up
 
@@ -805,7 +825,7 @@ remains a WIP port.
 | `<thread>`, `<mutex>`, `<condition_variable>`, `<shared_mutex>` | `thread` except `futures` (151) | Done, header-only on pthreads: 112/112 (C++11), 143/143 (C++14; `shared_timed_mutex`, `shared_lock`); the rest are C++17. Timed mutexes are a flag under a mutex and condition (IRIX has no `pthread_mutex_timedlock`); `call_once` and the thread-exit list keep their state in class-template statics (the library binary is C++98). |
 | `<future>` | `thread/futures` (77) | Done, header-only: 66/66 applicable in C++11 and C++14. The C++14 sweep excluded two pass files by their markers. The negative compilation files are outside the pass runner. A reference-counted shared state (allocator-aware for `promise` and `packaged_task`), deferred and asynchronous states that run their function in `__execute`, a type-erased move-only `packaged_task` function; `*_at_thread_exit` use the thread-exit list in `rw/_c11_mutex_base.h`. Three psclang bugs fixed on the way (see the compiler list). |
 | `<random>` | `numerics/rand` (493) | All C++11 seed/engine/adapter/distribution APIs, POSIX random_device and shuffle are implemented (Codex). The weighted distribution checkpoint completes the template inventory; earlier fixed-sample higher-moment RUN differences remain open. This is not a whole-header conformance claim. |
-| `<regex>` | `re` (167) | In progress (Codex): constants, errors, traits, capture/results formatting and an initial ECMAScript search/match kernel. Match and token iteration, replacement, ECMAScript lookahead, and the five POSIX grammar modes are implemented. Locale collation and edge cases remain open. |
+| `<regex>` | `re` (167) | In progress (Codex): constants, errors, traits, capture/results formatting and an initial ECMAScript search/match kernel. Match and token iteration, replacement, ECMAScript lookahead, the five POSIX grammar modes, and locale-sensitive ranges are implemented. Named-locale primary weights, multicharacter collation and syntax edge cases remain open. |
 | `<typeindex>` | `utilities/type.index` (10) | Done, 10/10; `type_info::hash_code` is inline in `<typeinfo>`. |
 | `<scoped_allocator>` | `utilities/allocator.adaptor` (30) | Done, 30/30 in C++11 and C++14. |
 | `<codecvt>` | `localization/locale.stdcvt` (24) | Implemented: original `codecvt_utf8`, `codecvt_utf16`, `codecvt_utf8_utf16`; 24/24 references pass with both compilers. |
@@ -885,8 +905,10 @@ remains a WIP port.
   case-insensitive upper/lower classes. The class-name reference passes.
 - [x] (Codex) Basic, extended, awk, grep and egrep modes, with POSIX
   match selection, and narrow/wide coverage.
-- [ ] Complete syntax validation and locale-sensitive ranges, equivalence
-  classes and multicharacter collation. The reference exact-message check
+- [x] (Codex) Enable `collate` for locale-sensitive ranges and use trait keys
+  to match single characters against equivalence classes.
+- [ ] Complete syntax validation, named-locale primary weights, and
+  multicharacter collation. The reference exact-message check
   still differs because diagnostic wording is implementation-defined.
 
 The selected new references pass **106/110** in C++14 at both levels with
