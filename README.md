@@ -359,6 +359,7 @@ them.
 | XC5/Futurewei clang2whirl | Its implementation files carry GPL v2 notices, for example [c2w_expr.cxx](compiler/compiler/src/clang2whirl/c2w_expr.cxx). Clang-derived files retain their own notices. These differ from the compiler package's GPL v3 statement for the copyright holders it names. |
 | LLVM/Clang 4.0.1 build dependency | Historical University of Illinois/NCSA licensing, with separate third-party notices in the supplied LLVM/Clang source distribution. This dependency is supplied outside this checkout. |
 | `compiler-rt` | Dual University of Illinois/NCSA and MIT licensing: [LICENSE.TXT](compiler/compiler-rt/LICENSE.TXT). |
+| `libpsatomic` | MIT. See the notice in [atomic.c](compiler/compiler/src/libpscrt/atomic.c). |
 | `libcxxrt` | BSD 2-clause: [LICENSE](compiler/libcxxrt/LICENSE) and [COPYRIGHT](compiler/libcxxrt/COPYRIGHT). |
 | `libunwind` | MIT-style permission notices in [LICENSE](compiler/libunwind/LICENSE) and [COPYING](compiler/libunwind/COPYING), plus per-file notices. |
 | BSD libdwarf | BSD-style per-file notices, such as [libdwarf.c](compiler/libdwarf-bsd/libdwarf.c). Its [COPYING](compiler/libdwarf-bsd/COPYING) separately places PathScale-marked files under GPL v3. |

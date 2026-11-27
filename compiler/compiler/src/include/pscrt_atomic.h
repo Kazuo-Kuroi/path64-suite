@@ -1,4 +1,7 @@
-/* Path64 atomic runtime interface. SPDX-License-Identifier: GPL-2.0-only */
+/* Path64 atomic runtime interface. See ../libpscrt/atomic.c for the notice.
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Path64 contributors
+ */
 #ifndef PATH64_PSCRT_ATOMIC_H
 #define PATH64_PSCRT_ATOMIC_H
 
