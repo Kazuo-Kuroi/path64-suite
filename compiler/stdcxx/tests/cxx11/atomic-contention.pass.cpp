@@ -1,8 +1,6 @@
-// Original: std::atomic under contention. psclang lowers __sync only for
-// 4- and 8-byte operands, so 1- and 2-byte atomics compare-and-swap their
-// aligned 4-byte word (neighbouring bytes, atomic or not, must survive),
-// and other sizes take a pooled spin lock. Also __sync_synchronize, which
-// psclang did not lower (atomic_thread_fence, atomic_flag).
+// Exercise native-width atomics, pooled locks and pointer arithmetic under
+// contention. Narrow updates must preserve adjacent objects, including an
+// ordinary byte written by one thread. Also cover atomic_flag and fences.
 #include <atomic>
 #include <cassert>
 #include <cstdint>

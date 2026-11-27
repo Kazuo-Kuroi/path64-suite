@@ -340,13 +340,27 @@ template <class _Tp> struct __atomic_xor
 { _Tp __v; _Tp operator() (_Tp __o) const noexcept { return _Tp (__o ^ __v); } };
 template <class _Tp> struct __atomic_ptr_add
 {
-    ptrdiff_t __v;
+    uintptr_t __bytes;
     _Tp* operator() (_Tp* __o) const noexcept
     {
-        return reinterpret_cast<_Tp*>(reinterpret_cast<uintptr_t>(__o)
-                                      + uintptr_t (__v) * sizeof (_Tp));
+        return reinterpret_cast<_Tp*>(reinterpret_cast<uintptr_t>(__o) + __bytes);
     }
 };
+
+template <class _Tp>
+inline _Tp* __atomic_ptr_fetch (_Tp* volatile* __p, ptrdiff_t __elements,
+                                memory_order __m, bool __subtract) noexcept
+{
+    const uintptr_t __bytes = uintptr_t (__elements) * sizeof (_Tp);
+#ifdef _RWSTD_NATIVE_ATOMIC_X86_64
+    return __subtract ? __atomic_fetch_sub (__p, __bytes, __m)
+                      : __atomic_fetch_add (__p, __bytes, __m);
+#else
+    (void)__m;
+    const __atomic_ptr_add<_Tp> __f = { __subtract ? uintptr_t (0) - __bytes : __bytes };
+    return __atomic_ops<_Tp*>::__update (__p, __f);
+#endif
+}
 
 // the members of atomic<T> for every T, in both cv-qualifications
 #define _RWSTD_ATOMIC_MEMBERS(_CV)                                             \
@@ -451,16 +465,10 @@ struct atomic : __rw_c11::__atomic_base<_Tp>
 };
 
 #define _RWSTD_ATOMIC_POINTER(_CV)                                             \
-    _Tp* fetch_add (ptrdiff_t __o, memory_order = memory_order_seq_cst) _CV noexcept \
-    {                                                                          \
-        __rw_c11::__atomic_ptr_add<_Tp> __f = { __o };                         \
-        return _Ops::__update (&this->__a, __f);                               \
-    }                                                                          \
-    _Tp* fetch_sub (ptrdiff_t __o, memory_order = memory_order_seq_cst) _CV noexcept \
-    {                                                                          \
-        __rw_c11::__atomic_ptr_add<_Tp> __f = { -__o };                        \
-        return _Ops::__update (&this->__a, __f);                               \
-    }                                                                          \
+    _Tp* fetch_add (ptrdiff_t __o, memory_order __m = memory_order_seq_cst) _CV noexcept \
+    { return __rw_c11::__atomic_ptr_fetch (&this->__a, __o, __m, false); }     \
+    _Tp* fetch_sub (ptrdiff_t __o, memory_order __m = memory_order_seq_cst) _CV noexcept \
+    { return __rw_c11::__atomic_ptr_fetch (&this->__a, __o, __m, true); }      \
     _Tp* operator++ (int) _CV noexcept { return fetch_add (1); }               \
     _Tp* operator-- (int) _CV noexcept { return fetch_sub (1); }               \
     _Tp* operator++ () _CV noexcept { return fetch_add (1) + 1; }              \
@@ -472,7 +480,6 @@ template <class _Tp>
 struct atomic<_Tp*> : __rw_c11::__atomic_base<_Tp*>
 {
     typedef __rw_c11::__atomic_base<_Tp*> _Base;
-    typedef __rw_c11::__atomic_ops<_Tp*> _Ops;
 
     atomic () noexcept = default;
     constexpr atomic (_Tp* __d) noexcept : _Base (__d) { }

@@ -1,6 +1,8 @@
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 static int order_calls;
 
@@ -43,6 +45,40 @@ void check_lock_free() {
     assert(!__atomic_is_lock_free(large, bytes));
 #endif
 }
+
+void check_pointer_arithmetic() {
+    struct Row { int data[3]; } rows[6];
+    Row* start = rows + 2;
+    Row* cursor = start;
+    const auto address = reinterpret_cast<std::uintptr_t>(start);
+
+    assert(__atomic_fetch_add(&cursor, 1, __ATOMIC_RELAXED) == start);
+    assert(reinterpret_cast<std::uintptr_t>(cursor) == address + 1);
+    assert(__atomic_sub_fetch(&cursor, 1, __ATOMIC_ACQ_REL) == start);
+    assert(__atomic_add_fetch(&cursor, sizeof(Row), __ATOMIC_RELEASE) == start + 1);
+    assert(__atomic_fetch_sub(&cursor, sizeof(Row), __ATOMIC_ACQUIRE) == start + 1);
+    assert(cursor == start);
+
+#ifdef __clang__
+    _Atomic(Row*) c11;
+    __c11_atomic_init(&c11, start);
+    std::ptrdiff_t step = -2;
+    assert(__c11_atomic_fetch_add(&c11, step++, __ATOMIC_RELAXED) == start);
+    assert(step == -1 && __c11_atomic_load(&c11, __ATOMIC_ACQUIRE) == rows);
+    (void)__c11_atomic_fetch_sub(&c11, step, __ATOMIC_RELEASE);
+    assert(__c11_atomic_load(&c11, __ATOMIC_RELAXED) == rows + 1);
+#endif
+
+    volatile std::atomic<Row*> library(start);
+    assert(library.fetch_add(2, std::memory_order_relaxed) == start);
+    assert(library.fetch_sub(-1, std::memory_order_release) == rows + 4);
+    assert(library.fetch_sub(3, std::memory_order_acq_rel) == rows + 5);
+    assert(library.load() == start);
+    // An even stride wraps this delta to zero in pointer-width arithmetic.
+    assert(library.fetch_sub(std::numeric_limits<std::ptrdiff_t>::min()) == start);
+    assert(library.load() == start);
+}
+
 
 template<class T>
 int change_input(T& input, T value) {
@@ -109,6 +145,7 @@ void check_integral(T first, T second) {
 int main() {
     check_flags();
     check_lock_free();
+    check_pointer_arithmetic();
     check_integral<std::uint8_t>(0xf1, 0x82);
     check_integral<std::int16_t>(-31000, 29000);
     check_integral<std::uint32_t>(0xf1020304, 0x81234567);

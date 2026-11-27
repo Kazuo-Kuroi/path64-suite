@@ -903,9 +903,19 @@ remains a WIP port.
   consistent stores at runtime. Compare-exchange derives the valid failure
   order for the single-order overload. The flag retains its existing int
   layout, and larger objects continue to use the spin-lock pool.
-- [ ] Extend compiler lowering to pointer arithmetic builtins and types and
-  alignments that need a runtime fallback. Verify native ordering on other
-  supported platforms.
+- [x] **Native atomic pointer arithmetic on x86-64.** psclang lowers GNU
+  add and subtract builtins with byte displacements. C11 fetch-add and
+  fetch-sub scale by the pointee size, including the saved stride of a
+  variable-length row. `std::atomic<T*>` passes a scaled byte displacement
+  to the native GNU builtins and computes it in unsigned pointer-width
+  arithmetic on both library paths. Object inspection confirmed locked
+  `xadd` in the native library path and pointer-width `xadd` in 32-bit and
+  64-bit builtin probes. A standalone C11 probe verified saved
+  VLA strides at O0 and O2, and the original C++ test covers signed offsets,
+  return values, and the minimum `ptrdiff_t` displacement.
+  [GNU atomic builtin semantics](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html)
+- [ ] Extend compiler lowering to types and alignments that need a runtime
+  fallback. Verify native ordering on other supported platforms.
 
 `compiler-native-atomic-access.pass.cpp` covers each width, signed and unsigned
 values, pointer operations, discarded results, runtime-order side effects,

@@ -1560,9 +1560,17 @@ WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
   QualType object_type = expr->getPtr()->getType()->getPointeeType();
   if (const AtomicType *atomic = object_type->getAs<AtomicType>())
     object_type = atomic->getValueType();
+  const bool pointer_rmw = object_type->isPointerType() &&
+      (rmw == INTRN_FETCH_AND_ADD_I4 || rmw == INTRN_FETCH_AND_SUB_I4 ||
+       rmw == INTRN_ADD_AND_FETCH_I4 || rmw == INTRN_SUB_AND_FETCH_I4);
+  const bool scale_pointer = pointer_rmw &&
+      (op == AtomicExpr::AO__c11_atomic_fetch_add || op == AtomicExpr::AO__c11_atomic_fetch_sub);
+  const QualType pointee = scale_pointer ? object_type->getPointeeType() : QualType();
   const auto size = _builder->Context()->getTypeSizeInChars(object_type).getQuantity();
   if ((init || load || store || exchange || compare || rmw != INTRINSIC_NONE) &&
-      (object_type->isIntegerType() || (rmw == INTRINSIC_NONE && object_type->isPointerType())) &&
+      (object_type->isIntegerType() || pointer_rmw ||
+       (rmw == INTRINSIC_NONE && object_type->isPointerType())) &&
+      (!scale_pointer || (!pointee->isIncompleteType() && !pointee->isFunctionType())) &&
       (size == 1 || size == 2 || size == 4 ||
        (size == 8 && MTYPE_byte_size(Pointer_Mtype) == 8))) {
     const TY_IDX ty = _builder->TB().ConvertType(object_type.getUnqualifiedType());
@@ -1600,8 +1608,23 @@ WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
           op == AtomicExpr::AO__atomic_exchange ||
           op == AtomicExpr::AO__atomic_compare_exchange)
         source = evaluate(input, ".atomic.input");
-      else
-        value = save(ty, ConvertToNode(input), ".atomic.value");
+      else {
+        WN *operand = ConvertToNode(input);
+        if (pointer_rmw) {
+          operand = WN_Int_Type_Conversion(operand, mtype);
+          if (scale_pointer) {
+            // The locked x86 operation takes a byte displacement. Only C11
+            // specifies an element count, including pointers to VLA rows.
+            WN *stride = pointee->isArrayType() && pointee->isVariablyModifiedType()
+              ? WN_Int_Type_Conversion(_builder->Emit_vla_size(pointee), mtype)
+              : WN_Intconst(mtype, _builder->Context()->getTypeSizeInChars(pointee).getQuantity());
+            operand = WN_Mpy(mtype, operand, stride);
+          }
+          value = save(MTYPE_To_TY(mtype), operand, ".atomic.offset");
+        } else {
+          value = save(ty, operand, ".atomic.value");
+        }
+      }
     }
     const Expr *output = op == AtomicExpr::AO__atomic_load ? expr->getVal1() :
                          op == AtomicExpr::AO__atomic_exchange ? expr->getVal2() : NULL;
@@ -1638,8 +1661,9 @@ WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
       const INTRINSIC i4 = compare ? INTRN_VAL_COMPARE_AND_SWAP_I4 :
                            rmw != INTRINSIC_NONE ? rmw : INTRN_LOCK_TEST_AND_SET_I4;
       const INTRINSIC intrinsic = size == 8 ? Sync_Intrinsic_For_Size(i4, size) : i4;
+      const TY_IDX operand_ty = pointer_rmw ? MTYPE_To_TY(mtype) : ty;
       WN *args[] = { WGEN_CreateParm(Pointer_Mtype, address, pointer_ty),
-                     WGEN_CreateParm(promoted, compare ? WN_COPY_Tree(expected) : value, ty),
+                     WGEN_CreateParm(promoted, compare ? WN_COPY_Tree(expected) : value, operand_ty),
                      compare ? WGEN_CreateParm(promoted, value, ty) : NULL };
       WN *call = WN_Create_Intrinsic(OPR_INTRINSIC_CALL,
                                     returns_value ? promoted : MTYPE_V, MTYPE_V,
