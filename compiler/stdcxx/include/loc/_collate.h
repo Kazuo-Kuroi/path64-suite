@@ -72,6 +72,10 @@ public:
         return false;
     }
 
+    bool _C_is_collating_element (const char_type*, const char_type*) const {
+        return false;
+    }
+
     int
     compare (const char_type* __low1, const char_type* __high1,
              const char_type* __low2, const char_type* __high2) const {
@@ -122,6 +126,7 @@ public:
     virtual ~collate () _RWSTD_ATTRIBUTE_NOTHROW;
 
     bool _C_primary_key (const char_type*, const char_type*, string_type&) const;
+    bool _C_is_collating_element (const char_type*, const char_type*) const;
 
     int
     compare (const char_type* __low1, const char_type* __high1,
@@ -172,6 +177,7 @@ public:
     virtual ~collate () _RWSTD_ATTRIBUTE_NOTHROW;
 
     bool _C_primary_key (const char_type*, const char_type*, string_type&) const;
+    bool _C_is_collating_element (const char_type*, const char_type*) const;
 
     int
     compare (const char_type* __low1, const char_type* __high1,

@@ -102,8 +102,7 @@ public:
     template<class _I> string_type lookup_collatename(_I __first,_I __last) const {
         string_type __text(__first,__last);
         if (__text.size()==1) return __text;
-        // Portable POSIX symbolic names; locale-specific multicharacter
-        // collation elements will be added with the matching engine.
+        // Portable symbolic names also work in the classic locale.
         struct __entry { const char* __name; unsigned __value; };
         static const __entry __names[]={
             {"nul",0},{"alert",7},{"backspace",8},{"tab",9},{"newline",10},
@@ -127,6 +126,9 @@ public:
         string __key=__name(__text.begin(),__text.end());
         for (size_t __i=0;__i<sizeof(__names)/sizeof(*__names);++__i)
             if (__key==__names[__i].__name) return string_type(1,__ctype().widen(char(__names[__i].__value)));
+        const _C* __p=__text.data();
+        if (use_facet<collate<_C> >(__locale)._C_is_collating_element(__p,__p+__text.size()))
+            return __text;
         return string_type();
     }
     template<class _I> char_class_type lookup_classname(_I __first,_I __last,bool __icase=false) const {
@@ -328,15 +330,16 @@ typedef match_results<wstring::const_iterator> wsmatch;
 namespace __rw_regex {
 static const size_t __none=size_t(-1);
 template<class _C,class _T> struct __program {
-    enum __kind { __empty,__literal,__any,__set,__cat,__alt,__repeat,__repeat_char,__group,__bol,__eol,__word,__backref,__jump,__split,__loop,__open,__close,__clear,__look,__look_accept,__accept };
+    enum __kind { __empty,__literal,__any,__set,__set_elements,__cat,__alt,__repeat,__repeat_char,__group,__bol,__eol,__word,__backref,__jump,__split,__loop,__open,__close,__clear,__look,__look_accept,__accept };
     typedef typename _T::string_type __key;
     struct __term {
-        enum __kind { __single,__range,__class,__collated_range,__equivalence } kind;
+        enum __kind { __single,__range,__class,__collated_range,__equivalence,__element } kind;
         _C lo,hi;
         typename _T::char_class_type mask;
         __key lower_key,upper_key;
         bool negate;
         __term() : kind(__single),lo(),hi(),mask(),negate(false) {}
+        size_t width() const { return kind==__element?lower_key.size():1; }
     };
     struct __node {
         __kind kind; int left,right; _C value; size_t low,high,group,last_group; bool negate,lazy;
@@ -458,17 +461,24 @@ template<class _C,class _T> struct __program {
             while (at<pattern.size() && pattern[at]!=delimiter) ++at;
             if (at+1>=pattern.size() || pattern[at+1]!=_C(']'))
                 fail(regex_constants::error_collate);
-            const __key name=
+            __key name=
                 traits.lookup_collatename(pattern.begin()+start,pattern.begin()+at);
             if (name.empty()) fail(regex_constants::error_collate);
             at+=2;
             if (delimiter==_C('=')) {
+                if (name.size()!=1) fail(regex_constants::error_complexity);
                 t.kind=__term::__equivalence;
+                if (flags&regex_constants::icase)
+                    for (_C& character : name) character=traits.translate_nocase(character);
                 t.lower_key=traits.transform_primary(name.begin(),name.end());
                 if (t.lower_key.empty()) fail(regex_constants::error_collate);
                 return t;
             }
-            if (name.size()!=1) fail(regex_constants::error_complexity);
+            if (name.size()!=1) {
+                t.kind=__term::__element;
+                t.lower_key=name;
+                return t;
+            }
             c=name[0];
         }
         t.lo=t.hi=c; return t;
@@ -524,9 +534,13 @@ template<class _C,class _T> struct __program {
                         if (char_traits<_C>::lt(t.hi,t.lo)) fail(regex_constants::error_range);
                     }
                 }
+                if (t.kind==__term::__element) n.kind=__set_elements;
                 n.terms.push_back(t);
             }
             if (!peek(']')) fail(regex_constants::error_brack);
+            if (n.kind==__set_elements)
+                std::sort(n.terms.begin(),n.terms.end(),
+                          [](const __term& a,const __term& b) { return a.width()<b.width(); });
             ++at; return put(n);
         }
         if (c==_C('.')) n.kind=__any;
@@ -709,17 +723,21 @@ template<class _C,class _T> struct __program {
                 hit=!(key<t.lower_key) && !(t.upper_key<key);
                 break;
             }
-            case __term::__equivalence:
-                hit=traits.transform_primary(&c,&c+1)==t.lower_key;
+            case __term::__equivalence: {
+                const _C character=flags&regex_constants::icase?traits.translate_nocase(c):c;
+                hit=traits.transform_primary(&character,&character+1)==t.lower_key;
                 break;
             }
-            if (hit!=t.negate) return !n.negate;
+            case __term::__element:
+                return false; // Multicharacter terms follow all scalar terms.
+            }
+            if (hit!=t.negate) return true;
         }
-        return n.negate;
+        return false;
     }
     bool matches_char(const __node& n,_C c) const {
         if (n.kind==__literal) return equal(c,n.value);
-        if (n.kind==__set) return contains(n,c);
+        if (n.kind==__set) return contains(n,c)!=n.negate;
         if (grammar()) return c!=_C(0);
         return c!=_C('\n') && c!=_C('\r')
             && !(sizeof(_C)>1 && (c==_C(0x2028) || c==_C(0x2029)));
@@ -758,6 +776,41 @@ template<class _C,class _T> struct __program {
             captures[0].first=start;
         }
     };
+    bool match_collating_set(const __node& n,const vector<_C>& input,__state& state,
+                             vector<__state>& stack,size_t& budget,size_t state_limit) const {
+        const size_t available=input.size()-state.pos;
+        if (!available) return false;
+        size_t length=contains(n,input[state.pos])?1:0;
+        if (n.negate && length) return false;
+
+        for (const __term& t : n.terms) {
+            if (t.kind!=__term::__element) continue;
+            spend(budget);
+            const size_t width=t.width();
+            if (width>available) break;
+            if (width==length) continue;
+            size_t i=0;
+            for (;i<width;++i) {
+                spend(budget);
+                if (!equal(input[state.pos+i],t.lower_key[i])) break;
+            }
+            if (i!=width) continue;
+            if (n.negate) return false;
+            // Prefer the longer element while allowing the rest of the
+            // expression to backtrack to every shorter matching length.
+            if (length) {
+                if (stack.size()>=state_limit) fail(regex_constants::error_stack);
+                __state alternative=state;
+                alternative.pc=n.left;
+                alternative.pos+=length;
+                stack.push_back(std::move(alternative));
+            }
+            length=width;
+        }
+        if (n.negate) length=1;
+        state.pos+=length;
+        return length!=0;
+    }
     // One pending continuation stands for the remaining lengths of this run.
     // A greedy retry steps down within the scanned run. A lazy retry tests
     // one more character only after the shorter match has failed.
@@ -843,6 +896,8 @@ template<class _C,class _T> struct __program {
                 }
                 if (n.kind==__repeat_char)
                     ok=repeat_char(n,input,state,stack,budget,state_limit);
+                else if (n.kind==__set_elements)
+                    ok=match_collating_set(n,input,state,stack,budget,state_limit);
                 else if (n.kind==__literal || n.kind==__any || n.kind==__set) {
                     ok=pos<input.size() && matches_char(n,input[pos]);
                     if (ok) ++state.pos;

@@ -49,6 +49,8 @@
 
 #ifdef __GLIBC__
 #  include <langinfo.h>
+#  include <locale.h>
+#  include <regex.h>
 #endif
 
 #ifndef _RWSTD_NO_WCHAR_H
@@ -136,6 +138,91 @@ _RWSTD_NAMESPACE (__rw) {
 // computes LC_XXX category from a numeric facet id, returns the
 // LC_XXX category for standard facets, LC_ALL for all others
 int __rw_get_cat (int);
+
+template <class CharT>
+static const _STD::collate_byname<CharT>*
+__rw_named_collation (const _STD::collate<CharT>& facet)
+{
+#ifndef _RWSTD_NO_DYNAMIC_CAST
+    if (typeid (facet) == typeid (_STD::collate_byname<CharT>))
+        return static_cast<const _STD::collate_byname<CharT>*> (&facet);
+#endif
+    return 0;
+}
+
+#ifdef __GLIBC__
+class __rw_collating_locale
+{
+    locale_t locale_;
+    locale_t previous_;
+
+    __rw_collating_locale (const __rw_collating_locale&);
+    void operator= (const __rw_collating_locale&);
+
+public:
+    explicit __rw_collating_locale (const char* name)
+        : locale_ (newlocale (LC_COLLATE_MASK | LC_CTYPE_MASK, name, 0)),
+          previous_ (locale_ ? uselocale (locale_) : 0) { }
+
+    ~__rw_collating_locale () {
+        if (previous_) uselocale (previous_);
+        if (locale_) freelocale (locale_);
+    }
+
+    bool active () const { return previous_ != 0; }
+};
+
+static _STD::string
+__rw_collating_bytes (const char* low, const char* high)
+{
+    return _STD::string (low, high);
+}
+
+#ifndef _RWSTD_NO_WCHAR_T
+static _STD::string
+__rw_collating_bytes (const wchar_t* low, const wchar_t* high)
+{
+    if (_STD::char_traits<wchar_t>::find (low, high - low, wchar_t ()))
+        return _STD::string ();
+
+    const _STD::wstring name (low, high);
+    const wchar_t* cursor = name.c_str ();
+    mbstate_t state = mbstate_t ();
+    const _RWSTD_SIZE_T size = wcsrtombs (0, &cursor, 0, &state);
+    if (!size || size == _RWSTD_SIZE_MAX)
+        return _STD::string ();
+
+    _STD::string bytes (size, '\0');
+    cursor = name.c_str ();
+    state = mbstate_t ();
+    if (wcsrtombs (&bytes [0], &cursor, size, &state) != size)
+        return _STD::string ();
+    return bytes;
+}
+#endif
+
+template <class CharT>
+static bool
+__rw_libc_collating_element (const char* locale_name, const CharT* low,
+                            const CharT* high)
+{
+    const __rw_collating_locale guard (locale_name);
+    if (!guard.active ()) return false;
+    const _STD::string name = __rw_collating_bytes (low, high);
+    if (name.size () < 2) return false;
+    for (_RWSTD_SIZE_T i = 0; i < name.size (); ++i)
+        if (strchr (".=:", name [i])) return false;
+
+    // Let glibc look up one collating symbol in its native locale data.
+    // Delimiters cannot occur in the name supplied to the C regex parser.
+    const _STD::string pattern = "[[." + name + ".]]";
+    regex_t compiled;
+    if (regcomp (&compiled, pattern.c_str (), REG_EXTENDED | REG_NOSUB))
+        return false;
+    regfree (&compiled);
+    return true;
+}
+#endif   // __GLIBC__
 
 
 #ifndef _RWSTD_NO_WCHAR_T
@@ -967,14 +1054,34 @@ do_transform (const char* low, const char* high) const
 bool collate<char>::
 _C_primary_key (const char* low, const char* high, string_type& out) const
 {
+    const collate_byname<char>* named = _RW::__rw_named_collation (*this);
+    if (named) {
+        out = named->_C_transform (low, high, true);
+        return true;
+    }
 #ifndef _RWSTD_NO_DYNAMIC_CAST
-    if (typeid (*this) == typeid (collate_byname<char>)) {
-        out = static_cast<const collate_byname<char>&> (*this)
-            ._C_transform (low, high, true);
+    if (typeid (*this) == typeid (collate<char>)) {
+        out = do_transform (low, high);
         return true;
     }
 #endif
     return false;
+}
+
+bool collate<char>::
+_C_is_collating_element (const char* low, const char* high) const
+{
+    if (high - low < 2 || !_RW::__rw_named_collation (*this)) return false;
+    const _RW::__rw_collate_t* db = static_cast<const _RW::__rw_collate_t*> (_C_data ());
+    if (db && !(this->_C_opts & this->_C_use_libc)) {
+        const char* last = low;
+        return _RW::__rw_get_n_ce_offset (db, &last, high) >= 0 && last == high - 1;
+    }
+#ifdef __GLIBC__
+    return _RW::__rw_libc_collating_element (_C_get_name (), low, high);
+#else
+    return false;
+#endif
 }
 
 collate<char>::string_type
@@ -1226,14 +1333,34 @@ do_transform (const wchar_t* low, const wchar_t* high) const
 bool collate<wchar_t>::
 _C_primary_key (const wchar_t* low, const wchar_t* high, string_type& out) const
 {
+    const collate_byname<wchar_t>* named = _RW::__rw_named_collation (*this);
+    if (named) {
+        out = named->_C_transform (low, high, true);
+        return true;
+    }
 #ifndef _RWSTD_NO_DYNAMIC_CAST
-    if (typeid (*this) == typeid (collate_byname<wchar_t>)) {
-        out = static_cast<const collate_byname<wchar_t>&> (*this)
-            ._C_transform (low, high, true);
+    if (typeid (*this) == typeid (collate<wchar_t>)) {
+        out = do_transform (low, high);
         return true;
     }
 #endif
     return false;
+}
+
+bool collate<wchar_t>::
+_C_is_collating_element (const wchar_t* low, const wchar_t* high) const
+{
+    if (high - low < 2 || !_RW::__rw_named_collation (*this)) return false;
+    const _RW::__rw_collate_t* db = static_cast<const _RW::__rw_collate_t*> (_C_data ());
+    if (db && !(this->_C_opts & this->_C_use_libc)) {
+        const wchar_t* last = low;
+        return _RW::__rw_get_w_ce_offset (db, &last, high) >= 0 && last == high - 1;
+    }
+#ifdef __GLIBC__
+    return _RW::__rw_libc_collating_element (_C_get_name (), low, high);
+#else
+    return false;
+#endif
 }
 
 collate<wchar_t>::string_type

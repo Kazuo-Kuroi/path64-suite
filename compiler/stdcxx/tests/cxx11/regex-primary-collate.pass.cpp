@@ -29,7 +29,11 @@ int main() {
     struct payload {
         unsigned table_offset;
         unsigned table[256];
-        unsigned weights[3][3];
+        unsigned weights[4][3];
+        unsigned element_offsets[2];
+        unsigned element_tables[2];
+        unsigned char element_first[2];
+        unsigned char element_last[2];
         char names[4];
         unsigned char first_char;
     } data = {};
@@ -39,11 +43,16 @@ int main() {
     header.n_char_tab_off = header.w_char_tab_off = offsetof(payload, table);
     header.n_char_off_tab_off = header.w_char_off_tab_off = offsetof(payload, table_offset);
     header.n_char_first_char_off = header.w_char_first_char_off = offsetof(payload, first_char);
+    header.n_ce_off_tab_off = header.w_ce_off_tab_off = offsetof(payload, element_offsets);
+    header.n_ce_tab_off = header.w_ce_tab_off = offsetof(payload, element_tables);
+    header.n_ce_first_char_off = header.w_ce_first_char_off = offsetof(payload, element_first);
+    header.n_ce_last_char_off = header.w_ce_last_char_off = offsetof(payload, element_last);
     header.weight_tab_off = offsetof(payload, weights);
     header.elm_size = sizeof data.weights[0];
-    header.num_elms = 3;
+    header.num_elms = 4;
     header.longest_weight = 1;
     header.num_weights = 2;
+    header.largest_ce = 2;
     data.names[0] = data.names[2] = 'C';
     data.table['a'] = 0;
     data.table['b'] = 1;
@@ -53,6 +62,13 @@ int main() {
     data.weights[1][2] = 40;
     data.weights[2][1] = 50;
     data.weights[2][2] = 30;
+    data.weights[3][1] = 60;
+    data.weights[3][2] = 30;
+    data.element_offsets[1] = 1;
+    data.element_tables[0] = 0x80000001;
+    data.element_tables[1] = 3;
+    data.element_first[0] = data.element_last[0] = 'c';
+    data.element_first[1] = data.element_last[1] = 'h';
 
     char path[] = "/tmp/path64-primary-collate-XXXXXX";
     int fd = mkstemp(path);
@@ -74,12 +90,37 @@ int main() {
     assert(traits.transform_primary(&b, &b + 1) == std::string(1, char(20)));
     assert(traits.transform_primary(&c, &c + 1) == std::string(1, char(50)));
     assert(traits.transform_primary(&a, &a).empty());
+    const char element[] = "cha";
+    assert(traits.lookup_collatename(element, element + 2) == "ch");
+    assert(traits.lookup_collatename(element, element + 3).empty());
+
+    std::regex narrow;
+    narrow.imbue(db);
+    narrow.assign("[c[.ch.]]h");
+    assert(std::regex_match("ch", narrow));
+    assert(std::regex_match("chh", narrow));
+    narrow.assign("^([c[.ch.]])+z", std::regex::extended | std::regex::icase);
+    std::cmatch match;
+    assert(std::regex_search("ChcHz!", match, narrow));
+    assert(match.length() == 5 && match.length(1) == 2);
+    narrow.assign("^[^[.ch.]]");
+    assert(std::regex_search("ca", narrow));
+    assert(!std::regex_search("ch", narrow));
+    try {
+        narrow.assign("[[=ch=]]");
+        assert(false);
+    } catch (const std::regex_error& e) {
+        assert(e.code() == std::regex_constants::error_complexity);
+    }
 
     std::wregex re;
     re.imbue(db);
     re.assign(L"[[=a=]]+");
     assert(std::regex_match(L"aba", re));
     assert(!std::regex_match(L"abc", re));
+    re.assign(L"[[.ch.]]{2}");
+    assert(std::regex_match(L"chch", re));
+    assert(!std::regex_match(L"chc", re));
 
     traits.imbue(std::locale(classic, new override_collation(path)));
     assert(traits.transform_primary(&a, &a + 1) == "custom");

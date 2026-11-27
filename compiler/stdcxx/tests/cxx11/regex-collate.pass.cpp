@@ -24,7 +24,7 @@ struct alternate_traits : std::regex_traits<char> {
     template<class Iterator>
     std::string transform_primary(Iterator first, Iterator last) const {
         if (first != last && *first == '!') return {};
-        if (first != last && *first == '@') return "a";
+        if (first != last && (*first == '@' || *first == 'A')) return "a";
         return std::regex_traits<char>::transform_primary(first, last);
     }
 };
@@ -68,6 +68,8 @@ int main() {
     assert(std::regex_match("b", custom_regex("[^[:digit:][=a=]]")));
     assert(!std::regex_match("@", custom_regex("[^[:digit:][=a=]]")));
     assert(std::regex_match(" ", std::regex("[[=space=]]", basic)));
+    assert(!std::regex_match("m", std::regex("[[=M=]]")));
+    assert(std::regex_match("m", std::regex("[[=M=]]", icase)));
     try {
         custom_regex invalid("[[=!=]]");
         assert(false);

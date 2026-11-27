@@ -125,7 +125,9 @@ matching with the basic, extended, awk, grep, and egrep grammar flags. It also
 provides capture results, match and token iteration, replacement, and
 locale-sensitive ranges with the `collate` flag. Single-character equivalence
 classes use primary collation weights from stdcxx locale databases and glibc.
-Multicharacter collating elements and some syntax coverage remain open.
+Bracket expressions also match explicitly named multicharacter collating
+elements. Multicharacter range endpoints, equivalence, and some syntax
+coverage remain open.
 Move-only `sort`, heap operations, `partial_sort`,
 `stable_partition`, `nth_element` and `stable_sort` are covered by original
 tests, including packed-bit iterators, stable ordering and temporary-buffer
