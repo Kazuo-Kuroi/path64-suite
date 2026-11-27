@@ -17,8 +17,8 @@ The remaining Phase 4 regex work covers syntax edge cases, ranges and
 equivalence involving multicharacter elements, and resource behavior beyond
 the tested cases. The algorithm
 follow-up below closes the six failures from the November 25 audit. Random
-sampling still differs from the fixed-seed reference assertions. Compiler follow-ups include native
-atomics, narrow __sync operations and runtime __int128. The host array-length
+sampling still differs from the fixed-seed reference assertions. Compiler follow-ups include
+atomic verification on other platforms, narrow `__sync` operations and runtime `__int128`. The host array-length
 test and IRIX validation are separate items below.
 
 The other tracked TODO files are component backlogs for the assembler,
@@ -258,8 +258,8 @@ with the same stdcxx headers and runtime libraries.
   * Use `_RWSTD_CONSTEXPR14` for `constexpr` that C++11 does not allow
     (C++11 makes `constexpr` member functions `const`).
 * **psclang builtins.**
-  * Use `__sync_*` for atomics, not `__atomic_*` or `__c11_atomic_*`:
-    psclang does not implement those yet.
+  * psclang lowers GNU `__atomic_*` and C11 `__c11_atomic_*` builtins on
+    x86. Keep the existing `__sync_*` library path for other targets.
   * `__builtin_add_overflow` and the other checked-arithmetic builtins
     are not implemented either.
 * **libc++ 8 is the reference.** It is NCSA/MIT licensed; see
@@ -914,18 +914,32 @@ remains a WIP port.
   VLA strides at O0 and O2, and the original C++ test covers signed offsets,
   return values, and the minimum `ptrdiff_t` displacement.
   [GNU atomic builtin semantics](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html)
-- [ ] Extend compiler lowering to types and alignments that need a runtime
-  fallback. Verify native ordering on other supported platforms.
+- [x] **x86 atomic builtin runtime fallback.** The driver links
+  `libpsatomic.a` independently of the optional fast C library. psclang
+  emits direct native operations for provably aligned scalar objects. The
+  runtime checks other addresses and uses the same lock-free widths as the
+  compiler where aligned, with a pool of address-based locks for other
+  cases. The fallback supports GNU by-address aggregate copies and compares,
+  C11 promoted atomic storage, floating and complex representations, and
+  integer and pointer read-modify-write operations on under-aligned storage.
+  Runtime accesses use sequentially consistent ordering. The lock-based
+  operations share a lock pool within one linked runtime instance.
+- [ ] Verify native atomic ordering on other supported platforms. By-value
+  `__int128` atomic operations need the compiler's separate 128-bit value
+  representation work. GNU by-address operations can already copy a
+  correctly laid-out 16-byte buffer. Implicit C atomic lvalue operators
+  still use their separate compiler lowering.
 
 `compiler-native-atomic-access.pass.cpp` covers each width, signed and unsigned
 values, pointer operations, discarded results, runtime-order side effects,
 and expected-value updates. A native C11 release/acquire publication probe
 passed 10,000 handoffs at O0 and O2. A four-thread compare-exchange probe
 completed 36,004 increments at both levels. Object inspection confirmed access
-widths, compiler ordering, and fence instructions. A packed member probe
-produced the unsupported-layout diagnostic. All 51 applicable atomic reference
-checks passed at O0 and O2 in C++11 and C++14. The native original suite
-passed 88/88 in C++11 and 89/89 in C++14 at both optimization levels.
+widths, compiler ordering, and fence instructions. The runtime regression
+covers packed members, cache-line crossings, odd-sized and wide aggregates,
+real and complex x87 values, and concurrent use of inline and runtime
+operations on the same naturally aligned object. All 51 applicable atomic
+reference checks passed at O0 and O2 in C++11 and C++14.
 
 The byte flag and query tests cover adjacent sentinels, erased pointers,
 runtime sizes and misaligned addresses. Native `<atomic>` passed all 51

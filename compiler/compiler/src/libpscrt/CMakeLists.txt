@@ -34,6 +34,19 @@ path64_set_multitarget_property_(pscrt-static OUTPUT_NAME pscrt)
 path64_add_multitarget_library(pscrt-static STATIC)
 path64_add_dependencies_from_multitarget(compiler-stage-libs-C pscrt-static)
 
+# Atomic libcalls are required independently of the fast C library.
+path64_set_multitarget_property_(psatomic-static COMPILE_FLAGS "-fpic -fno-fast-stdlib")
+path64_set_multitarget_property_(psatomic-static OUTPUT_NAME psatomic)
+foreach(targ ${PATH64_ENABLE_TARGETS})
+  if(targ MATCHES "^x86_(32|64)$")
+    path64_add_library_for_target(psatomic-static ${targ} STATIC
+                                 "${CMAKE_CURRENT_SOURCE_DIR}"
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/../include/pscrt_atomic.h"
+                                 atomic.c)
+    add_dependencies(pscrt-static-${targ} psatomic-static-${targ})
+  endif()
+endforeach()
+
 
 # Profiling library
 if(PATH64_ENABLE_PROFILING)

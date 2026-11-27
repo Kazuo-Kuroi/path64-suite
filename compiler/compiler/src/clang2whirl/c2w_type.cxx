@@ -130,8 +130,20 @@ WhirlTypeBuilder::Finalize() {
 TY_IDX
 WhirlTypeBuilder::ConvertAtomicType(const AtomicType *type) {
   TRACE_FUNC();
-  TRACE_WARN(("AtomicType is not supported, discard atomic"));
-  return ConvertType(type->getValueType());
+  const TY_IDX value_ty = ConvertType(type->getValueType());
+  const QualType storage_type(type, 0);
+  const auto size = _builder->Context()->getTypeSizeInChars(storage_type).getQuantity();
+  const auto align = _builder->Context()->getTypeAlignInChars(storage_type).getQuantity();
+  if (size == TY_size(value_ty) && align == TY_align(value_ty))
+    return value_ty;
+  // Keep the underlying fields for initialization, with the ABI's atomic
+  // storage size and alignment for allocation, field layout and arrays.
+  TY_IDX storage_ty;
+  TY &storage = New_TY(storage_ty);
+  storage = Ty_Table[value_ty];
+  Set_TY_size(storage_ty, size);
+  Set_TY_align(storage_ty, align);
+  return storage_ty;
 }
 
 TY_IDX

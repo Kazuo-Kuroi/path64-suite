@@ -277,6 +277,23 @@ WhirlDeclBuilder::ConvertName(const GlobalDecl gd, const ThunkInfo &ti) {
 
 INITV_IDX
 WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat) {
+  if (const auto *atomic = type->getAs<AtomicType>()) {
+    const QualType value_type = atomic->getValueType();
+    const auto width = _builder->Context()->getTypeSizeInChars(type);
+    const auto size = _builder->Context()->getTypeSizeInChars(value_type);
+    if (size == width)
+      return ConvertAPValue(value_type, value, repeat);
+
+    INITV_IDX block = New_INITV();
+    INITV_IDX payload = ConvertAPValue(value_type, value, 1);
+    if (payload == INITV_IDX_ZERO)
+      return INITV_IDX_ZERO;
+    INITV_IDX padding = New_INITV();
+    INITV_Init_Pad(padding, (width - size).getQuantity());
+    Set_INITV_next(payload, padding);
+    INITV_Init_Block(block, payload, repeat);
+    return block;
+  }
   INITV_IDX inv = INITV_IDX_ZERO;
   switch (value->getKind()) {
   default:

@@ -32,6 +32,7 @@
 #include "c2w_builder.h"
 #include "c2w_tracer.h"
 #include "c2w_utils.h"
+#include "pscrt_atomic.h"
 #include <map>
 #include <string>
 #include <vector>
@@ -1536,6 +1537,24 @@ static INTRINSIC Atomic_Rmw_Intrinsic(AtomicExpr::AtomicOp op) {
   default: return INTRINSIC_NONE;
   }
 }
+
+static int Atomic_Runtime_Rmw(INTRINSIC intrinsic) {
+  switch (intrinsic) {
+  case INTRN_FETCH_AND_ADD_I4:  return PSCRT_ATOMIC_ADD;
+  case INTRN_FETCH_AND_SUB_I4:  return PSCRT_ATOMIC_SUB;
+  case INTRN_FETCH_AND_AND_I4:  return PSCRT_ATOMIC_AND;
+  case INTRN_FETCH_AND_OR_I4:   return PSCRT_ATOMIC_OR;
+  case INTRN_FETCH_AND_XOR_I4:  return PSCRT_ATOMIC_XOR;
+  case INTRN_FETCH_AND_NAND_I4: return PSCRT_ATOMIC_NAND;
+  case INTRN_ADD_AND_FETCH_I4:  return PSCRT_ATOMIC_ADD | PSCRT_ATOMIC_RETURN_NEW;
+  case INTRN_SUB_AND_FETCH_I4:  return PSCRT_ATOMIC_SUB | PSCRT_ATOMIC_RETURN_NEW;
+  case INTRN_AND_AND_FETCH_I4:  return PSCRT_ATOMIC_AND | PSCRT_ATOMIC_RETURN_NEW;
+  case INTRN_OR_AND_FETCH_I4:   return PSCRT_ATOMIC_OR | PSCRT_ATOMIC_RETURN_NEW;
+  case INTRN_XOR_AND_FETCH_I4:  return PSCRT_ATOMIC_XOR | PSCRT_ATOMIC_RETURN_NEW;
+  case INTRN_NAND_AND_FETCH_I4: return PSCRT_ATOMIC_NAND | PSCRT_ATOMIC_RETURN_NEW;
+  default: Is_True(FALSE, ("bad atomic runtime operation")); return 0;
+  }
+}
 #endif
 
 Result
@@ -1557,7 +1576,8 @@ WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
   const bool compare = gnu_compare || op == AtomicExpr::AO__c11_atomic_compare_exchange_strong ||
                        op == AtomicExpr::AO__c11_atomic_compare_exchange_weak;
   const INTRINSIC rmw = Atomic_Rmw_Intrinsic(op);
-  QualType object_type = expr->getPtr()->getType()->getPointeeType();
+  const QualType storage_type = expr->getPtr()->getType()->getPointeeType();
+  QualType object_type = storage_type;
   if (const AtomicType *atomic = object_type->getAs<AtomicType>())
     object_type = atomic->getValueType();
   const bool pointer_rmw = object_type->isPointerType() &&
@@ -1567,19 +1587,33 @@ WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
       (op == AtomicExpr::AO__c11_atomic_fetch_add || op == AtomicExpr::AO__c11_atomic_fetch_sub);
   const QualType pointee = scale_pointer ? object_type->getPointeeType() : QualType();
   const auto size = _builder->Context()->getTypeSizeInChars(object_type).getQuantity();
+  const auto width = _builder->Context()->getTypeSizeInChars(storage_type).getQuantity();
   if ((init || load || store || exchange || compare || rmw != INTRINSIC_NONE) &&
-      (object_type->isIntegerType() || pointer_rmw ||
-       (rmw == INTRINSIC_NONE && object_type->isPointerType())) &&
-      (!scale_pointer || (!pointee->isIncompleteType() && !pointee->isFunctionType())) &&
-      (size == 1 || size == 2 || size == 4 ||
-       (size == 8 && MTYPE_byte_size(Pointer_Mtype) == 8))) {
+      (!scale_pointer || (!pointee->isIncompleteType() && !pointee->isFunctionType()))) {
+    const bool input_by_address = op == AtomicExpr::AO__atomic_store ||
+                                  op == AtomicExpr::AO__atomic_exchange ||
+                                  op == AtomicExpr::AO__atomic_compare_exchange;
+    const bool output_by_address = op == AtomicExpr::AO__atomic_load ||
+                                   op == AtomicExpr::AO__atomic_exchange;
+    const bool generic = input_by_address || output_by_address;
     const TY_IDX ty = _builder->TB().ConvertType(object_type.getUnqualifiedType());
-    const ValueDecl *object = Atomic_Address_Declaration(expr->getPtr());
-    if (TY_size(ty) != size || TY_align(ty) < size ||
-        (object && _builder->Context()->getDeclAlign(object).getQuantity() < size)) {
-      ErrMsg(EC_Unimplemented_Feature, "atomic access with unsupported type layout");
+    if (TY_size(ty) != size &&
+        (!generic || Atomic_Address_Declaration(expr->getPtr()) ||
+         Atomic_Address_Declaration(expr->getVal1()) ||
+         ((compare || exchange) && Atomic_Address_Declaration(expr->getVal2())))) {
+      ErrMsg(EC_Unimplemented_Feature, "atomic value with unsupported type representation");
       return Result::nwNone();
     }
+    const ValueDecl *object = Atomic_Address_Declaration(expr->getPtr());
+    // A field can be under-aligned through a packed parent. Pointers whose
+    // base we cannot prove aligned are checked by the runtime.
+    const auto *variable = dyn_cast_or_null<VarDecl>(object);
+    const bool aligned = size == 1 || (variable && !variable->getType()->isReferenceType() &&
+      _builder->Context()->getDeclAlign(variable).getQuantity() >= size);
+    const bool native = aligned && width == size && TY_size(ty) == size &&
+      (object_type->isIntegerType() || object_type->isPointerType()) &&
+      (size == 1 || size == 2 || size == 4 ||
+       (size == 8 && MTYPE_byte_size(Pointer_Mtype) == 8));
     const TYPE_ID mtype = TY_mtype(ty);
     const TYPE_ID promoted = Mtype_comparison(mtype);
     WN *block = WN_CreateBlock();
@@ -1602,11 +1636,13 @@ WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
     WN *expected_address = compare ? evaluate(expr->getVal1(), ".atomic.expected") : NULL;
     WN *value = NULL;
     WN *source = NULL;
+    auto temp_address = [&](ST *temp) {
+      Set_ST_addr_saved(temp);
+      return WN_Lda(Pointer_Mtype, 0, temp);
+    };
     if (!load) {
       const Expr *input = compare ? expr->getVal2() : expr->getVal1();
-      if (op == AtomicExpr::AO__atomic_store ||
-          op == AtomicExpr::AO__atomic_exchange ||
-          op == AtomicExpr::AO__atomic_compare_exchange)
+      if (input_by_address)
         source = evaluate(input, ".atomic.input");
       else {
         WN *operand = ConvertToNode(input);
@@ -1620,9 +1656,14 @@ WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
               : WN_Intconst(mtype, _builder->Context()->getTypeSizeInChars(pointee).getQuantity());
             operand = WN_Mpy(mtype, operand, stride);
           }
-          value = save(MTYPE_To_TY(mtype), operand, ".atomic.offset");
+        }
+        const TY_IDX operand_ty = pointer_rmw ? MTYPE_To_TY(mtype) : ty;
+        if (native) {
+          value = save(operand_ty, operand, ".atomic.value");
         } else {
-          value = save(ty, operand, ".atomic.value");
+          ST *temp = Gen_Temp_Symbol(operand_ty, ".atomic.value");
+          append(WN_Stid(TY_mtype(operand_ty), 0, temp, operand_ty, operand));
+          source = temp_address(temp);
         }
       }
     }
@@ -1640,6 +1681,60 @@ WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
     // weak request by attempting the strong operation once.
     if (gnu_compare) append(WN_CreateEval(ConvertToNode(expr->getWeak())));
     if (compare) append(WN_CreateEval(ConvertToNode(expr->getOrderFail())));
+    if (!native) {
+      ST *result = NULL;
+      if (!destination && retv && (load || exchange || rmw != INTRINSIC_NONE)) {
+        result = Gen_Temp_Symbol(ty, ".atomic.result");
+        destination = temp_address(result);
+      }
+
+      const TYPE_ID word = MTYPE_byte_size(Pointer_Mtype) == 8 ? MTYPE_U8 : MTYPE_U4;
+      const TY_IDX word_ty = MTYPE_To_TY(word);
+      const TY_IDX int_ty = MTYPE_To_TY(MTYPE_I4);
+      const TY_IDX ptr_ty = _builder->TB().ConvertType(_builder->Context()->VoidPtrTy);
+      int operation = init ? PSCRT_ATOMIC_INIT : load ? PSCRT_ATOMIC_LOAD :
+                            store ? PSCRT_ATOMIC_STORE : exchange ? PSCRT_ATOMIC_EXCHANGE :
+                            compare ? PSCRT_ATOMIC_COMPARE_EXCHANGE : Atomic_Runtime_Rmw(rmw);
+      auto pointer = [](WN *address) {
+        return address ? address : WN_Intconst(Pointer_Mtype, 0);
+      };
+      // Store and compare the ten significant bytes of each x87 value.
+      // The ABI pads each component independently in a complex object.
+      auto payload = size;
+      if (storage_type->isAtomicType()) {
+        const auto *complex = object_type->getAs<ComplexType>();
+        const QualType component = complex ? complex->getElementType() : object_type;
+        if (component->isRealFloatingType() &&
+            &_builder->Context()->getFloatTypeSemantics(component) ==
+              &llvm::APFloat::x87DoubleExtended()) {
+          payload = 10;
+          if (complex) operation |= PSCRT_ATOMIC_TWO_COMPONENTS;
+        }
+      }
+      WN *args[] = { WN_Intconst(word, width), WN_Intconst(word, payload), address,
+                     pointer(source), pointer(destination), pointer(expected_address),
+                     WN_Intconst(MTYPE_I4, operation) };
+      TY_IDX types[] = { word_ty, word_ty, ptr_ty, ptr_ty, ptr_ty, ptr_ty, int_ty };
+      const int nargs = sizeof(args) / sizeof(args[0]);
+      ST *runtime = Create_function("__path64_atomic_access", int_ty, nargs, types);
+      WN *call = WN_Create(OPR_CALL, compare && retv ? MTYPE_I4 : MTYPE_V, MTYPE_V, nargs);
+      WN_st_idx(call) = ST_st_idx(runtime);
+      WN_Set_Call_Default_Flags(call);
+      for (int i = 0; i < nargs; ++i)
+        WN_kid(call, i) = WGEN_CreateParm(TY_mtype(types[i]), args[i], types[i]);
+      append(call);
+
+      if (compare && retv) {
+        const TY_IDX bool_ty = _builder->TB().ConvertType(expr->getType());
+        WN *value = WN_Ldid(MTYPE_I4, -1, Return_Val_Preg, int_ty);
+        return Result::nwNode(WGEN_CreateComma(MTYPE_I4, block, value), bool_ty);
+      }
+      if (result) {
+        WN *value = WN_Ldid(mtype, 0, result, ty);
+        return Result::nwNode(WGEN_CreateComma(WN_rtype(value), block, value), ty);
+      }
+      return Result::nwNode(block, 0);
+    }
     if (source)
       value = save(ty, WN_Iload(mtype, 0, ty, source), ".atomic.value");
     WN *expected = compare ? save(ty, WN_Iload(mtype, 0, ty, WN_COPY_Tree(expected_address)),

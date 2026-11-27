@@ -378,10 +378,10 @@ function(path64_add_library_for_target name target type src_base_path)
         endif()
 
         # Getting source language
+        path64_get_file_ext(src_ext ${src})
         get_property(src_lang SOURCE ${src_prop} PROPERTY LANGUAGE)
         if(NOT src_lang)
             # Trying get language from extension
-            path64_get_file_ext(src_ext ${src})
             foreach(lang C CXX Fortran)
                 foreach(lang_ext ${CMAKE_${lang}_SOURCE_FILE_EXTENSIONS})
                     if("${lang_ext}" STREQUAL "${src_ext}")

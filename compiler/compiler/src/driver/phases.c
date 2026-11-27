@@ -2313,6 +2313,11 @@ add_final_ld_args (string_list_t *args)
         return;
     }
 
+#ifdef TARG_X8664
+    if (is_target_arch_X8664())
+        add_library(args, "psatomic");
+#endif
+
     // adding runtime libraries to ld flags
     {
         string_list_t *runtime_libs_ld_flags = get_runtime_libraries_ld_flags();
