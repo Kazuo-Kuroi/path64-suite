@@ -57,6 +57,8 @@ private:
   WhirlBuilder *_builder;
 
 public:
+  WN *Gen_wide_case_test(clang::QualType type, WN *index, const clang::CaseStmt *entry);
+
   // build builtin table for intrinsics which is mapped to whirl intrinsic
   // op directly
   static void InitializeBuiltinTable();
@@ -265,6 +267,27 @@ private:
   Result ConvertOffsetOfExpr(const clang::OffsetOfExpr *expr);
 
   Result ConvertAtomicExpr(const clang::AtomicExpr *expr, BOOL retv);
+
+#ifdef TARG_X8664
+  WN *Gen_atomic_runtime_call(clang::QualType storage_type, int operation,
+                              WN *address, WN *source, WN *destination,
+                              WN *expected_address, bool returns_bool = false);
+  Result ConvertImplicitAtomicLoad(const clang::Expr *expr);
+  Result ConvertImplicitAtomicStore(const clang::Expr *lhs, const clang::Expr *rhs,
+                                    BOOL retv);
+  Result ConvertImplicitAtomicUpdate(const clang::Expr *lhs, const clang::Expr *rhs,
+                                     const clang::CompoundAssignOperator *compound,
+                                     bool increment, bool post, BOOL retv);
+#endif
+  WN *Gen_compound_value(const clang::CompoundAssignOperator *expr, WN *lhs, WN *rhs);
+  WN *Gen_wide_value(TY_IDX ty, WN *block, WN *low, WN *high);
+  WN *Gen_wide_constant(TY_IDX ty, const llvm::APInt &bits);
+  WN *Gen_wide_binary(clang::BinaryOperatorKind op, clang::QualType type,
+                      clang::QualType rhs_type, WN *lhs, WN *rhs);
+  WN *Gen_wide_conversion(clang::CastKind kind, clang::QualType from,
+                          clang::QualType to, WN *operand);
+  WN *Gen_wide_call(const char *name, TY_IDX result, WN *a, TY_IDX a_ty,
+                    WN *b = NULL, TY_IDX b_ty = 0);
 
   Result ConvertSizeOfPackExpr(const clang::SizeOfPackExpr *expr);
 

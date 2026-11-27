@@ -258,7 +258,7 @@ numerics/rand/rand.dis/rand.dist.pois/rand.dist.pois.weibull/types.pass.cpp
 # Discrete and piecewise distributions: complete selected reference subtree.
 numerics/rand/rand.dis/rand.dist.samp
 
-# Numeric limits: three runtime int128 value tests remain compiler failures.
+# Numeric limits, including runtime int128 bounds.
 language.support/support.limits/limits/denorm.style/check_values.pass.cpp
 language.support/support.limits/limits/is_specialized.pass.cpp
 language.support/support.limits/limits/numeric.limits.members/const_data_members.pass.cpp
@@ -278,6 +278,9 @@ language.support/support.limits/limits/numeric.limits.members/is_iec559.pass.cpp
 language.support/support.limits/limits/numeric.limits.members/is_integer.pass.cpp
 language.support/support.limits/limits/numeric.limits.members/is_modulo.pass.cpp
 language.support/support.limits/limits/numeric.limits.members/is_signed.pass.cpp
+language.support/support.limits/limits/numeric.limits.members/lowest.pass.cpp
+language.support/support.limits/limits/numeric.limits.members/max.pass.cpp
+language.support/support.limits/limits/numeric.limits.members/min.pass.cpp
 language.support/support.limits/limits/numeric.limits.members/max_digits10.pass.cpp
 language.support/support.limits/limits/numeric.limits.members/max_exponent.pass.cpp
 language.support/support.limits/limits/numeric.limits.members/max_exponent10.pass.cpp

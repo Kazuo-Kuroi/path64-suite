@@ -36,6 +36,7 @@
 #include "c2w_cxxabi.h"
 #include "c2w_utils.h"
 #include "c2w_path64.h"
+#include "pscrt_atomic.h"
 #include <vector>
 // clang header files
 #include "clanginc.h"
@@ -333,6 +334,9 @@ WhirlExprBuilder::ConvertArraySubscriptExpr(const ArraySubscriptExpr *expr) {
   WN *wn0 = base->isGLValue() ? base_r.GetLValue() : base_r.GetRValue();   // ARRAY base
   WN *wn1 = NULL;                  // ARRAY elem count
   WN *wn2 = index_r.GetRValue();   // ARRAY index
+  if (Is_wide_integer(index->getType()))
+    wn2 = Gen_wide_conversion(CK_IntegralCast, index->getType(),
+                              _builder->Context()->getPointerDiffType(), wn2);
 
   TY_IDX ty = _builder->TB().ConvertType(expr->getType());
   TY_IDX base_ty = _builder->TB().ConvertType(base->getType());
@@ -1184,6 +1188,10 @@ WhirlExprBuilder::ConvertBinaryOperator(const BinaryOperator *expr, BOOL retv) {
 
   BinaryOperatorKind opcode = expr->getOpcode();
   if (opcode == clang::BO_Assign) {
+#ifdef TARG_X8664
+    if (!_builder->Context()->getLangOpts().CPlusPlus && lhs_type->isAtomicType())
+      return ConvertImplicitAtomicStore(lhs_expr, rhs_expr, retv);
+#endif
     // assign is special, handle it here
     Result lhs_r = ConvertExpr(lhs_expr);
     Result rhs_r = Result::nwNone();
@@ -1245,6 +1253,24 @@ WhirlExprBuilder::ConvertBinaryOperator(const BinaryOperator *expr, BOOL retv) {
   }
   if (expr->isGLValue())
     ty_idx = Make_Pointer_Type(ty_idx);
+
+  if ((opcode == BO_Add || opcode == BO_Sub) && lhs_type->isPointerType() &&
+      Is_wide_integer(rhs_type)) {
+    const QualType index_type = _builder->Context()->getPointerDiffType();
+    rhs = Gen_wide_conversion(CK_IntegralCast, rhs_type, index_type, rhs);
+    rhs_ty = _builder->TB().ConvertType(index_type);
+  } else if (opcode == BO_Add && rhs_type->isPointerType() && Is_wide_integer(lhs_type)) {
+    const QualType index_type = _builder->Context()->getPointerDiffType();
+    lhs = Gen_wide_conversion(CK_IntegralCast, lhs_type, index_type, lhs);
+    lhs_ty = _builder->TB().ConvertType(index_type);
+    lhs_type = index_type;
+  }
+
+  if (Is_wide_integer(lhs_type) && (expr->isComparisonOp() ||
+      opcode == BO_Add || opcode == BO_Sub || opcode == BO_Mul || opcode == BO_Div ||
+      opcode == BO_Rem || opcode == BO_Shl || opcode == BO_Shr ||
+      opcode == BO_And || opcode == BO_Or || opcode == BO_Xor))
+    return Result::nwNode(Gen_wide_binary(opcode, lhs_type, rhs_type, lhs, rhs), ty_idx);
 
   // handle complex type
   if (expr->getType()->isComplexType()) {
@@ -1775,12 +1801,26 @@ WhirlExprBuilder::Gen_atomic_rmw(const Expr *lhs, const Expr *rhs, int op,
   return WGEN_CreateComma(Mtype_comparison(mty), blk, ldid);
 }
 
-Result
-WhirlExprBuilder::ConvertCompoundAssignOperator(const CompoundAssignOperator *expr, BOOL retv) {
-  TRACE_FUNC();
-  if (WN *rmw = Gen_atomic_rmw(expr->getLHS(), expr->getRHS(),
-                               expr->getOpcode(), false, retv))
-    return Result::nwNode(rmw, _builder->TB().ConvertType(expr->getType()));
+WN *
+WhirlExprBuilder::Gen_compound_value(const CompoundAssignOperator *expr, WN *lhs, WN *rhs) {
+  QualType result = expr->getType();
+  if (const auto *atomic = result->getAs<AtomicType>())
+    result = atomic->getValueType();
+  const QualType compute = expr->getComputationLHSType();
+  const QualType rhs_type = expr->getRHS()->getType();
+  if (Is_wide_integer(compute)) {
+    const auto op = BinaryOperator::getOpForCompoundAssignment(expr->getOpcode());
+    if (!Is_wide_integer(result))
+      lhs = Gen_wide_conversion(CK_IntegralCast, result, compute, lhs);
+    QualType operand_type = rhs_type;
+    if (op != BO_Shl && op != BO_Shr && !Is_wide_integer(rhs_type)) {
+      rhs = Gen_wide_conversion(CK_IntegralCast, rhs_type, compute, rhs);
+      operand_type = compute;
+    }
+    WN *value = Gen_wide_binary(op, compute, operand_type, lhs, rhs);
+    return Is_wide_integer(result) ? value :
+           Gen_wide_conversion(CK_IntegralCast, compute, result, value);
+  }
 
   TY_IDX ty_idx = _builder->TB().ConvertType(expr->getType());
   TYPE_ID mtyp = TY_mtype(ty_idx);
@@ -1788,33 +1828,12 @@ WhirlExprBuilder::ConvertCompoundAssignOperator(const CompoundAssignOperator *ex
   TY_IDX compute_ty = _builder->TB().ConvertType(expr->getComputationLHSType());
   TYPE_ID comp_mtyp = TY_mtype(compute_ty);
 
-  TY_IDX result_ty = _builder->TB().ConvertType(expr->getComputationResultType());
-
-  Result lhs_r = ConvertExpr(expr->getLHS());
-  if (lhs_r.isNode() && WN_hasReturnValueLDID(lhs_r.Node())) {
-    WN *lhs_wn = Handle_expr_for_copy(WhirlBlockUtil::getCurrentBlock(),
-                                      lhs_r.Node(), lhs_r.Ty(), GetSrcPos());
-    if (lhs_wn != lhs_r.Node()) {
-      UINT32 fid_id = lhs_r.FieldId();
-      lhs_r = Result::nwNode(lhs_wn, lhs_r.Ty());
-      lhs_r.SetFieldId(fid_id);
-     }
-  }
-  Result lhs_rhs_r = lhs_r.ConvertToRValue(ty_idx);
-  WN *lhs = lhs_rhs_r.GetRValue();
-  WN *rhs = ConvertToNode(expr->getRHS());
-
   TY_IDX lhs_ty = _builder->TB().ConvertType(expr->getLHS()->getType());
   TY_IDX rhs_ty = _builder->TB().ConvertType(expr->getRHS()->getType());
 
-  // check if need convert for lhs
-  WN *cvt_lhs;
-  if (!lhs_r.isNode()) {
-    cvt_lhs = WN_Type_Conversion(WN_COPY_Tree(lhs), comp_mtyp);
-  } else {
-    cvt_lhs = WN_Type_Conversion(lhs, comp_mtyp);
-    lhs_r.SetNode(WN_COPY_Tree_Without_Commas(lhs_r.Node()));
-  }
+  WN *cvt_lhs = Is_wide_integer(result)
+    ? Gen_wide_conversion(CK_IntegralToFloating, result, compute, lhs)
+    : WN_Type_Conversion(lhs, comp_mtyp);
 
   // check if need convert for rhs
   TYPE_ID rhs_mtyp = TY_mtype(rhs_ty);
@@ -1830,7 +1849,7 @@ WhirlExprBuilder::ConvertCompoundAssignOperator(const CompoundAssignOperator *ex
     rhs = WN_Type_Conversion(rhs, comp_mtyp);
   }
 
-  WN *ret = NULL, *wn = NULL;
+  WN *wn = NULL;
   BinaryOperatorKind opcode = expr->getOpcode();
 
   switch (opcode) {
@@ -1878,12 +1897,172 @@ WhirlExprBuilder::ConvertCompoundAssignOperator(const CompoundAssignOperator *ex
     Is_True(false, ("invalid compound assignment type"));
   }
 
-  wn = WN_Type_Conversion(wn, mtyp);
+  if (result->isBooleanType())
+    return WN_NE(WN_rtype(wn), wn, Gen_null_const(compute_ty));
+  if (Is_wide_integer(result))
+    return Gen_wide_conversion(CK_FloatingToIntegral, compute, result, wn);
+  return WN_Type_Conversion(wn, mtyp);
+}
+
+Result
+WhirlExprBuilder::ConvertCompoundAssignOperator(const CompoundAssignOperator *expr, BOOL retv) {
+  TRACE_FUNC();
+#ifdef TARG_X8664
+  if (!_builder->Context()->getLangOpts().CPlusPlus && expr->getLHS()->getType()->isAtomicType())
+    return ConvertImplicitAtomicUpdate(expr->getLHS(), expr->getRHS(), expr,
+                                       false, false, retv);
+#endif
+  if (WN *rmw = Gen_atomic_rmw(expr->getLHS(), expr->getRHS(),
+                               expr->getOpcode(), false, retv))
+    return Result::nwNode(rmw, _builder->TB().ConvertType(expr->getType()));
+
+  const TY_IDX ty_idx = _builder->TB().ConvertType(expr->getType());
+  Result lhs_r = ConvertExpr(expr->getLHS());
+  if (lhs_r.isNode() && WN_hasReturnValueLDID(lhs_r.Node())) {
+    WN *lhs_wn = Handle_expr_for_copy(WhirlBlockUtil::getCurrentBlock(),
+                                      lhs_r.Node(), lhs_r.Ty(), GetSrcPos());
+    if (lhs_wn != lhs_r.Node()) {
+      UINT32 fid_id = lhs_r.FieldId();
+      lhs_r = Result::nwNode(lhs_wn, lhs_r.Ty());
+      lhs_r.SetFieldId(fid_id);
+     }
+  }
+  Result lhs_rhs_r = lhs_r.ConvertToRValue(ty_idx);
+  WN *lhs = lhs_rhs_r.GetRValue();
+  WN *rhs = ConvertToNode(expr->getRHS());
+
+  if (lhs_r.isNode())
+    lhs_r.SetNode(WN_COPY_Tree_Without_Commas(lhs_r.Node()));
+  WN *value = Gen_compound_value(expr, lhs, rhs);
   SetSrcPos(getLocation(expr));
   RV rv = GetRV(expr, retv);
-  Result asgn = EmitAssignNode(lhs_r, Result::nwNode(wn, rhs_ty), ty_idx, rv);
+  Result asgn = EmitAssignNode(lhs_r, Result::nwNode(value, ty_idx), ty_idx, rv);
   return asgn;
 }
+
+#ifdef TARG_X8664
+static WN *Atomic_temp_address(ST *temp) {
+  Set_ST_addr_saved(temp);
+  return WN_Lda(Pointer_Mtype, 0, temp);
+}
+
+static void Append_atomic_stmt(WN *block, WN *stmt, SRCPOS pos) {
+  WN_Set_Linenum(stmt, pos);
+  WN_INSERT_BlockLast(block, stmt);
+}
+
+Result
+WhirlExprBuilder::ConvertImplicitAtomicLoad(const Expr *expr) {
+  const QualType storage = expr->getType();
+  const QualType value = storage->castAs<AtomicType>()->getValueType();
+  const TY_IDX ty = _builder->TB().ConvertType(value);
+  if (TY_size(ty) != _builder->Context()->getTypeSizeInChars(value).getQuantity()) {
+    ErrMsg(EC_Unimplemented_Feature, "atomic load with unsupported type representation");
+    return Result::nwNone();
+  }
+  WN *address = ConvertExpr(expr).GetLValue();
+  ST *temp = Gen_Temp_Symbol(ty, ".atomic.load");
+  WN *block = WN_CreateBlock();
+  WN_INSERT_BlockLast(block, Gen_atomic_runtime_call(storage, PSCRT_ATOMIC_LOAD, address,
+                                                     NULL, Atomic_temp_address(temp), NULL));
+  WN *result = WN_Ldid(TY_mtype(ty), 0, temp, ty);
+  return Result::nwNode(WGEN_CreateComma(WN_rtype(result), block, result), ty);
+}
+
+Result
+WhirlExprBuilder::ConvertImplicitAtomicStore(const Expr *lhs, const Expr *rhs, BOOL retv) {
+  const QualType storage = lhs->getType();
+  const QualType value = storage->castAs<AtomicType>()->getValueType();
+  const TY_IDX ty = _builder->TB().ConvertType(value);
+  if (TY_size(ty) != _builder->Context()->getTypeSizeInChars(value).getQuantity()) {
+    ErrMsg(EC_Unimplemented_Feature, "atomic store with unsupported type representation");
+    return Result::nwNone();
+  }
+  if (const auto *cast = dyn_cast<ImplicitCastExpr>(rhs))
+    if (cast->getCastKind() == CK_NonAtomicToAtomic) rhs = cast->getSubExpr();
+  WN *address = ConvertExpr(lhs).GetLValue();
+  WN *operand = ConvertToNode(rhs);
+  ST *temp = Gen_Temp_Symbol(ty, ".atomic.store");
+  WN *block = WN_CreateBlock();
+  Append_atomic_stmt(block, WN_Stid(TY_mtype(ty), 0, temp, ty, operand), GetSrcPos());
+  WN_INSERT_BlockLast(block, Gen_atomic_runtime_call(storage, PSCRT_ATOMIC_STORE, address,
+                                                     Atomic_temp_address(temp), NULL, NULL));
+  if (!retv) return Result::nwNode(block, 0);
+  WN *result = WN_Ldid(TY_mtype(ty), 0, temp, ty);
+  return Result::nwNode(WGEN_CreateComma(WN_rtype(result), block, result), ty);
+}
+
+Result
+WhirlExprBuilder::ConvertImplicitAtomicUpdate(const Expr *lhs, const Expr *rhs,
+                                              const CompoundAssignOperator *compound,
+                                              bool increment, bool post, BOOL retv) {
+  const QualType storage = lhs->getType();
+  const QualType value = storage->castAs<AtomicType>()->getValueType();
+  const TY_IDX ty = _builder->TB().ConvertType(value);
+  if (TY_size(ty) != _builder->Context()->getTypeSizeInChars(value).getQuantity()) {
+    ErrMsg(EC_Unimplemented_Feature, "atomic update with unsupported type representation");
+    return Result::nwNone();
+  }
+  const TYPE_ID mt = TY_mtype(ty);
+  WN *block = WN_CreateBlock();
+  auto save = [&](TY_IDX type, WN *value, const char *name) {
+    WN *temp = WGEN_StidTemp(type, value, name);
+    Append_atomic_stmt(block, temp, GetSrcPos());
+    return WN_Ldid(TY_mtype(type), WN_offset(temp), WN_st(temp), type);
+  };
+  const TY_IDX pointer_ty = Make_Pointer_Type(ty);
+  WN *address = save(pointer_ty, ConvertExpr(lhs).GetLValue(), ".atomic.address");
+  WN *operand = rhs ? save(_builder->TB().ConvertType(rhs->getType()), ConvertToNode(rhs),
+                          ".atomic.operand") : NULL;
+  ST *expected = Gen_Temp_Symbol(ty, ".atomic.old");
+  ST *desired = Gen_Temp_Symbol(ty, ".atomic.new");
+  WN_INSERT_BlockLast(block, Gen_atomic_runtime_call(storage, PSCRT_ATOMIC_LOAD,
+                                                     WN_COPY_Tree(address), NULL,
+                                                     Atomic_temp_address(expected), NULL));
+  WN *old = WN_Ldid(mt, 0, expected, ty);
+  WN *next;
+  if (compound) {
+    next = Gen_compound_value(compound, old, operand);
+  } else if (Is_wide_integer(value)) {
+    WN *one = Gen_wide_constant(ty, llvm::APInt(128, 1));
+    next = Gen_wide_binary(increment ? BO_Add : BO_Sub, value, value, old, one);
+  } else if (value->isBooleanType()) {
+    // Increment saturates at true, decrement toggles after conversion.
+    next = increment ? WN_Intconst(MTYPE_I4, 1)
+                     : WN_EQ(MTYPE_I4, old, WN_Intconst(MTYPE_I4, 0));
+  } else {
+    WN *step;
+    if (value->isPointerType()) {
+      const QualType element = value->getPointeeType();
+      step = element->isVariablyModifiedType()
+        ? WN_Int_Type_Conversion(_builder->Emit_vla_size(element), mt)
+        : WN_Intconst(mt, element->isVoidType() || element->isFunctionType() ? 1 :
+                      _builder->Context()->getTypeSizeInChars(element).getQuantity());
+    } else if (MTYPE_is_complex(mt)) {
+      const TYPE_ID part = Mtype_complex_to_real(mt);
+      step = WN_Binary(OPR_PAIR, mt, WN_Floatconst(part, 1.0), WN_Floatconst(part, 0.0));
+    } else if (MTYPE_is_float(mt)) {
+      step = WN_Floatconst(mt, 1.0);
+    } else {
+      step = WN_Intconst(Mtype_comparison(mt), 1);
+    }
+    next = increment ? WN_Add(Mtype_comparison(mt), old, step)
+                     : WN_Sub(Mtype_comparison(mt), old, step);
+  }
+  WN *retry = WN_CreateBlock();
+  Append_atomic_stmt(retry, WN_Stid(mt, 0, desired, ty, next), GetSrcPos());
+  WN_INSERT_BlockLast(retry, Gen_atomic_runtime_call(storage, PSCRT_ATOMIC_COMPARE_EXCHANGE,
+                                                    address, Atomic_temp_address(desired),
+                                                    NULL, Atomic_temp_address(expected), true));
+  const TY_IDX int_ty = MTYPE_To_TY(MTYPE_I4);
+  WN *matched = WN_Ldid(MTYPE_I4, -1, Return_Val_Preg, int_ty);
+  WN *failed = WN_EQ(MTYPE_I4, matched, WN_Intconst(MTYPE_I4, 0));
+  Append_atomic_stmt(block, WN_CreateDoWhile(failed, retry), GetSrcPos());
+  if (!retv) return Result::nwNode(block, 0);
+  WN *result = WN_Ldid(mt, 0, post ? expected : desired, ty);
+  return Result::nwNode(WGEN_CreateComma(WN_rtype(result), block, result), ty);
+}
+#endif
 
 // Generate initialized st for local var
 static ST_IDX Gen_local_var_st(TY_IDX ty_idx) {
@@ -1936,7 +2115,8 @@ WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Re
   // A class prvalue constructs one result object in the selected branch.
   // Sharing its destination also keeps inactive branch temporaries out of
   // the full-expression cleanup stack.
-  if (expr->isRValue() && expr->getType()->isRecordType()) {
+  if (expr->isRValue() && (expr->getType()->isRecordType() ||
+                           Is_wide_integer(expr->getType()))) {
     if (dest.isNone())
       dest = Result::nwSym(ST_st_idx(Create_tmp_sym(true_ty, ".conditional", GetSrcPos())),
                            true_ty);
@@ -3897,6 +4077,8 @@ WhirlExprBuilder::ConvertDeclRefExpr(const DeclRefExpr *expr) {
     const EnumConstantDecl *decl = dyn_cast<EnumConstantDecl>(value);
     llvm::APSInt val = decl->getInitVal();
     TY_IDX ty_idx = _builder->TB().ConvertType(expr->getType());
+    if (Is_wide_integer(expr->getType()))
+      return Result::nwNode(Gen_wide_constant(ty_idx, val), ty_idx);
     WN *ret = WN_Intconst(Mtype_comparison(TY_mtype(ty_idx)),
                           val.isSigned()? val.getSExtValue() : val.getZExtValue());
     return Result::nwNode(ret, ty_idx);
@@ -4241,6 +4423,9 @@ WhirlExprBuilder::ConvertCastExpr(const CastExpr *expr, Result dest) {
   case CK_IntegralToBoolean:
   case CK_FloatingToBoolean:
     from_wn = ConvertToNode(sub);
+    if (Is_wide_integer(sub->getType()))
+      return Result::nwNode(Gen_wide_conversion(kind, sub->getType(), expr->getType(),
+                                                from_wn), to_ty);
     to_wn = WN_NE(WN_rtype(from_wn), from_wn, Gen_null_const(from_ty));
     return Result::nwNode(to_wn, to_ty);
 
@@ -4259,6 +4444,9 @@ WhirlExprBuilder::ConvertCastExpr(const CastExpr *expr, Result dest) {
   case CK_FloatingToIntegral:
   case CK_FloatingCast:
     from_wn = ConvertToNode(sub);
+    if (Is_wide_integer(sub->getType()) || Is_wide_integer(expr->getType()))
+      return Result::nwNode(Gen_wide_conversion(kind, sub->getType(), expr->getType(),
+                                                from_wn), to_ty);
     to_wn = WN_Type_Conversion(from_wn, TY_mtype(to_ty));
     // Signed to wider unsigned (int -> unsigned long): sign-extend to the
     // signed type (I8I4CVT), which is what wgen gives the back end; WOPT
@@ -4402,12 +4590,24 @@ WhirlExprBuilder::ConvertCastExpr(const CastExpr *expr, Result dest) {
 
   case CK_NonAtomicToAtomic:
   case CK_AtomicToNonAtomic:
-    // _Atomic(T) has T's representation (the type builder drops the
-    // _Atomic); the value is the same. Aligned loads and stores of up to
-    // 8 bytes are atomic on x86-64. Read-modify-write operators on an
-    // _Atomic lvalue are done atomically where they are converted.
+    // The lvalue conversion performs the atomic access. These casts only
+    // change the type of the resulting value.
     from_wn = ConvertToNode(sub);
-    to_wn = WN_Type_Conversion(from_wn, TY_mtype(to_ty));
+#ifdef TARG_X8664
+    if (kind == CK_NonAtomicToAtomic && TY_size(to_ty) > TY_size(from_ty)) {
+      WN *block = WN_CreateBlock();
+      ST *source = Gen_Temp_Symbol(from_ty, ".atomic.initializer");
+      ST *storage = Gen_Temp_Symbol(to_ty, ".atomic.storage");
+      Append_atomic_stmt(block, WN_Stid(TY_mtype(from_ty), 0, source, from_ty, from_wn),
+                         GetSrcPos());
+      WN_INSERT_BlockLast(block, Gen_atomic_runtime_call(expr->getType(), PSCRT_ATOMIC_INIT,
+                           Atomic_temp_address(storage), Atomic_temp_address(source), NULL, NULL));
+      WN *value = WN_Ldid(TY_mtype(to_ty), 0, storage, to_ty);
+      return Result::nwNode(WGEN_CreateComma(WN_rtype(value), block, value), to_ty);
+    }
+#endif
+    to_wn = TY_mtype(to_ty) == MTYPE_M ? from_wn :
+            WN_Type_Conversion(from_wn, TY_mtype(to_ty));
     return Result::nwNode(to_wn, to_ty);
 
   case CK_Dynamic:
@@ -4444,6 +4644,8 @@ WhirlExprBuilder::ConvertCastExpr(const CastExpr *expr, Result dest) {
           if (evaluateAsInt(expr, value, _builder->Context()) &&
               (!uncaptured_value || value.getBitWidth() <= 64)) {
             TY_IDX type = _builder->TB().ConvertType(expr->getType());
+            if (Is_wide_integer(expr->getType()))
+              return Result::nwNode(Gen_wide_constant(type, value), type);
             return Result::nwIntConst(value.isSigned() ? value.getSExtValue()
                                       : (INT64)value.getZExtValue(), type);
           }
@@ -4979,6 +5181,8 @@ Result
 WhirlExprBuilder::ConvertIntegerLiteral(const IntegerLiteral *expr) {
   TRACE_FUNC();
   TY_IDX ty_idx = _builder->TB().ConvertType(expr->getType());
+  if (Is_wide_integer(expr->getType()))
+    return Result::nwNode(Gen_wide_constant(ty_idx, expr->getValue()), ty_idx);
   return Result::nwIntConst(MTYPE_is_unsigned(TY_mtype(ty_idx)) ?
                        expr->getValue().getZExtValue() : expr->getValue().getSExtValue(),
                        ty_idx);
@@ -5040,6 +5244,10 @@ WhirlExprBuilder::ConvertLambdaExpr(const LambdaExpr *expr, Result dest) {
 
 Result
 WhirlExprBuilder::ConvertLValueToRValue(const clang::Expr* expr) {
+#ifdef TARG_X8664
+  if (!_builder->Context()->getLangOpts().CPlusPlus && expr->getType()->isAtomicType())
+    return ConvertImplicitAtomicLoad(expr);
+#endif
   Result r = ConvertExpr(expr);
   Is_True(r.isNode() || r.isSym() || r.isIntConst(),
           ("invalid lvalue to rvalue convert"));
@@ -5818,6 +6026,42 @@ Result
 WhirlExprBuilder::ConvertUnaryOperator(const UnaryOperator *expr, BOOL retv) {
   TRACE_FUNC();
   if (expr->isIncrementDecrementOp()) {
+#ifdef TARG_X8664
+    if (!_builder->Context()->getLangOpts().CPlusPlus &&
+        expr->getSubExpr()->getType()->isAtomicType())
+      return ConvertImplicitAtomicUpdate(expr->getSubExpr(), NULL, NULL,
+                                         expr->isIncrementOp(), expr->isPostfix(), retv);
+#endif
+    if (Is_wide_integer(expr->getSubExpr()->getType())) {
+      const QualType value = expr->getSubExpr()->getType();
+      const TY_IDX ty = _builder->TB().ConvertType(value);
+      const TY_IDX ptr_ty = Make_Pointer_Type(ty);
+      WN *block = WN_CreateBlock();
+      WN *address = WGEN_StidTemp(ptr_ty, ConvertExpr(expr->getSubExpr()).GetLValue(),
+                                  ".wide.address");
+      ST *old = Gen_Temp_Symbol(ty, ".wide.old");
+      ST *next = Gen_Temp_Symbol(ty, ".wide.next");
+      const SRCPOS pos = GetSrcPos();
+      auto append = [&](WN *stmt) {
+        WN_Set_Linenum(stmt, pos);
+        WN_INSERT_BlockLast(block, stmt);
+      };
+      auto read_address = [&]() {
+        return WN_Ldid(Pointer_Mtype, WN_offset(address), WN_st(address), ptr_ty);
+      };
+      append(address);
+      append(WN_Stid(MTYPE_M, 0, old, ty, WN_Iload(MTYPE_M, 0, ty, read_address())));
+      WN *one = Gen_wide_constant(ty, llvm::APInt(128, 1));
+      WN *updated = Gen_wide_binary(expr->isIncrementOp() ? BO_Add : BO_Sub, value, value,
+                                    WN_Ldid(MTYPE_M, 0, old, ty), one);
+      append(WN_Stid(MTYPE_M, 0, next, ty, updated));
+      append(WN_Istore(MTYPE_M, 0, ptr_ty, read_address(), WN_Ldid(MTYPE_M, 0, next, ty)));
+      if (!retv) return Result::nwNode(block, 0);
+      if (expr->isGLValue())
+        return Result::nwNode(WGEN_CreateComma(Pointer_Mtype, block, read_address()), ptr_ty);
+      WN *result = WN_Ldid(MTYPE_M, 0, expr->isPostfix() ? old : next, ty);
+      return Result::nwNode(WGEN_CreateComma(MTYPE_M, block, result), ty);
+    }
     int op = expr->isIncrementOp() ? BO_AddAssign : BO_SubAssign;
     if (WN *rmw = Gen_atomic_rmw(expr->getSubExpr(), NULL, op,
                                  expr->isPostfix(), retv))
@@ -5901,6 +6145,19 @@ WhirlExprBuilder::ConvertUnaryOperator(const UnaryOperator *expr, BOOL retv) {
   }
 
   WN *wn_sub = ConvertToNode(expr->getSubExpr());
+  const QualType operand_type = expr->getSubExpr()->getType();
+  if (Is_wide_integer(operand_type) &&
+      (expr->getOpcode() == UO_Minus || expr->getOpcode() == UO_Not)) {
+    const TY_IDX ty = _builder->TB().ConvertType(operand_type);
+    if (expr->getOpcode() == UO_Minus) {
+      WN *zero = Gen_wide_constant(ty, llvm::APInt(128, 0));
+      return Result::nwNode(Gen_wide_binary(BO_Sub, operand_type, operand_type,
+                                           zero, wn_sub), ty);
+    }
+    WN *ones = Gen_wide_constant(ty, llvm::APInt::getAllOnesValue(128));
+    return Result::nwNode(Gen_wide_binary(BO_Xor, operand_type, operand_type,
+                                         wn_sub, ones), ty);
+  }
   switch (expr->getOpcode()) {
     case clang::UO_Minus:
       wn_rt = WN_Unary(OPR_NEG, WN_rtype(wn_sub), wn_sub);
@@ -6073,13 +6330,16 @@ Gen_x8664_va_arg(WN *ap_wn, BOOL isfloat, TY_IDX ty_idx,
   /* store overflow_arg_area pointer to arg_temp_st */
   wn0 = WN_Iload(Pointer_Mtype, 8, Make_Pointer_Type(ty_idx),
                  WN_COPY_Tree(ap_wn));
+  if (TY_align(ty_idx) == 16)
+    wn0 = WN_Band(Pointer_Mtype,
+                   WN_Add(Pointer_Mtype, wn0, WN_Intconst(Pointer_Mtype, 15)),
+                   WN_Intconst(Pointer_Mtype, -16));
   wn = WN_Stid(Pointer_Mtype, 0, arg_temp_st, Make_Pointer_Type(ty_idx), wn0);
   WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), wn);
   WN_Set_Linenum(wn, spos);
 
-  /* increment overflow_arg_area pointer by 8 */
-  wn0 = WN_Iload(Pointer_Mtype, 8, MTYPE_To_TY(Pointer_Mtype),
-                 WN_COPY_Tree(ap_wn));
+  /* Advance from the aligned position of this stack argument. */
+  wn0 = WN_Ldid(Pointer_Mtype, 0, arg_temp_st, Make_Pointer_Type(ty_idx));
   wn1 = WN_Intconst(MTYPE_U8, twice ? 16 : 8);
   wn = WN_Binary(OPR_ADD, Pointer_Mtype, wn0, wn1);
   wn = WN_Istore(Pointer_Mtype, 8, Make_Pointer_Type(MTYPE_To_TY(Pointer_Mtype)),

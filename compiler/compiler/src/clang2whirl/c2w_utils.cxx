@@ -35,6 +35,28 @@
 
 namespace wgen {
 
+bool Is_wide_integer(clang::QualType type) {
+#ifdef TARG_X8664
+  return MTYPE_byte_size(Pointer_Mtype) == 8 &&
+         (type->isSpecificBuiltinType(clang::BuiltinType::Int128) ||
+          type->isSpecificBuiltinType(clang::BuiltinType::UInt128));
+#else
+  return false;
+#endif
+}
+
+INITV_IDX Gen_wide_initv(const llvm::APInt &bits, INT repeat) {
+  INITV_IDX block = New_INITV();
+  INITV_IDX low = New_INITV();
+  INITV_IDX high = New_INITV();
+  INITV_Init_Integer(low, MTYPE_U8, bits.trunc(64).getZExtValue());
+  INITV_Init_Integer(high, MTYPE_U8, bits.lshr(64).trunc(64).getZExtValue());
+  Set_INITV_next(low, high);
+  INITV_Init_Block(block, low, repeat);
+  return block;
+}
+
+
 std::vector<WN *> WhirlBlockUtil::blockVector;
 extern TCON_VALUE_MAP _tcon_value_map;
 std::stack<WN *> stmt_call_region_stack;
@@ -456,6 +478,17 @@ WN *
 Gen_null_const(TY_IDX ty_idx) {
   TCON tcon;
   TYPE_ID mtype = TY_mtype(ty_idx);
+  if (mtype == MTYPE_M && TY_kind(ty_idx) == KIND_STRUCT && TY_size(ty_idx) == 16 &&
+      (strcmp(TY_name(ty_idx), "__int128") == 0 ||
+       strcmp(TY_name(ty_idx), "__uint128") == 0)) {
+    ST *temp = Gen_Temp_Symbol(ty_idx, ".wide.zero");
+    WN *block = WN_CreateBlock();
+    const TY_IDX word = MTYPE_To_TY(MTYPE_U8);
+    for (unsigned offset = 0; offset < 16; offset += 8)
+      WN_INSERT_BlockLast(block, WN_Stid(MTYPE_U8, offset, temp, word,
+                                        WN_Intconst(MTYPE_U8, 0)));
+    return WGEN_CreateComma(MTYPE_M, block, WN_Ldid(MTYPE_M, 0, temp, ty_idx));
+  }
   if (MTYPE_is_integral(mtype)) {
     if (mtype == MTYPE_I1 || mtype == MTYPE_I2)
       mtype = MTYPE_I4;
@@ -509,11 +542,26 @@ Handle_cond_wn(WN *wn) {
   Is_True(wn != NULL, ("null whirl node"));
   if (WN_operator(wn) == OPR_COMMA) {
     WN_kid1(wn) = Handle_cond_wn(WN_kid1(wn));
+    if (WN_rtype(wn) == MTYPE_M) WN_set_rtype(wn, WN_rtype(WN_kid1(wn)));
     return wn;
   }
   if (WN_operator(wn) == OPR_RCOMMA) {
     WN_kid0(wn) = Handle_cond_wn(WN_kid0(wn));
+    if (WN_rtype(wn) == MTYPE_M) WN_set_rtype(wn, WN_rtype(WN_kid0(wn)));
     return wn;
+  }
+  if (WN_rtype(wn) == MTYPE_M) {
+    // Only integer aggregates are valid operands in a scalar condition.
+    const TY_IDX ty = WN_ty(wn);
+    Is_True(TY_size(ty) == 16, ("bad wide integer condition"));
+    ST *temp = Gen_Temp_Symbol(ty, ".wide.condition");
+    WN *block = WN_CreateBlock();
+    WN_INSERT_BlockLast(block, WN_Stid(MTYPE_M, 0, temp, ty, wn));
+    const TY_IDX word = MTYPE_To_TY(MTYPE_U8);
+    WN *bits = WN_Bior(MTYPE_U8, WN_Ldid(MTYPE_U8, 0, temp, word),
+                                 WN_Ldid(MTYPE_U8, 8, temp, word));
+    WN *cond = WN_NE(MTYPE_U8, bits, WN_Intconst(MTYPE_U8, 0));
+    return WGEN_CreateComma(MTYPE_I4, block, cond);
   }
   if (WN_rtype(wn) == MTYPE_B || OPERATOR_is_boolean(WN_operator(wn)))
     return wn;

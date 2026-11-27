@@ -301,6 +301,8 @@ WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat
     break;
   case APValue::ValueKind::Int:
     {
+      if (Is_wide_integer(type))
+        return Gen_wide_initv(value->getInt(), repeat);
       TY_IDX ty = _builder->TB().ConvertType(type);
       Is_True(MTYPE_is_integral(TY_mtype(ty)), ("bad ty"));
       inv = New_INITV();

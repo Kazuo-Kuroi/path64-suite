@@ -104,6 +104,7 @@ set(clangfe_sources
   c2w_decl.cxx
   c2w_dst.cxx
   c2w_expr.cxx
+  c2w_wide.cxx
   c2w_func.cxx
   c2w_init.cxx
   c2w_lambda.cxx

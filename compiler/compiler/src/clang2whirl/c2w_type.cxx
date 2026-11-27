@@ -130,7 +130,10 @@ WhirlTypeBuilder::Finalize() {
 TY_IDX
 WhirlTypeBuilder::ConvertAtomicType(const AtomicType *type) {
   TRACE_FUNC();
-  const TY_IDX value_ty = ConvertType(type->getValueType());
+  const QualType value_type = type->getValueType();
+  const TY_IDX value_ty = ConvertType(value_type);
+  if (TY_kind(value_ty) == KIND_STRUCT)
+    _fld_used[type] = _fld_used[value_type.getCanonicalType().getTypePtr()];
   const QualType storage_type(type, 0);
   const auto size = _builder->Context()->getTypeSizeInChars(storage_type).getQuantity();
   const auto align = _builder->Context()->getTypeAlignInChars(storage_type).getQuantity();
@@ -236,6 +239,26 @@ WhirlTypeBuilder::ConvertBuiltinType(const BuiltinType *type) {
       break;
     case BuiltinType::UInt128:
     case BuiltinType::Int128:
+#ifdef TARG_X8664
+      if (MTYPE_byte_size(Pointer_Mtype) == 8) {
+        // SysV classifies an integer of this size as two INTEGER eightbytes.
+        // Keep the value in an aggregate because WHIRL cannot expand I16/U16.
+        const TY_IDX word = MTYPE_To_TY(MTYPE_U8);
+        TY_IDX wide;
+        TY &layout = New_TY(wide);
+        TY_Init(layout, 16, KIND_STRUCT, MTYPE_M, Save_Str(
+          type->getKind() == BuiltinType::UInt128 ? "__uint128" : "__int128"));
+        Set_TY_align(wide, 16);
+        FLD_HANDLE low = New_FLD();
+        FLD_Init(low, Save_Str("lo"), word, 0);
+        FLD_HANDLE high = New_FLD();
+        FLD_Init(high, Save_Str("hi"), word, 8);
+        Set_FLD_last_field(high);
+        Set_TY_fld(layout, low);
+        _fld_used[type] = 2;
+        return wide;
+      }
+#endif
       TRACE_WARN(("I128 is not supported, lower to I8"));
       mtype = MTYPE_I8;
       break;

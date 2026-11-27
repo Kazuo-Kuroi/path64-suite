@@ -18,7 +18,7 @@ equivalence involving multicharacter elements, and resource behavior beyond
 the tested cases. The algorithm
 follow-up below closes the six failures from the November 25 audit. Random
 sampling still differs from the fixed-seed reference assertions. Compiler follow-ups include
-atomic verification on other platforms, narrow `__sync` operations and runtime `__int128`. The host array-length
+atomic verification on other platforms and narrow `__sync` operations. The host array-length
 test and IRIX validation are separate items below.
 
 The other tracked TODO files are component backlogs for the assembler,
@@ -646,10 +646,14 @@ C++11 and 24 C++14 tests.
   cv-qualified forwarding and header-defined ODR storage. The subnormal
   extraction regression now uses public `max_digits10`. C++98 retains its
   legacy implementation. See the numeric-limits checkpoint below.
-- [ ] **Compiler `__int128` runtime support:** clang2whirl currently maps both
-  128-bit integer types to I8, and full-width integer literals assert in
-  ConvertIntegerLiteral. Metadata/constant evaluation works, but the min/max/
-  lowest reference tests crash the psclang frontend; host Clang passes them.
+- [x] **x86-64 psclang `__int128` runtime support.** Signed and unsigned
+  values keep both 64-bit words in WHIRL, including constants and aggregate
+  initializers. The representation follows the SysV argument and return ABI,
+  including stack and variadic alignment. Arithmetic uses paired integer
+  operations and the bundled compiler-rt helpers, which the host C compiler
+  builds for mode TI. The numeric-limits min, max and lowest regressions now
+  pass and are included in the reference checkpoint. The WHIRL bit-field
+  operations still need separate support for fields declared as `__int128`.
 
 - [x] (Codex) **`<iterator>`:**
   * [x] (Codex) `begin`, `end` and C++14 const and reverse range access
@@ -924,11 +928,14 @@ remains a WIP port.
   integer and pointer read-modify-write operations on under-aligned storage.
   Runtime accesses use sequentially consistent ordering. The lock-based
   operations share a lock pool within one linked runtime instance.
-- [ ] Verify native atomic ordering on other supported platforms. By-value
-  `__int128` atomic operations need the compiler's separate 128-bit value
-  representation work. GNU by-address operations can already copy a
-  correctly laid-out 16-byte buffer. Implicit C atomic lvalue operators
-  still use their separate compiler lowering.
+- [x] **Implicit C atomic lvalues on x86.** Loads and assignments use the same
+  sequentially consistent runtime as the builtins. Compound assignments and
+  pre/post increment and decrement retry with compare-exchange, preserving
+  single evaluation of the address and right operand. This covers packed
+  objects, small integers, floating point and aggregate loads and stores.
+  x86-64 GNU and C11 atomic builtins and implicit operators can pass full-width
+  `__int128` operands by value.
+- [ ] Verify native atomic ordering on other supported platforms.
 
 `compiler-native-atomic-access.pass.cpp` covers each width, signed and unsigned
 values, pointer operations, discarded results, runtime-order side effects,
@@ -949,6 +956,12 @@ crossing a cache-line boundary, compare-exchange success and failure,
 reported success and a forced failure without requiring a 32-bit libc or
 guest syscalls. This was a single-threaded probe. A hosted 32-bit regression
 run and cross-platform ordering checks remain open.
+
+The implicit C operator regression exercises promoted aggregate initialization,
+cache-line-crossing lvalues, boolean and floating-point updates, full-width
+atomic arithmetic and comparisons, contention across four threads, and
+2,000 publication handoffs. The freestanding i386 probe also exercises
+implicit 16- and 64-bit assignments and updates at O0 and O2.
 
 The byte flag and query tests cover adjacent sentinels, erased pointers,
 runtime sizes and misaligned addresses. Native `<atomic>` passed all 51
@@ -1298,7 +1311,8 @@ unsigned plain-char mode passes at O2. C++98 host/GCC-front-end probes pass.
 The full original suite passes **70/70 C++11 and 71/71 C++14**, at O0/O2.
 The 37-reference plus four-original matrix passes 41/41 with host Clang and
 38/41 with psclang across both language modes and levels; the three failures
-are exactly the recorded int128 runtime cases.
+were the recorded int128 runtime cases. With the x86-64 integer lowering,
+all 37 selected limits references now pass at O0 and O2 in C++11 and C++14.
 No third-party implementation code was imported. Execution is Linux x86-64;
 Phase 4 and the earlier statistical reference follow-ups remain open.
 

@@ -46,6 +46,11 @@
 
 namespace wgen {
 
+// x86-64 uses a pair of integer eightbytes for the SysV ABI.
+bool Is_wide_integer(clang::QualType type);
+INITV_IDX Gen_wide_initv(const llvm::APInt &bits, INT repeat = 1);
+
+
 class NonCopyable {
 protected:
   NonCopyable() {}

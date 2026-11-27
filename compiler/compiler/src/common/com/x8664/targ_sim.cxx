@@ -904,8 +904,13 @@ Get_Parameter_Location (TY_IDX ty, BOOL is_output)
 	FmtAssert (FALSE, ("Get_Parameter_Location:  mtype %s",
 			   MTYPE_name(pmtype)));
     }
-    if (ploc.reg == 0)
+    if (ploc.reg == 0) {
+      // Preserve the SysV stack alignment of two-eightbyte integer values,
+      // represented as 16-byte-aligned aggregates by clang2whirl.
+      if (Is_Target_64bit() && pmtype == MTYPE_M && TY_align(ty) == 16)
+        ploc.start_offset = (ploc.start_offset + 15) & ~15;
       Last_Param_Offset = ploc.start_offset + ploc.size + rpad;
+    }
     return ploc;
 } // Get_Parameter_Location
 

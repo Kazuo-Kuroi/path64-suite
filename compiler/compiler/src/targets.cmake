@@ -506,7 +506,12 @@ function(path64_add_library_for_target name target type src_base_path)
                 endif()
             endforeach()          
 
-            path64_get_compiler_for_language(compiler "${src_lang}" "${use_sys_compiler}")
+            get_property(src_use_sys SOURCE ${src_prop} PROPERTY PATH64_USE_SYSTEM_COMPILER)
+            if(src_use_sys)
+                path64_get_compiler_for_language(compiler "${src_lang}" TRUE)
+            else()
+                path64_get_compiler_for_language(compiler "${src_lang}" "${use_sys_compiler}")
+            endif()
 
             add_custom_command(OUTPUT ${object_name} ${obj_outputs}
                                COMMAND ${compiler} -c -o ${object_rel_name}

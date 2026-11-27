@@ -1557,6 +1557,51 @@ static int Atomic_Runtime_Rmw(INTRINSIC intrinsic) {
 }
 #endif
 
+#ifdef TARG_X8664
+WN *
+WhirlExprBuilder::Gen_atomic_runtime_call(QualType storage_type, int operation,
+                                          WN *address, WN *source, WN *destination,
+                                          WN *expected_address, bool returns_bool) {
+  QualType object_type = storage_type;
+  if (const auto *atomic = storage_type->getAs<AtomicType>())
+    object_type = atomic->getValueType();
+  const TYPE_ID word = MTYPE_byte_size(Pointer_Mtype) == 8 ? MTYPE_U8 : MTYPE_U4;
+  const TY_IDX word_ty = MTYPE_To_TY(word);
+  const TY_IDX int_ty = MTYPE_To_TY(MTYPE_I4);
+  const TY_IDX ptr_ty = _builder->TB().ConvertType(_builder->Context()->VoidPtrTy);
+  auto pointer = [](WN *address) {
+    return address ? address : WN_Intconst(Pointer_Mtype, 0);
+  };
+  const auto width = _builder->Context()->getTypeSizeInChars(storage_type).getQuantity();
+  // Store and compare the ten significant bytes of each x87 value.
+  // The ABI pads each component independently in a complex object.
+  auto payload = _builder->Context()->getTypeSizeInChars(object_type).getQuantity();
+  if (storage_type->isAtomicType()) {
+    const auto *complex = object_type->getAs<ComplexType>();
+    const QualType component = complex ? complex->getElementType() : object_type;
+    if (component->isRealFloatingType() &&
+        &_builder->Context()->getFloatTypeSemantics(component) ==
+          &llvm::APFloat::x87DoubleExtended()) {
+      payload = 10;
+      if (complex) operation |= PSCRT_ATOMIC_TWO_COMPONENTS;
+    }
+  }
+  WN *args[] = { WN_Intconst(word, width), WN_Intconst(word, payload), address,
+                 pointer(source), pointer(destination), pointer(expected_address),
+                 WN_Intconst(MTYPE_I4, operation) };
+  TY_IDX types[] = { word_ty, word_ty, ptr_ty, ptr_ty, ptr_ty, ptr_ty, int_ty };
+  const int nargs = sizeof(args) / sizeof(args[0]);
+  ST *runtime = Create_function("__path64_atomic_access", int_ty, nargs, types);
+  WN *call = WN_Create(OPR_CALL, returns_bool ? MTYPE_I4 : MTYPE_V, MTYPE_V, nargs);
+  WN_st_idx(call) = ST_st_idx(runtime);
+  WN_Set_Call_Default_Flags(call);
+  for (int i = 0; i < nargs; ++i)
+    WN_kid(call, i) = WGEN_CreateParm(TY_mtype(types[i]), args[i], types[i]);
+  WN_Set_Linenum(call, GetSrcPos());
+  return call;
+}
+#endif
+
 Result
 WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
 #ifdef TARG_X8664
@@ -1688,45 +1733,16 @@ WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
         destination = temp_address(result);
       }
 
-      const TYPE_ID word = MTYPE_byte_size(Pointer_Mtype) == 8 ? MTYPE_U8 : MTYPE_U4;
-      const TY_IDX word_ty = MTYPE_To_TY(word);
-      const TY_IDX int_ty = MTYPE_To_TY(MTYPE_I4);
-      const TY_IDX ptr_ty = _builder->TB().ConvertType(_builder->Context()->VoidPtrTy);
       int operation = init ? PSCRT_ATOMIC_INIT : load ? PSCRT_ATOMIC_LOAD :
                             store ? PSCRT_ATOMIC_STORE : exchange ? PSCRT_ATOMIC_EXCHANGE :
                             compare ? PSCRT_ATOMIC_COMPARE_EXCHANGE : Atomic_Runtime_Rmw(rmw);
-      auto pointer = [](WN *address) {
-        return address ? address : WN_Intconst(Pointer_Mtype, 0);
-      };
-      // Store and compare the ten significant bytes of each x87 value.
-      // The ABI pads each component independently in a complex object.
-      auto payload = size;
-      if (storage_type->isAtomicType()) {
-        const auto *complex = object_type->getAs<ComplexType>();
-        const QualType component = complex ? complex->getElementType() : object_type;
-        if (component->isRealFloatingType() &&
-            &_builder->Context()->getFloatTypeSemantics(component) ==
-              &llvm::APFloat::x87DoubleExtended()) {
-          payload = 10;
-          if (complex) operation |= PSCRT_ATOMIC_TWO_COMPONENTS;
-        }
-      }
-      WN *args[] = { WN_Intconst(word, width), WN_Intconst(word, payload), address,
-                     pointer(source), pointer(destination), pointer(expected_address),
-                     WN_Intconst(MTYPE_I4, operation) };
-      TY_IDX types[] = { word_ty, word_ty, ptr_ty, ptr_ty, ptr_ty, ptr_ty, int_ty };
-      const int nargs = sizeof(args) / sizeof(args[0]);
-      ST *runtime = Create_function("__path64_atomic_access", int_ty, nargs, types);
-      WN *call = WN_Create(OPR_CALL, compare && retv ? MTYPE_I4 : MTYPE_V, MTYPE_V, nargs);
-      WN_st_idx(call) = ST_st_idx(runtime);
-      WN_Set_Call_Default_Flags(call);
-      for (int i = 0; i < nargs; ++i)
-        WN_kid(call, i) = WGEN_CreateParm(TY_mtype(types[i]), args[i], types[i]);
+      WN *call = Gen_atomic_runtime_call(storage_type, operation, address, source,
+                                         destination, expected_address, compare && retv);
       append(call);
 
       if (compare && retv) {
         const TY_IDX bool_ty = _builder->TB().ConvertType(expr->getType());
-        WN *value = WN_Ldid(MTYPE_I4, -1, Return_Val_Preg, int_ty);
+        WN *value = WN_Ldid(MTYPE_I4, -1, Return_Val_Preg, MTYPE_To_TY(MTYPE_I4));
         return Result::nwNode(WGEN_CreateComma(MTYPE_I4, block, value), bool_ty);
       }
       if (result) {

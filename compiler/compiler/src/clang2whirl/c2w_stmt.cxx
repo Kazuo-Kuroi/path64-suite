@@ -66,6 +66,7 @@ HANDLER_INFO current_handler; // formed from handler_info_stack in Do_handlers
 typedef struct case_info_t {
   INT64     case_lower_bound_value;
   INT64     case_upper_bound_value;
+  const CaseStmt *wide_case;
   LABEL_IDX case_label_idx;
 } CASE_INFO;
 
@@ -3372,13 +3373,15 @@ WN *WhirlStmtBuilder::ConvertSwitchStmt(const SwitchStmt *stmt) {
   // expression directly. This helps compiler eliminates the unreachable
   //  branch code even at O0 phase.
   TY_IDX ty_idx = _builder->TB().ConvertType(cond->getType());
+  const bool wide = Is_wide_integer(cond->getType());
   TYPE_ID index_mtype = Mtype_comparison(TY_mtype(ty_idx));
+  const TY_IDX index_ty = wide ? ty_idx : MTYPE_TO_TY_array[index_mtype];
   if (WN_operator(cond_wn) != OPR_INTCONST) {
-    ST *save_expr_st = Gen_Temp_Symbol(MTYPE_TO_TY_array[index_mtype], "_switch_index");
-    WN *stid = WN_Stid(index_mtype, 0, save_expr_st, MTYPE_TO_TY_array[index_mtype], cond_wn);
+    ST *save_expr_st = Gen_Temp_Symbol(index_ty, "_switch_index");
+    WN *stid = WN_Stid(index_mtype, 0, save_expr_st, index_ty, cond_wn);
     WN_Set_Linenum(stid, GetSrcPos());
     WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
-    cond_wn = WN_Ldid(index_mtype, 0, save_expr_st, MTYPE_TO_TY_array[index_mtype]);
+    cond_wn = WN_Ldid(index_mtype, 0, save_expr_st, index_ty);
   }
   if (++switch_info_i == switch_info_max) {
     switch_info_max   = ENLARGE(switch_info_max);
@@ -3433,8 +3436,15 @@ WN *WhirlStmtBuilder::ConvertSwitchStmt(const SwitchStmt *stmt) {
   for (i = switch_info_stack [switch_info_i].start_case_index;
        i <= case_info_i;
        i++) {
-    INT64     case_value;
     LABEL_IDX case_label_idx = case_info_stack [i].case_label_idx;
+    if (wide) {
+      const CaseStmt *entry = case_info_stack[i].wide_case;
+      WN *match = expr_bldr.Gen_wide_case_test(cond->getType(), cond_wn, entry);
+      WN *branch = WN_CreateTruebr(case_label_idx, match);
+      WN_Set_Linenum(branch, spos);
+      WN_INSERT_BlockLast(case_block, branch);
+      continue;
+    }
     INT64 low = case_info_stack[i].case_lower_bound_value;
     INT64 high = case_info_stack[i].case_upper_bound_value;
     if (low < high) {
@@ -3445,15 +3455,17 @@ WN *WhirlStmtBuilder::ConvertSwitchStmt(const SwitchStmt *stmt) {
       WN_Set_Linenum(case_entry, GetSrcPos());
     }
   }
-  switch_wn = WN_CreateSwitch(n,
-                              switch_info_stack [switch_info_i].index,
-                              case_block,
-                              def_goto,
-                              exit_label_idx);
+  if (wide) {
+    WN_INSERT_BlockLast(case_block, def_goto);
+    switch_wn = case_block;
+  } else {
+    switch_wn = WN_CreateSwitch(n, switch_info_stack[switch_info_i].index,
+                                case_block, def_goto, exit_label_idx);
+  }
 
   switch_block = WhirlBlockUtil::getCurrentBlock();
-  WN_INSERT_BlockLast (switch_block, switch_wn);
   WN_Set_Linenum(switch_wn, GetSrcPos());
+  WN_INSERT_BlockLast(switch_block, switch_wn);
 
   if (body_blk)
     WN_INSERT_BlockLast(switch_block, body_blk);
@@ -3511,11 +3523,13 @@ WN *WhirlStmtBuilder::ConvertCaseStmt(const CaseStmt *stmt) {
                                             case_info_max * sizeof (CASE_INFO));
   }
 
-  // TODO? call SExt or ZExt according to type
-  case_info_stack
-    [case_info_i].case_lower_bound_value = lb.getSExtValue();
-  case_info_stack
-    [case_info_i].case_upper_bound_value = ub.getSExtValue();
+  CASE_INFO &info = case_info_stack[case_info_i];
+  if (WN_rtype(switch_info_stack[switch_info_i].index) == MTYPE_M)
+    info.wide_case = stmt;
+  else {
+    info.case_lower_bound_value = lb.getSExtValue();
+    info.case_upper_bound_value = ub.getSExtValue();
+  }
 #if 0
   for (int i = switch_info_stack [switch_info_i].start_case_index;
        i < case_info_i; ++i)

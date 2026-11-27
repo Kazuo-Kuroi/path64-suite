@@ -1225,6 +1225,12 @@ WhirlConstBuilder::ConvertConst(const clang::Expr *expr, RV rv) {
 Result
 WhirlConstBuilder::ConvertConst(const clang::Expr *expr, QualType type, RV rv) {
   TRACE_FUNC();
+  if (Is_wide_integer(type) && !expr->isGLValue()) {
+    llvm::APSInt bits;
+    if (evaluateAsInt(expr, bits, _builder->Context()))
+      return Result::nwInitV(Gen_wide_initv(bits.extOrTrunc(128)),
+                            _builder->TB().ConvertType(type));
+  }
   Result r = Result::nwNone();
   switch (expr->getStmtClass()) {
     case Expr::StringLiteralClass:

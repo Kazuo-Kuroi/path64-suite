@@ -49,6 +49,15 @@ SET( SRCS_x86_64
  udivti3.c umodti3.c clear_cache.c enable_execute_stack.c
  )
 
+# The legacy bootstrap frontend rejects mode(TI). Build the existing
+# x86-64 helpers with the system C compiler, which implements the SysV ABI.
+foreach(src ${SRCS_x86_64})
+    if(src MATCHES "ti([234]|[dsx]f)?[.]c$")
+        set_source_files_properties("${PATH64_COMPILER_RT_SOURCE}/lib/${src}"
+            PROPERTIES PATH64_USE_SYSTEM_COMPILER TRUE COMPILE_FLAGS "-DCRT_HAS_128BIT=1")
+    endif()
+endforeach()
+
 SET( PPC_Functions
  divtc3.c fixtfdi.c fixunstfdi.c floatditf.c floatunditf.c
  gcc_qadd.c gcc_qdiv.c gcc_qmul.c gcc_qsub.c multc3.c
