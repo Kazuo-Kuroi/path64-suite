@@ -868,7 +868,7 @@ remains a WIP port.
 | `<ratio>` | `utilities/ratio` (13) | Done, 13/13. |
 | `<chrono>` | `utilities/time` (269) | Done for C++11/14: clocks via inline `clock_gettime`, `is_steady` from a class-template base (the library binary is C++98). 72/72 in the prior C++11 batch. The November 25 C++14 O2 sweep passed all 79 applicable files and excluded 190. |
 | `<system_error>` | `diagnostics/syserr` (57) | Implemented: errc, categories, codes/conditions, comparisons, hashes and system_error; 56 applicable references pass, one C++17 trait-variable test excluded. Allocation-free exception copies and the modern stream-failure hierarchy are implemented; rebuild clients for the new exception ABI. |
-| `<atomic>` | `atomics` (52) | Implemented on `__sync` (every order sequentially consistent, 1/2-byte objects via 4-byte CAS, other sizes via a spin-lock pool). 51/51 in C++11 and C++14. psclang now lowers the core native C11 and GNU scalar builtins on x86-64. Using those builtins in `<atomic>` remains open. |
+| `<atomic>` | `atomics` (52) | On x86-64 Clang builds, aligned 1-, 2-, 4-, and 8-byte representations use native loads, stores, exchange, and compare-exchange. Other configurations use the `__sync` path. Other object sizes use a spin-lock pool. 51/51 in C++11 and C++14 with psclang and host Clang. |
 | `<thread>`, `<mutex>`, `<condition_variable>`, `<shared_mutex>` | `thread` except `futures` (151) | Done, header-only on pthreads: 112/112 (C++11), 143/143 (C++14; `shared_timed_mutex`, `shared_lock`); the rest are C++17. Timed mutexes are a flag under a mutex and condition (IRIX has no `pthread_mutex_timedlock`); `call_once` and the thread-exit list keep their state in class-template statics (the library binary is C++98). |
 | `<future>` | `thread/futures` (77) | Done, header-only: 66/66 applicable in C++11 and C++14. The C++14 sweep excluded two pass files by their markers. The negative compilation files are outside the pass runner. A reference-counted shared state (allocator-aware for `promise` and `packaged_task`), deferred and asynchronous states that run their function in `__execute`, a type-erased move-only `packaged_task` function; `*_at_thread_exit` use the thread-exit list in `rw/_c11_mutex_base.h`. Three psclang bugs fixed on the way (see the compiler list). |
 | `<random>` | `numerics/rand` (493) | All C++11 seed/engine/adapter/distribution APIs, POSIX random_device and shuffle are implemented (Codex). The weighted distribution checkpoint completes the template inventory; earlier fixed-sample higher-moment RUN differences remain open. This is not a whole-header conformance claim. |
@@ -891,10 +891,21 @@ remains a WIP port.
   Relaxed and release stores use ordinary width-specific stores, and
   sequentially consistent stores use `xchg`. See the
   [GNU builtin semantics](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html).
-- [ ] Extend native lowering to byte flag builtins, lock-free queries,
-  pointer arithmetic, and types and alignments that need a runtime fallback.
-  Integrate the native scalar path into `<atomic>` and verify its memory
-  orders across the supported platforms.
+- [x] **Byte flag builtins and lock-free queries on x86-64.** GNU test-and-set
+  and clear access one byte even through a `void*`. Test-and-set exchanges
+  a byte with 1, and clear uses a byte store with the selected order. GNU
+  runtime lock-free queries check the size and supplied address alignment.
+  C11 queries check the size of the assumed aligned object. Constant GNU
+  queries use the frontend's constant evaluator and the supported widths.
+- [x] **Native `<atomic>` on x86-64 Clang builds.** The library uses native
+  operations for supported object representations and native flag and fence
+  paths. It dispatches relaxed and release stores separately from sequentially
+  consistent stores at runtime. Compare-exchange derives the valid failure
+  order for the single-order overload. The flag retains its existing int
+  layout, and larger objects continue to use the spin-lock pool.
+- [ ] Extend compiler lowering to pointer arithmetic builtins and types and
+  alignments that need a runtime fallback. Verify native ordering on other
+  supported platforms.
 
 `compiler-native-atomic-access.pass.cpp` covers each width, signed and unsigned
 values, pointer operations, discarded results, runtime-order side effects,
@@ -905,6 +916,15 @@ widths, compiler ordering, and fence instructions. A packed member probe
 produced the unsupported-layout diagnostic. All 51 applicable atomic reference
 checks passed at O0 and O2 in C++11 and C++14. The native original suite
 passed 88/88 in C++11 and 89/89 in C++14 at both optimization levels.
+
+The byte flag and query tests cover adjacent sentinels, erased pointers,
+runtime sizes and misaligned addresses. Native `<atomic>` passed all 51
+applicable references with psclang and host Clang at O0 and O2 in C++11 and
+C++14. A public release/acquire probe passed 10,000 handoffs at both levels.
+Object inspection confirmed byte accesses and distinct release and seq_cst
+stores. The contention fixture also passed with the fallback selected in a
+host Clang build. The native original suite passed 88/88 in C++11 and 89/89
+in C++14 at both optimization levels.
 
 ### Random and regex foundation checkpoint (2026-11-20)
 

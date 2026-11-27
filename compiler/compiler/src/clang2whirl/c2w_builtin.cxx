@@ -295,12 +295,6 @@ WhirlExprBuilder::GenerateIntrinsic(const CallExpr *expr, TY_IDX rtype, INTRINSI
     kids[i] = WGEN_CreateParm(Mtype_comparison(TY_mtype(kid_ty)),
                               kid_wn, kid_ty);
   }
-  // fix param 1 for BI__atomic_test_and_set
-  if (0) {  // Path64: no INTRN_LOCK_TEST_AND_SET_I1
-    Is_True(args_num == 2, ("wrong arg num for atomc_test_and_set"));
-    kids[1] = WGEN_CreateParm(MTYPE_I4, WN_Intconst(MTYPE_I4, 1),
-                              MTYPE_To_TY(MTYPE_I4));
-  }
   OPERATOR opr = is_op ? OPR_INTRINSIC_OP : OPR_INTRINSIC_CALL;
   WN* intrn = WN_Create_Intrinsic(opr,
                                   Mtype_comparison(TY_mtype(rtype)), MTYPE_V,
@@ -981,28 +975,54 @@ WhirlExprBuilder::ConvertBuiltinExpr(const CallExpr *expr, const FunctionDecl *d
     return Result::nwNone();
 
   case Builtin::BI__atomic_test_and_set:
-    // generate INTRN_LOCK_TEST_AND_SET_I1
-    Is_True(expr->getNumArgs() == 2, ("wrong arg num for atomic_clear"));
-    {
-      TY_IDX ptr_ty = _builder->TB().ConvertType(expr->getArg(0)->getType());
-      Is_True(TY_kind(ptr_ty) == KIND_POINTER, ("not pointer type"));
-      iopc = Sync_Intrinsic_For_Size(INTRN_LOCK_TEST_AND_SET_I4,
-                                     TY_size(TY_pointed(ptr_ty)));
-      intrinsic_call = TRUE;
-    }
-    break;
-
   case Builtin::BI__atomic_clear:
-    // generate INTRN_LOCK_RELEASE_I1
-    Is_True(expr->getNumArgs() == 2, ("wrong arg num for atomic_clear"));
+#ifdef TARG_X8664
     {
-      TY_IDX ptr_ty = _builder->TB().ConvertType(expr->getArg(0)->getType());
-      Is_True(TY_kind(ptr_ty) == KIND_POINTER, ("not pointer type"));
-      iopc = Sync_Intrinsic_For_Size(INTRN_LOCK_RELEASE_I4,
-                                     TY_size(TY_pointed(ptr_ty)));
-      intrinsic_call = TRUE;
+      const bool set = builtin_id == Builtin::BI__atomic_test_and_set;
+      const TY_IDX byte_ty = MTYPE_To_TY(MTYPE_U1);
+      TY_IDX access_ty = byte_ty;
+      Set_TY_is_volatile(access_ty);
+      const TY_IDX pointer_ty = Make_Pointer_Type(access_ty);
+      WN *block = WN_CreateBlock();
+      auto append = [&](WN *statement) {
+        WN_Set_Linenum(statement, GetSrcPos());
+        WN_INSERT_BlockLast(block, statement);
+      };
+      WN *saved = WGEN_StidTemp(pointer_ty, ConvertToNode(expr->getArg(0)), ".flag.address");
+      append(saved);
+      WN *address = WN_Ldid(Pointer_Mtype, WN_offset(saved), WN_st(saved), pointer_ty);
+      int order = __ATOMIC_SEQ_CST;
+      if (!Constant_Atomic_Order(expr->getArg(1), *_builder->Context(), order))
+        append(WN_CreateEval(ConvertToNode(expr->getArg(1))));
+      const bool locked = set || (order != __ATOMIC_RELAXED && order != __ATOMIC_RELEASE);
+      const bool ordered = locked || order != __ATOMIC_RELAXED;
+      if (ordered) append(WN_CreateBarrier(TRUE, 0));
+
+      WN *result = NULL;
+      if (locked) {
+        WN *args[] = { WGEN_CreateParm(Pointer_Mtype, address, pointer_ty),
+                       WGEN_CreateParm(MTYPE_U4, WN_Intconst(MTYPE_U4, set), byte_ty) };
+        WN *call = WN_Create_Intrinsic(OPR_INTRINSIC_CALL, set && retv ? MTYPE_U4 : MTYPE_V,
+                                      MTYPE_V, INTRN_LOCK_TEST_AND_SET_I4, 2, args);
+        WN_Set_Call_Default_Flags(call);
+        append(call);
+        if (set && retv) {
+          WN *old = WGEN_StidTemp(byte_ty, WN_Ldid(MTYPE_U1, -1, Return_Val_Preg, byte_ty), ".flag.old");
+          append(old);
+          result = WN_NE(MTYPE_U4, WN_Ldid(MTYPE_U1, WN_offset(old), WN_st(old), byte_ty),
+                         WN_Intconst(MTYPE_U4, 0));
+        }
+      } else {
+        append(WN_Istore(MTYPE_U1, 0, pointer_ty, address, WN_Intconst(MTYPE_U4, 0)));
+      }
+      if (ordered) append(WN_CreateBarrier(FALSE, 0));
+      return result ? Result::nwNode(WGEN_CreateComma(MTYPE_I4, block, result), ty) :
+                      Result::nwNode(block, 0);
     }
-    break;
+#else
+    ErrMsg(EC_Unimplemented_Feature, "atomic flag builtins");
+    return Result::nwNone();
+#endif
 
   case Builtin::BI__c11_atomic_thread_fence:
   case Builtin::BI__atomic_thread_fence:
@@ -1038,19 +1058,52 @@ WhirlExprBuilder::ConvertBuiltinExpr(const CallExpr *expr, const FunctionDecl *d
 #endif
 
   case Builtin::BI__atomic_always_lock_free:
-    // ALWAYS_LOCK_FREE
-    Is_True(expr->getNumArgs() >= 1, ("wrong arg num for always_lock_free"));
+#ifdef TARG_X8664
+    {
+      llvm::APSInt size;
+      llvm::APSInt answer;
+      bool lock_free = expr->getArg(0)->isIntegerConstantExpr(size, *_builder->Context()) &&
+                       size.getZExtValue() <= MTYPE_byte_size(Pointer_Mtype) &&
+                       expr->EvaluateAsInt(answer, *_builder->Context()) && answer != 0;
+      if (lock_free) {
+        if (const auto *object = Atomic_Address_Declaration(expr->getArg(1)))
+          lock_free = static_cast<UINT64>(_builder->Context()->getDeclAlign(object).getQuantity()) >=
+                      size.getZExtValue();
+      }
+      return Result::nwNode(WN_Intconst(MTYPE_I4, lock_free), ty);
+    }
+#else
     ErrMsg(EC_Unimplemented_Feature, "__atomic_always_lock_free");
     return Result::nwNone();
-    break;
+#endif
 
-  case Builtin::BI__c11_atomic_is_lock_free:  // c11 atomic builtin
+  case Builtin::BI__c11_atomic_is_lock_free:
   case Builtin::BI__atomic_is_lock_free:
-    // ALWAYS_LOCK_FREE
-    Is_True(expr->getNumArgs() >= 1, ("wrong arg num for lock_free"));
+#ifdef TARG_X8664
+    {
+      const TYPE_ID word = MTYPE_byte_size(Pointer_Mtype) == 8 ? MTYPE_U8 : MTYPE_U4;
+      const TY_IDX word_ty = MTYPE_To_TY(word);
+      WN *block = WN_CreateBlock();
+      WN *saved = WGEN_StidTemp(word_ty, ConvertToNode(expr->getArg(0)), ".atomic.size");
+      WN_Set_Linenum(saved, GetSrcPos());
+      WN_INSERT_BlockLast(block, saved);
+      auto size = [&]() { return WN_Ldid(word, WN_offset(saved), WN_st(saved), word_ty); };
+      auto mask = [&]() { return WN_Sub(word, size(), WN_Intconst(word, 1)); };
+      // size - 1 underflows for zero, so this also rules out a zero size.
+      WN *range = WN_LT(word, mask(), WN_Intconst(word, MTYPE_byte_size(Pointer_Mtype)));
+      WN *power_of_two = WN_EQ(word, WN_Band(word, size(), mask()), WN_Intconst(word, 0));
+      WN *result = WN_Band(MTYPE_I4, range, power_of_two);
+      if (builtin_id == Builtin::BI__atomic_is_lock_free) {
+        WN *address = ConvertToNode(expr->getArg(1));
+        WN *aligned = WN_EQ(word, WN_Band(word, address, mask()), WN_Intconst(word, 0));
+        result = WN_Band(MTYPE_I4, result, aligned);
+      }
+      return Result::nwNode(WGEN_CreateComma(MTYPE_I4, block, result), ty);
+    }
+#else
     ErrMsg(EC_Unimplemented_Feature, "__atomic_is_lock_free");
     return Result::nwNone();
-    break;
+#endif
 
 #if LLVM_VERSION_MAJOR >= 7
   case Builtin::BI__opencl_atomic_init ... Builtin::BI__opencl_atomic_fetch_max: // opencl builtin

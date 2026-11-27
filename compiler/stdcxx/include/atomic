@@ -21,11 +21,9 @@
  * implied.   See  the License  for  the  specific language  governing
  * permissions and limitations under the License.
  *
- * Built on the __sync builtins, which psclang lowers for 4- and 8-byte
- * operands: every operation is sequentially consistent (a stronger order
- * than any requested one), 1- and 2-byte objects are updated by a
- * compare-and-swap on their aligned 4-byte word, and other sizes take a
- * spin lock from a small pool, keyed by address.
+ * The x86-64 Clang path uses native atomic accesses for aligned word sizes.
+ * Other configurations use the __sync builtins. Wider and irregular sizes
+ * use a spin lock from a small pool keyed by address.
  *
  **************************************************************************/
 
@@ -40,6 +38,10 @@
 #include <cstdint>
 #include <type_traits>
 #include <rw/_c11_memory_order.h>
+
+#if defined (__clang__) && defined (__x86_64__)
+#  define _RWSTD_NATIVE_ATOMIC_X86_64
+#endif
 
 namespace std {
 
@@ -67,6 +69,13 @@ namespace __rw_c11 {
 
 inline void __atomic_fence () noexcept { __sync_synchronize (); }
 
+inline memory_order __atomic_failure_order (memory_order __m) noexcept
+{
+    if (__m == memory_order_acq_rel) return memory_order_acquire;
+    if (__m == memory_order_release) return memory_order_relaxed;
+    return __m;
+}
+
 // the unsigned integer of each lock-free size
 template <size_t _Size> struct __atomic_int { };
 template <> struct __atomic_int<1> { typedef uint8_t type; };
@@ -74,6 +83,7 @@ template <> struct __atomic_int<2> { typedef uint16_t type; };
 template <> struct __atomic_int<4> { typedef uint32_t type; };
 template <> struct __atomic_int<8> { typedef uint64_t type; };
 
+#ifndef _RWSTD_NATIVE_ATOMIC_X86_64
 // compare-and-swap of an unsigned integer: returns the previous value
 template <class _Int>
 inline _Int __cas_int (volatile _Int* __p, _Int __e, _Int __d,
@@ -112,6 +122,7 @@ inline _Int __cas_int (volatile _Int* __p, _Int __e, _Int __d) noexcept
     return __cas_int (__p, __e, __d,
                       integral_constant<bool, (sizeof (_Int) >= 4)>());
 }
+#endif
 
 // the spin locks for the other sizes
 template <class = void>
@@ -166,32 +177,81 @@ struct __atomic_ops
     static volatile _Int* __addr (const volatile _Tp* __p) noexcept
     { return reinterpret_cast<volatile _Int*>(const_cast<volatile _Tp*>(__p)); }
 
-    static _Tp __load (const volatile _Tp* __p) noexcept
+    static _Tp __load (const volatile _Tp* __p, memory_order __m) noexcept
     {
+#ifdef _RWSTD_NATIVE_ATOMIC_X86_64
+        // x86 uses the same load instruction for acquire and seq_cst.
+        if (__m == memory_order_relaxed)
+            return __value (__atomic_load_n (__addr (__p), __ATOMIC_RELAXED));
+        return __value (__atomic_load_n (__addr (__p), __ATOMIC_SEQ_CST));
+#else
+        (void)__m;
         __atomic_fence ();
         _Int __i = *__addr (__p);
         __atomic_fence ();
         return __value (__i);
+#endif
     }
-    static void __store (volatile _Tp* __p, _Tp __v) noexcept
+    static void __store (volatile _Tp* __p, _Tp __v, memory_order __m) noexcept
     {
+#ifdef _RWSTD_NATIVE_ATOMIC_X86_64
+        _Int __i = __bits (__v);
+        if (__m == memory_order_relaxed)
+            __atomic_store_n (__addr (__p), __i, __ATOMIC_RELAXED);
+        else if (__m == memory_order_release)
+            __atomic_store_n (__addr (__p), __i, __ATOMIC_RELEASE);
+        else
+            __atomic_store_n (__addr (__p), __i, __ATOMIC_SEQ_CST);
+#else
+        (void)__m;
         __atomic_fence ();
         *__addr (__p) = __bits (__v);
         __atomic_fence ();
+#endif
     }
-    static bool __cas (volatile _Tp* __p, _Tp& __e, _Tp __d) noexcept
+    static bool __cas (volatile _Tp* __p, _Tp& __e, _Tp __d, bool __weak,
+                       memory_order __success, memory_order __failure) noexcept
     {
         _Int __ei = __bits (__e);
+#ifdef _RWSTD_NATIVE_ATOMIC_X86_64
+        if (__atomic_compare_exchange_n (__addr (__p), &__ei, __bits (__d),
+                                         __weak, __success, __failure))
+            return true;
+        __e = __value (__ei);
+#else
+        (void)__weak;
+        (void)__success;
+        (void)__failure;
         _Int __old = __cas_int (__addr (__p), __ei, __bits (__d));
         if (__old == __ei)
             return true;
         __e = __value (__old);
+#endif
         return false;
+    }
+    static _Tp __exchange (volatile _Tp* __p, _Tp __v, memory_order __m) noexcept
+    {
+#ifdef _RWSTD_NATIVE_ATOMIC_X86_64
+        return __value (__atomic_exchange_n (__addr (__p), __bits (__v), __m));
+#else
+        (void)__m;
+        return __update (__p, [&] (_Tp) { return __v; });
+#endif
     }
     // __f (old) is the new value; returns the old
     template <class _Fn>
     static _Tp __update (volatile _Tp* __p, _Fn __f) noexcept
     {
+#ifdef _RWSTD_NATIVE_ATOMIC_X86_64
+        volatile _Int* __word = __addr (__p);
+        _Int __old = __atomic_load_n (__word, __ATOMIC_RELAXED);
+        for (;;) {
+            _Int __new = __bits (__f (__value (__old)));
+            if (__atomic_compare_exchange_n (__word, &__old, __new, true,
+                                             __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+                return __value (__old);
+        }
+#else
         _Int __old = *__addr (__p);
         for (;;) {
             _Int __new = __bits (__f (__value (__old)));
@@ -200,6 +260,7 @@ struct __atomic_ops
                 return __value (__old);
             __old = __was;
         }
+#endif
     }
 };
 
@@ -209,19 +270,20 @@ struct __atomic_ops<_Tp, false>
     static _Tp* __raw (const volatile _Tp* __p) noexcept
     { return const_cast<_Tp*>(__p); }
 
-    static _Tp __load (const volatile _Tp* __p) noexcept
+    static _Tp __load (const volatile _Tp* __p, memory_order) noexcept
     {
         __atomic_guard __g (__p);
         _Tp __v;
         __builtin_memcpy (&__v, __raw (__p), sizeof __v);
         return __v;
     }
-    static void __store (volatile _Tp* __p, _Tp __v) noexcept
+    static void __store (volatile _Tp* __p, _Tp __v, memory_order) noexcept
     {
         __atomic_guard __g (__p);
         __builtin_memcpy (__raw (__p), &__v, sizeof __v);
     }
-    static bool __cas (volatile _Tp* __p, _Tp& __e, _Tp __d) noexcept
+    static bool __cas (volatile _Tp* __p, _Tp& __e, _Tp __d, bool,
+                       memory_order, memory_order) noexcept
     {
         __atomic_guard __g (__p);
         if (__builtin_memcmp (__raw (__p), &__e, sizeof __e) == 0) {
@@ -231,6 +293,8 @@ struct __atomic_ops<_Tp, false>
         __builtin_memcpy (&__e, __raw (__p), sizeof __e);
         return false;
     }
+    static _Tp __exchange (volatile _Tp* __p, _Tp __v, memory_order) noexcept
+    { return __update (__p, [&] (_Tp) { return __v; }); }
     template <class _Fn>
     static _Tp __update (volatile _Tp* __p, _Fn __f) noexcept
     {
@@ -243,12 +307,6 @@ struct __atomic_ops<_Tp, false>
     }
 };
 
-// the updates of exchange and the fetch operations
-template <class _Tp> struct __atomic_set
-{
-    _Tp __v;
-    _Tp operator() (_Tp) const noexcept { return __v; }
-};
 // integer arithmetic wraps, in the unsigned type
 template <class _Tp>
 struct __atomic_uint
@@ -294,28 +352,25 @@ template <class _Tp> struct __atomic_ptr_add
 #define _RWSTD_ATOMIC_MEMBERS(_CV)                                             \
     bool is_lock_free () const _CV noexcept                                    \
     { return __is_lock_free_size<sizeof (_Tp)>::value; }                       \
-    void store (_Tp __d, memory_order = memory_order_seq_cst) _CV noexcept     \
-    { _Ops::__store (&__a, __d); }                                             \
-    _Tp load (memory_order = memory_order_seq_cst) const _CV noexcept          \
-    { return _Ops::__load (&__a); }                                            \
+    void store (_Tp __d, memory_order __m = memory_order_seq_cst) _CV noexcept \
+    { _Ops::__store (&__a, __d, __m); }                                        \
+    _Tp load (memory_order __m = memory_order_seq_cst) const _CV noexcept      \
+    { return _Ops::__load (&__a, __m); }                                       \
     operator _Tp () const _CV noexcept { return load (); }                     \
-    _Tp exchange (_Tp __d, memory_order = memory_order_seq_cst) _CV noexcept   \
-    {                                                                          \
-        __atomic_set<_Tp> __f = { __d };                                       \
-        return _Ops::__update (&__a, __f);                                     \
-    }                                                                          \
-    bool compare_exchange_weak (_Tp& __e, _Tp __d, memory_order,               \
-                                memory_order) _CV noexcept                     \
-    { return _Ops::__cas (&__a, __e, __d); }                                   \
-    bool compare_exchange_strong (_Tp& __e, _Tp __d, memory_order,             \
-                                  memory_order) _CV noexcept                   \
-    { return _Ops::__cas (&__a, __e, __d); }                                   \
+    _Tp exchange (_Tp __d, memory_order __m = memory_order_seq_cst) _CV noexcept \
+    { return _Ops::__exchange (&__a, __d, __m); }                               \
+    bool compare_exchange_weak (_Tp& __e, _Tp __d, memory_order __s,            \
+                                memory_order __f) _CV noexcept                 \
+    { return _Ops::__cas (&__a, __e, __d, true, __s, __f); }                    \
+    bool compare_exchange_strong (_Tp& __e, _Tp __d, memory_order __s,          \
+                                  memory_order __f) _CV noexcept               \
+    { return _Ops::__cas (&__a, __e, __d, false, __s, __f); }                   \
     bool compare_exchange_weak (_Tp& __e, _Tp __d,                             \
-                                memory_order = memory_order_seq_cst) _CV noexcept \
-    { return _Ops::__cas (&__a, __e, __d); }                                   \
+                                memory_order __m = memory_order_seq_cst) _CV noexcept \
+    { return compare_exchange_weak (__e, __d, __m, __atomic_failure_order (__m)); } \
     bool compare_exchange_strong (_Tp& __e, _Tp __d,                           \
-                                  memory_order = memory_order_seq_cst) _CV noexcept \
-    { return _Ops::__cas (&__a, __e, __d); }
+                                  memory_order __m = memory_order_seq_cst) _CV noexcept \
+    { return compare_exchange_strong (__e, __d, __m, __atomic_failure_order (__m)); }
 
 // the alignment of a lock-free object is its size
 template <class _Tp>
@@ -519,7 +574,7 @@ _RWSTD_ATOMIC_FREE ()
 // [atomics.flag]
 struct atomic_flag
 {
-    // an int: the lock-free width of the __sync builtins
+    // Keep the original layout for existing callers.
     int __f;
 
     atomic_flag () noexcept = default;
@@ -528,17 +583,27 @@ struct atomic_flag
     atomic_flag& operator= (const atomic_flag&) = delete;
     atomic_flag& operator= (const atomic_flag&) volatile = delete;
 
-    bool test_and_set (memory_order = memory_order_seq_cst) volatile noexcept
+    bool test_and_set (memory_order __m = memory_order_seq_cst) volatile noexcept
     {
+#ifdef _RWSTD_NATIVE_ATOMIC_X86_64
+        return __atomic_exchange_n (&__f, 1, __m) != 0;
+#else
+        (void)__m;
         __rw_c11::__atomic_fence ();
         return __sync_lock_test_and_set (&__f, 1) != 0;
+#endif
     }
     bool test_and_set (memory_order __m = memory_order_seq_cst) noexcept
     { return static_cast<volatile atomic_flag*>(this)->test_and_set (__m); }
-    void clear (memory_order = memory_order_seq_cst) volatile noexcept
+    void clear (memory_order __m = memory_order_seq_cst) volatile noexcept
     {
+#ifdef _RWSTD_NATIVE_ATOMIC_X86_64
+        __rw_c11::__atomic_ops<int>::__store (&__f, 0, __m);
+#else
+        (void)__m;
         __sync_lock_release (&__f);
         __rw_c11::__atomic_fence ();
+#endif
     }
     void clear (memory_order __m = memory_order_seq_cst) noexcept
     { static_cast<volatile atomic_flag*>(this)->clear (__m); }
@@ -563,13 +628,24 @@ inline void atomic_flag_clear_explicit (atomic_flag* __o, memory_order __m) noex
 // [atomics.fences]
 inline void atomic_thread_fence (memory_order __m) noexcept
 {
+#ifdef _RWSTD_NATIVE_ATOMIC_X86_64
+    if (__m == memory_order_seq_cst)
+        __atomic_thread_fence (__ATOMIC_SEQ_CST);
+    else if (__m != memory_order_relaxed)
+        __atomic_thread_fence (__ATOMIC_ACQ_REL);
+#else
     if (__m != memory_order_relaxed)
         __rw_c11::__atomic_fence ();
+#endif
 }
 inline void atomic_signal_fence (memory_order __m) noexcept
 {
     if (__m != memory_order_relaxed)
+#ifdef _RWSTD_NATIVE_ATOMIC_X86_64
+        __atomic_signal_fence (__ATOMIC_SEQ_CST);
+#else
         __asm__ __volatile__ ("" ::: "memory");
+#endif
 }
 
 // [atomics.types.generic] the named specializations
@@ -625,6 +701,7 @@ typedef atomic<uintmax_t> atomic_uintmax_t;
 
 }   // namespace std
 
+#undef _RWSTD_NATIVE_ATOMIC_X86_64
 #endif   // _RWSTD_CXX11
 
 #endif   // _RWSTD_ATOMIC_INCLUDED

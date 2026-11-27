@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 
 static int order_calls;
@@ -6,6 +7,41 @@ static int order_calls;
 int next_order() {
     ++order_calls;
     return __ATOMIC_SEQ_CST;
+}
+
+void check_flags() {
+    unsigned char cells[] = {17, 0, 43};
+    void* flag = cells + 1;
+    assert(!__atomic_test_and_set(flag, __ATOMIC_RELAXED));
+    assert(__atomic_test_and_set(flag, __ATOMIC_ACQUIRE));
+    __atomic_clear(flag, __ATOMIC_RELEASE);
+    assert(cells[1] == 0);
+    const int calls_before = order_calls;
+    (void)__atomic_test_and_set(flag, next_order());
+    assert(cells[1] != 0);
+    __atomic_clear(flag, next_order());
+    assert(order_calls == calls_before + 2);
+    assert(cells[0] == 17 && cells[1] == 0 && cells[2] == 43);
+}
+
+void check_lock_free() {
+    static_assert(__atomic_always_lock_free(1, nullptr), "byte atomics");
+    static_assert(__atomic_always_lock_free(8, nullptr), "x86-64 word atomics");
+    assert(__atomic_always_lock_free(4, nullptr));
+    assert(!__atomic_always_lock_free(3, nullptr));
+#ifdef __PATHCC__
+    // Host Clang can defer these runtime queries to its external libatomic.
+    alignas(8) unsigned char bytes[16] = {};
+    for (volatile std::size_t size = 0; size <= 16; ++size) {
+        const bool supported = size == 1 || size == 2 || size == 4 || size == 8;
+        assert(__atomic_is_lock_free(size, nullptr) == supported);
+        assert(__atomic_is_lock_free(size, bytes) == supported);
+        assert(__atomic_is_lock_free(size, bytes + 1) == (size == 1));
+        assert(__c11_atomic_is_lock_free(size) == supported);
+    }
+    volatile std::size_t large = (std::size_t(1) << 32) + 1;
+    assert(!__atomic_is_lock_free(large, bytes));
+#endif
 }
 
 template<class T>
@@ -71,6 +107,8 @@ void check_integral(T first, T second) {
 }
 
 int main() {
+    check_flags();
+    check_lock_free();
     check_integral<std::uint8_t>(0xf1, 0x82);
     check_integral<std::int16_t>(-31000, 29000);
     check_integral<std::uint32_t>(0xf1020304, 0x81234567);
