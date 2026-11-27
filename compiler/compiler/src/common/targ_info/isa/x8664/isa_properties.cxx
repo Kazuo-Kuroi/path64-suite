@@ -841,6 +841,10 @@ int main()
   /* ===== arith. operations with memory operand ====== */
   load_exe = ISA_Property_Create ("load_exe");
   Instruction_Group( load_exe,
+		     TOP_lock_cmpxchg8,
+		     TOP_lock_cmpxchg16,
+		     TOP_lock_cmpxchg32,
+		     TOP_lock_cmpxchg64,
 		     TOP_faddsubx128v32,
 		     TOP_fhaddx128v32,
 		     TOP_fhsubx128v32,
@@ -1489,6 +1493,10 @@ int main()
   /* ===== arith. operations with memory src and dest operand ====== */
   load_exe_store = ISA_Property_Create ("load_exe_store");
   Instruction_Group( load_exe_store,
+		     TOP_lock_cmpxchg8,
+		     TOP_lock_cmpxchg16,
+		     TOP_lock_cmpxchg32,
+		     TOP_lock_cmpxchg64,
 		     TOP_lock_add8,
 		     TOP_lock_and8,
 		     TOP_lock_or8,

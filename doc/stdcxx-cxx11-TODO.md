@@ -409,13 +409,19 @@ test without the library before fixing it in clang2whirl.
   for null. Nonpolymorphic operands stay unevaluated. The regression covers
   a secondary base and passes with psclang and host Clang in C++11 and C++14
   at O0 and O2. See `compiler-polymorphic-typeid.pass.cpp`.
-- [ ] **1- and 2-byte `__sync` builtins.** psclang rejects them ("operands
-  other than 4 or 8 bytes"), and the legacy front end's 1-byte
-  `__sync_val_compare_and_swap` returns wrong values on x86-64 (the back
-  end's narrow forms look broken). `<atomic>` avoids them; fix the back end
-  before lowering them in `c2w_builtin.cxx`. A two-width compare-and-swap
-  probe reproduced the psclang rejection and the GCC frontend’s 1-byte
-  failure on Linux x86-64 on November 25.
+- [x] **1- and 2-byte `__sync` builtins on x86.** The backend uses the atomic
+  object's pointer type to choose the memory access width even when operands
+  are promoted or the result is discarded. Compare-and-swap is classified
+  as a memory read-modify-write, so the scheduler observes its dependencies.
+  The legacy frontend emits compiler barriers, preserving the order of
+  unrelated memory accesses across the atomic operation at O2.
+  `compiler-narrow-sync.pass.cpp` covers arithmetic, bitwise operations,
+  compare-and-swap, lock operations, and adjacent sentinels. Both frontends
+  pass at O0 and O2 on Linux x86-64. A contention probe passed in both
+  modes, and object inspection confirmed narrow instructions in 32-bit and
+  64-bit compilation. The native original suite passes 87/87 in C++11 and
+  88/88 in C++14 at O0 and O2. The atomics reference sweep passed 51/51 in
+  each of those configurations.
 - [x] **Unconstructed temporaries destroyed on unwind.** Cleanup lists are
   built after the whole full-expression, so every temporary was in every
   call's list, including the call that constructs it: `f = make ()` whose

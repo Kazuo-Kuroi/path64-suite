@@ -6796,6 +6796,7 @@ WGEN_Expand_Expr (gs_t exp,
 	gs_code_t code0 = gs_tree_code (arg0);
 	// KEY:  true if type must be returned in mem
 	BOOL return_in_mem = FALSE;
+	BOOL sync_barriers = FALSE;
 #ifdef KEY
 	ST *ret_st = NULL;		// return symbol
 	if (gs_tree_code(exp) == GS_AGGR_INIT_EXPR &&
@@ -8056,6 +8057,11 @@ WGEN_Expand_Expr (gs_t exp,
 	  }
 
 	  if (iopc) {
+#if defined(TARG_X8664) && defined(FE_GNU_4_2_0)
+            const int builtin = gs_decl_function_code(func);
+            sync_barriers = builtin >= GSBI_BUILT_IN_FETCH_AND_ADD_N &&
+                            builtin <= GSBI_BUILT_IN_LOCK_RELEASE_16;
+#endif
             call_wn = WN_Create (OPR_INTRINSIC_CALL, ret_mtype, MTYPE_V, num_args);
 	    WN_intrinsic (call_wn) = iopc;
 
@@ -8231,11 +8237,17 @@ WGEN_Expand_Expr (gs_t exp,
 	   || return_in_mem
 #endif
 	   ) {
+	  if (sync_barriers)
+	    WGEN_Stmt_Append(WN_CreateBarrier(TRUE, 0), Get_Srcpos());
 	  WGEN_Stmt_Append (call_wn, Get_Srcpos());
+	  if (sync_barriers)
+	    WGEN_Stmt_Append(WN_CreateBarrier(FALSE, 0), Get_Srcpos());
         }
 
 	else {
           wn0 = WN_CreateBlock ();
+          if (sync_barriers)
+            WN_INSERT_BlockLast(wn0, WN_CreateBarrier(TRUE, 0));
           WN_INSERT_BlockLast (wn0, call_wn);
 
 #ifdef KEY
@@ -8246,6 +8258,16 @@ WGEN_Expand_Expr (gs_t exp,
 	    ty_idx = nop_ty_idx;
 #endif
 	  wn1 = WN_Ldid (ret_mtype, -1, Return_Val_Preg, ty_idx);
+	  if (sync_barriers) {
+	    // Save the call result before the trailing compiler barrier.
+	    const TYPE_ID preg_type = Mtype_comparison(ret_mtype);
+	    const TY_IDX preg_ty = Be_Type_Tbl(preg_type);
+	    const PREG_NUM preg = Create_Preg(preg_type, NULL);
+	    ST* preg_st = MTYPE_To_PREG(preg_type);
+	    WN_INSERT_BlockLast(wn0, WN_Stid(preg_type, preg, preg_st, preg_ty, wn1));
+	    WN_INSERT_BlockLast(wn0, WN_CreateBarrier(FALSE, 0));
+	    wn1 = WN_Ldid(ret_mtype, preg, preg_st, ty_idx);
+	  }
 
 	  if (ret_mtype == MTYPE_M) { // copy the -1 preg to a temp area
 

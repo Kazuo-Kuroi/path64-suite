@@ -930,10 +930,16 @@ WhirlExprBuilder::ConvertBuiltinExpr(const CallExpr *expr, const FunctionDecl *d
     {
       TY_IDX ptr_ty = _builder->TB().ConvertType(expr->getArg(0)->getType());
       Is_True(TY_kind(ptr_ty) == KIND_POINTER, ("not pointer type"));
-      // Path64 has 4- and 8-byte forms; the table holds the 4-byte one.
-      iopc = Sync_Intrinsic_For_Size(
-               SyncBuiltinTable[builtin_id - Builtin::BI__sync_fetch_and_add],
-               TY_size(TY_pointed(ptr_ty)));
+      const UINT size = TY_size(TY_pointed(ptr_ty));
+      const INTRINSIC i4 =
+        SyncBuiltinTable[builtin_id - Builtin::BI__sync_fetch_and_add];
+#ifdef TARG_X8664
+      // The x86 backend gets the narrow width from the typed address.
+      if (size == 1 || size == 2)
+        iopc = i4;
+      else
+#endif
+        iopc = Sync_Intrinsic_For_Size(i4, size);
       intrinsic_call = TRUE;
     }
     break;

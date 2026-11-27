@@ -443,6 +443,7 @@ UINT32 CGTARG_Mem_Ref_Bytes(const OP *memop)
   case TOP_ldxxu8_64:
   case TOP_ld8_abs:
   case TOP_lock_xadd8:
+  case TOP_lock_cmpxchg8:
   case TOP_xchgx8:
     return 1;
       
@@ -486,6 +487,7 @@ UINT32 CGTARG_Mem_Ref_Bytes(const OP *memop)
   case TOP_filds:
   case TOP_ld16_abs:
   case TOP_lock_xadd16:
+  case TOP_lock_cmpxchg16:
   case TOP_xchgx16:
   /*sse4*/
   case TOP_popcnt16x:
@@ -564,6 +566,7 @@ UINT32 CGTARG_Mem_Ref_Bytes(const OP *memop)
   case TOP_lock_xor32:
   case TOP_lock_sub32:
   case TOP_lock_xadd32:
+  case TOP_lock_cmpxchg32:
   case TOP_xchgx32:
   /*ssse4*/
   case TOP_extractpsx:
@@ -675,6 +678,7 @@ UINT32 CGTARG_Mem_Ref_Bytes(const OP *memop)
   case TOP_lock_xor64:
   case TOP_lock_sub64:
   case TOP_lock_xadd64:
+  case TOP_lock_cmpxchg64:
   case TOP_fmovsldupx:
   case TOP_fmovshdupx:
   case TOP_fmovddupx:

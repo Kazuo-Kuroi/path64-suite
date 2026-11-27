@@ -9197,10 +9197,12 @@ Expand_TOP_intrncall (
 }
 
 static TYPE_ID
-Get_Intrinsic_Size_Mtype (INTRINSIC id)
+Get_Intrinsic_Size_Mtype (WN *call)
 {
+  const INTRINSIC id = WN_intrinsic(call);
   switch (id) {
   case INTRN_VAL_COMPARE_AND_SWAP_I4:
+  case INTRN_BOOL_COMPARE_AND_SWAP_I4:
   case INTRN_LOCK_TEST_AND_SET_I4:
   case INTRN_LOCK_RELEASE_I4:
   case INTRN_FETCH_AND_ADD_I4:
@@ -9214,9 +9216,20 @@ Get_Intrinsic_Size_Mtype (INTRINSIC id)
   case INTRN_FETCH_AND_OR_I4:
   case INTRN_FETCH_AND_XOR_I4:
   case INTRN_FETCH_AND_AND_I4:
-  case INTRN_FETCH_AND_NAND_I4:
-	return MTYPE_I4;
+  case INTRN_FETCH_AND_NAND_I4: {
+    // Both frontends use the I4 IDs for promoted narrow operations. The
+    // address parameter still carries the actual type of the atomic object.
+    const TY_IDX pointer = WN_ty(WN_kid0(call));
+    if (TY_kind(pointer) == KIND_POINTER) {
+      const TYPE_ID object = TY_mtype(TY_pointed(pointer));
+      if (object == MTYPE_I1 || object == MTYPE_U1 ||
+          object == MTYPE_I2 || object == MTYPE_U2)
+        return object;
+    }
+    return MTYPE_I4;
+  }
   case INTRN_VAL_COMPARE_AND_SWAP_I8:
+  case INTRN_BOOL_COMPARE_AND_SWAP_I8:
   case INTRN_LOCK_TEST_AND_SET_I8:
   case INTRN_LOCK_RELEASE_I8:
   case INTRN_FETCH_AND_ADD_I8:
@@ -9392,7 +9405,7 @@ Exp_Intrinsic_Call (WN *intrncall, TN *op0, TN *op1, TN *op2,
 
   case INTRN_FETCH_AND_ADD_I4:
   case INTRN_FETCH_AND_ADD_I8:
-    mtype = (id == INTRN_FETCH_AND_ADD_I4) ?  MTYPE_I4 : MTYPE_I8;
+    mtype = Get_Intrinsic_Size_Mtype(intrncall);
     result = Exp_Fetch_and_Add(op0, op1, mtype, ops);
     break;
 
@@ -9400,35 +9413,30 @@ Exp_Intrinsic_Call (WN *intrncall, TN *op0, TN *op1, TN *op2,
   case INTRN_FETCH_AND_SUB_I8:
     {
       TN *neg_tn = Build_TN_Like(op1);
-      if (id == INTRN_FETCH_AND_SUB_I4) {
-	mtype = MTYPE_I4;
-	Build_OP(TOP_neg32, neg_tn, op1, ops);
-      } else {
-	mtype = MTYPE_I8;
-	Build_OP(TOP_neg64, neg_tn, op1, ops);
-      }
+      mtype = Get_Intrinsic_Size_Mtype(intrncall);
+      Build_OP(mtype == MTYPE_I8 ? TOP_neg64 : TOP_neg32, neg_tn, op1, ops);
       result = Exp_Fetch_and_Add(op0, neg_tn, mtype, ops);
     }
     break;
 
   case INTRN_FETCH_AND_AND_I4:
   case INTRN_FETCH_AND_AND_I8:
-    return Exp_Fetch_and_And(op0, op1, Get_Intrinsic_Size_Mtype(id),
+    return Exp_Fetch_and_And(op0, op1, Get_Intrinsic_Size_Mtype(intrncall),
                              ops, label, loop_ops);
 
   case INTRN_FETCH_AND_OR_I4:
   case INTRN_FETCH_AND_OR_I8:
-    return Exp_Fetch_and_Or(op0, op1, Get_Intrinsic_Size_Mtype(id),
+    return Exp_Fetch_and_Or(op0, op1, Get_Intrinsic_Size_Mtype(intrncall),
                             ops, label, loop_ops);
 
   case INTRN_FETCH_AND_XOR_I4:
   case INTRN_FETCH_AND_XOR_I8:
-    return Exp_Fetch_and_Xor(op0, op1, Get_Intrinsic_Size_Mtype(id),
+    return Exp_Fetch_and_Xor(op0, op1, Get_Intrinsic_Size_Mtype(intrncall),
                              ops, label, loop_ops);
   
   case INTRN_FETCH_AND_NAND_I4:
   case INTRN_FETCH_AND_NAND_I8:
-    return Exp_Fetch_and_Nand(op0, op1, Get_Intrinsic_Size_Mtype(id),
+    return Exp_Fetch_and_Nand(op0, op1, Get_Intrinsic_Size_Mtype(intrncall),
                               ops, label, loop_ops);
 
   // COMPARE_AND_SWAP
@@ -9436,18 +9444,18 @@ Exp_Intrinsic_Call (WN *intrncall, TN *op0, TN *op1, TN *op2,
   case INTRN_VAL_COMPARE_AND_SWAP_I4:
   case INTRN_VAL_COMPARE_AND_SWAP_I8:
     return Exp_Val_Compare_and_Swap(op0, op1, op2,
-                                    WN_rtype(WN_kid1(intrncall)), ops);
+                                    Get_Intrinsic_Size_Mtype(intrncall), ops);
 
   case INTRN_BOOL_COMPARE_AND_SWAP_I4:
   case INTRN_BOOL_COMPARE_AND_SWAP_I8:
     return Exp_Bool_Compare_and_Swap(op0, op1, op2,
-                                     WN_rtype(WN_kid1(intrncall)), ops);
+                                     Get_Intrinsic_Size_Mtype(intrncall), ops);
 
   // ..._AND_FETCH 
 
   case INTRN_ADD_AND_FETCH_I4:
   case INTRN_ADD_AND_FETCH_I8:
-    mtype = (id == INTRN_ADD_AND_FETCH_I4) ?  MTYPE_I4 : MTYPE_I8;
+    mtype = Get_Intrinsic_Size_Mtype(intrncall);
     result = Exp_Add_and_Fetch(op0, op1, mtype, ops);
     break;
 
@@ -9455,46 +9463,41 @@ Exp_Intrinsic_Call (WN *intrncall, TN *op0, TN *op1, TN *op2,
   case INTRN_SUB_AND_FETCH_I8:
     {
       TN *neg_tn = Build_TN_Like(op1);
-      if (id == INTRN_SUB_AND_FETCH_I4) {
-        mtype = MTYPE_I4;
-        Build_OP(TOP_neg32, neg_tn, op1, ops);
-      } else {
-        mtype = MTYPE_I8;
-        Build_OP(TOP_neg64, neg_tn, op1, ops);
-      }
+      mtype = Get_Intrinsic_Size_Mtype(intrncall);
+      Build_OP(mtype == MTYPE_I8 ? TOP_neg64 : TOP_neg32, neg_tn, op1, ops);
       result = Exp_Add_and_Fetch(op0, neg_tn, mtype, ops);
     }
     break;
   
   case INTRN_AND_AND_FETCH_I4:
   case INTRN_AND_AND_FETCH_I8:
-    return Exp_And_and_Fetch(op0, op1, Get_Intrinsic_Size_Mtype(id),
+    return Exp_And_and_Fetch(op0, op1, Get_Intrinsic_Size_Mtype(intrncall),
                              ops, label, loop_ops);
 
   case INTRN_OR_AND_FETCH_I4:
   case INTRN_OR_AND_FETCH_I8:
-    return Exp_Or_and_Fetch(op0, op1, Get_Intrinsic_Size_Mtype(id),
+    return Exp_Or_and_Fetch(op0, op1, Get_Intrinsic_Size_Mtype(intrncall),
                             ops, label, loop_ops);
 
   case INTRN_XOR_AND_FETCH_I4:
   case INTRN_XOR_AND_FETCH_I8:
-    return Exp_Xor_and_Fetch(op0, op1, Get_Intrinsic_Size_Mtype(id),
+    return Exp_Xor_and_Fetch(op0, op1, Get_Intrinsic_Size_Mtype(intrncall),
                              ops, label, loop_ops);
   
   case INTRN_NAND_AND_FETCH_I4:
   case INTRN_NAND_AND_FETCH_I8:
-    return Exp_Nand_and_Fetch(op0, op1, Get_Intrinsic_Size_Mtype(id),
+    return Exp_Nand_and_Fetch(op0, op1, Get_Intrinsic_Size_Mtype(intrncall),
                               ops, label, loop_ops);
 
   // LOCK_...
 
   case INTRN_LOCK_TEST_AND_SET_I4:
   case INTRN_LOCK_TEST_AND_SET_I8:
-    return Exp_Lock_Test_and_Set(op0, op1, Get_Intrinsic_Size_Mtype(id), ops);
+    return Exp_Lock_Test_and_Set(op0, op1, Get_Intrinsic_Size_Mtype(intrncall), ops);
   
   case INTRN_LOCK_RELEASE_I4:
   case INTRN_LOCK_RELEASE_I8:
-    mtype = (id == INTRN_LOCK_RELEASE_I4) ?  MTYPE_I4 : MTYPE_I8;
+    mtype = Get_Intrinsic_Size_Mtype(intrncall);
     Exp_Lock_Release(op0, mtype, ops);
     break;
 
