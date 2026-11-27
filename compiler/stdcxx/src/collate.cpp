@@ -41,10 +41,15 @@
 #include <rw/_defs.h>
 
 #include <limits>     // for numeric_limits
+#include <typeinfo>
 
 #include <limits.h>
 #include <stdlib.h>   // for wcstombs()
 #include <string.h>   // for memchr(), memcpy()
+
+#ifdef __GLIBC__
+#  include <langinfo.h>
+#endif
 
 #ifndef _RWSTD_NO_WCHAR_H
 #  include <wchar.h>    // for wcscoll(), wcsxfrm(), wmemcmp()
@@ -190,20 +195,19 @@ static void
 __rw_process_offsets (_RW::__rw_collate_t  *impl,
                       const unsigned      **start,
                       const unsigned      **end,
-                      _STR_T               &out)
+                      _STR_T               &out,
+                      bool                  primary)
 {
-    
-    // process the offset list for each pass.
+    if (start == end)
+        return;
 
-    for (unsigned int pass = 0; pass < impl->num_weights; pass++) {
+    const unsigned passes = primary && impl->num_weights ? 1 : impl->num_weights;
+    for (unsigned int pass = 0; pass < passes; pass++) {
         // first get the order for the start element in this pass
         unsigned int shift_value = (impl->num_weights - (pass + 1)) * 2;
 
         const unsigned int** cur_start = start;
         const unsigned int** cur_end = start;
-
-        if (*cur_start == *end)
-            return;
 
         do {
             // calculate the order from the bitmask order in front of each
@@ -291,9 +295,11 @@ __rw_process_offsets (_RW::__rw_collate_t  *impl,
                 break;
             }
 
-            // append a 1 to designate the end of the pass
-            typedef typename _STR_T::value_type CharT;
-            out += CharT (1);
+            if (!primary) {
+                // append a 1 to designate the end of the pass
+                typedef typename _STR_T::value_type CharT;
+                out += CharT (1);
+            }
 
             cur_start = cur_end;
         } while (cur_end != end);
@@ -472,13 +478,34 @@ __rw_is_invalid (const unsigned int* first_tab, const char *from)
 }
 
 
+// glibc separates sort weight levels with a value of 1 when LC_COLLATE
+// has rules. The rule count is returned in the pointer value by glibc.
+static bool
+__rw_has_libc_collation_rules ()
+{
+#ifdef __GLIBC__
+    return nl_langinfo (_NL_COLLATE_NRULES) != 0;
+#else
+    return false;
+#endif
+}
+
+template <class CharT>
+static _RWSTD_SIZE_T
+__rw_primary_key_size (const CharT *key, _RWSTD_SIZE_T size)
+{
+    const CharT *end = _STD::char_traits<CharT>::find (key, size, CharT (1));
+    return end ? end - key : size;
+}
+
 // same as strxfrm() except that it takes the number of characters
 // in an array that may contain embedded NULs; these are inserted
 // into the transformed string
 static _STD::string
-__rw_strnxfrm (const char *src, _RWSTD_SIZE_T nchars)
+__rw_strnxfrm (const char *src, _RWSTD_SIZE_T nchars, bool primary)
 {
     _STD::string res;
+    const bool trim_weights = primary && __rw_has_libc_collation_rules ();
 
     char buf [256];
     char *pbuf = buf;
@@ -529,7 +556,7 @@ __rw_strnxfrm (const char *src, _RWSTD_SIZE_T nchars)
         const _RWSTD_SIZE_T dst_size = strxfrm (just_in_case_buf, psrc, 0);
 
         // check for strxfrm() errors
-        if (0 == (dst_size << 1))
+        if (dst_size == _RWSTD_SIZE_MAX)
             return _STD::string ();
 
         _RWSTD_SIZE_T res_size = res.size ();
@@ -556,6 +583,9 @@ __rw_strnxfrm (const char *src, _RWSTD_SIZE_T nchars)
         // returns a bogus result; see PR #29935)
         xfrm_size = strlen (&res [0] + res_size);
 #endif   // MSVC < 8.0
+
+        if (trim_weights)
+            xfrm_size = __rw_primary_key_size (res.data () + res_size, xfrm_size);
 
         // increment the size of the result string by the number
         // of transformed characters excluding the terminating NUL
@@ -679,9 +709,10 @@ __rw_wcsxfrm (wchar_t *dst, const wchar_t *src, _RWSTD_SIZE_T dstsize)
 // in an array that may contain embedded NULs; these are inserted
 // into the transformed string
 static _STD::wstring
-__rw_wcsnxfrm (const wchar_t *src, _RWSTD_SIZE_T nchars)
+__rw_wcsnxfrm (const wchar_t *src, _RWSTD_SIZE_T nchars, bool primary)
 {
     _STD::wstring res;
+    const bool trim_weights = primary && __rw_has_libc_collation_rules ();
 
     wchar_t buf [256];
     wchar_t *pbuf = buf;
@@ -760,6 +791,9 @@ __rw_wcsnxfrm (const wchar_t *src, _RWSTD_SIZE_T nchars)
         // returns a bogus result; see PR #29935)
         xfrm_size = Traits::length (&res [0] + res_size);
 #  endif   // MSVC < 8.0
+
+        if (trim_weights)
+            xfrm_size = __rw_primary_key_size (res.data () + res_size, xfrm_size);
 
         // increment the size of the result string by the number
         // of transformed characters excluding the terminating NUL
@@ -927,6 +961,26 @@ collate_byname<char>::string_type
 collate_byname<char>::
 do_transform (const char* low, const char* high) const
 {
+    return _C_transform (low, high, false);
+}
+
+bool collate<char>::
+_C_primary_key (const char* low, const char* high, string_type& out) const
+{
+#ifndef _RWSTD_NO_DYNAMIC_CAST
+    if (typeid (*this) == typeid (collate_byname<char>)) {
+        out = static_cast<const collate_byname<char>&> (*this)
+            ._C_transform (low, high, true);
+        return true;
+    }
+#endif
+    return false;
+}
+
+collate<char>::string_type
+collate_byname<char>::
+_C_transform (const char* low, const char* high, bool primary) const
+{
     _RWSTD_ASSERT (low <= high);
 
     const int ccvt_cat = _RW::__rw_get_cat ((_C_wcodecvt_byname + 1) / 2);
@@ -936,11 +990,15 @@ do_transform (const char* low, const char* high) const
             _RWSTD_STATIC_CAST (const _RW::__rw_collate_t*, _C_data ()));
 
     if (!impl || (this->_C_opts & this->_C_use_libc)) {
+#ifndef __GLIBC__
+        if (primary)
+            return string_type ();
+#endif
 
         // set the global libc locale in a thread-safe way
         const _RW::__rw_setlocale clocale (_C_name, _RWSTD_LC_COLLATE);
 
-        return _RW::__rw_strnxfrm (low, high - low);
+        return _RW::__rw_strnxfrm (low, high - low, primary);
     }
 
     _RWSTD_ASSERT (0 != impl);
@@ -1003,7 +1061,7 @@ do_transform (const char* low, const char* high) const
     // now process the weights
     string_type out;
     _RW::__rw_process_offsets (impl, indexes.data (),
-                               indexes.data () + indexes.size (), out);
+                               indexes.data () + indexes.size (), out, primary);
 
     return out;
 }
@@ -1162,6 +1220,26 @@ collate_byname<wchar_t>::string_type
 collate_byname<wchar_t>::
 do_transform (const wchar_t* low, const wchar_t* high) const
 {
+    return _C_transform (low, high, false);
+}
+
+bool collate<wchar_t>::
+_C_primary_key (const wchar_t* low, const wchar_t* high, string_type& out) const
+{
+#ifndef _RWSTD_NO_DYNAMIC_CAST
+    if (typeid (*this) == typeid (collate_byname<wchar_t>)) {
+        out = static_cast<const collate_byname<wchar_t>&> (*this)
+            ._C_transform (low, high, true);
+        return true;
+    }
+#endif
+    return false;
+}
+
+collate<wchar_t>::string_type
+collate_byname<wchar_t>::
+_C_transform (const wchar_t* low, const wchar_t* high, bool primary) const
+{
     const int ccvt_cat = _RW::__rw_get_cat ((_C_wcodecvt_byname + 1) / 2);
 
     _RW::__rw_collate_t *impl = 
@@ -1169,11 +1247,15 @@ do_transform (const wchar_t* low, const wchar_t* high) const
             const _RW::__rw_collate_t*, _C_data ()));
 
     if (!impl || (this->_C_opts & this->_C_use_libc)) {
+#ifndef __GLIBC__
+        if (primary)
+            return string_type ();
+#endif
 
         // set the global libc locale in a thread-safe way
         const _RW::__rw_setlocale clocale (_C_name, _RWSTD_LC_COLLATE);
 
-        return _RW::__rw_wcsnxfrm (low, high - low);
+        return _RW::__rw_wcsnxfrm (low, high - low, primary);
     }
     else {
         _RWSTD_ASSERT (0 != impl);
@@ -1236,7 +1318,7 @@ do_transform (const wchar_t* low, const wchar_t* high) const
         // now process the weights
         string_type out;
         _RW::__rw_process_offsets (impl, indexes.data (),
-                                   indexes.data () + indexes.size (), out);
+                                   indexes.data () + indexes.size (), out, primary);
 
         return out;
     }

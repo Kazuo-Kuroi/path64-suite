@@ -68,6 +68,10 @@ public:
 
     virtual ~collate () _RWSTD_ATTRIBUTE_NOTHROW;
 
+    bool _C_primary_key (const char_type*, const char_type*, string_type&) const {
+        return false;
+    }
+
     int
     compare (const char_type* __low1, const char_type* __high1,
              const char_type* __low2, const char_type* __high2) const {
@@ -117,6 +121,8 @@ public:
 
     virtual ~collate () _RWSTD_ATTRIBUTE_NOTHROW;
 
+    bool _C_primary_key (const char_type*, const char_type*, string_type&) const;
+
     int
     compare (const char_type* __low1, const char_type* __high1,
              const char_type* __low2, const char_type* __high2) const {
@@ -164,6 +170,8 @@ public:
         : _RW::__rw_facet (__refs) { }
 
     virtual ~collate () _RWSTD_ATTRIBUTE_NOTHROW;
+
+    bool _C_primary_key (const char_type*, const char_type*, string_type&) const;
 
     int
     compare (const char_type* __low1, const char_type* __high1,
@@ -234,6 +242,10 @@ protected:
 
     virtual string_type
     do_transform (const char_type*, const char_type*) const;
+
+private:
+    friend class collate<char>;
+    string_type _C_transform (const char_type*, const char_type*, bool) const;
 };
 
 
@@ -260,6 +272,10 @@ protected:
 
     virtual string_type
     do_transform (const char_type*, const char_type*) const;
+
+private:
+    friend class collate<wchar_t>;
+    string_type _C_transform (const char_type*, const char_type*, bool) const;
 };
 
 #endif   // _RWSTD_NO_WCHAR_T

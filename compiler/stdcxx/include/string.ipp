@@ -522,7 +522,7 @@ replace (iterator __first1, iterator __last1,
     _C_string_type __s3;
     typename _C_string_type::iterator __first3 = __s3.begin ();
     
-    for ( ; !(__first2 == __last2); ++__first2, ++__first3) {
+    for ( ; !(__first2 == __last2); (void)++__first2, ++__first3) {
 
         const size_type __off = __s3._C_off (__first3);
 

@@ -90,9 +90,14 @@ public:
         return use_facet<collate<_C> >(__locale).transform(__p,__p+__text.size());
     }
     template<class _I> string_type transform_primary(_I __first,_I __last) const {
-        string_type __text;
-        for (;__first!=__last;++__first) __text+=translate_nocase(*__first);
-        return transform(__text.begin(),__text.end());
+        string_type __text(__first,__last);
+        const _C* __p=__text.data();
+        const collate<_C>& __facet=use_facet<collate<_C> >(__locale);
+        string_type __key;
+        if (__facet._C_primary_key(__p,__p+__text.size(),__key)) return __key;
+        for (_C& __c : __text) __c=translate_nocase(__c);
+        __p=__text.data();
+        return __facet.transform(__p,__p+__text.size());
     }
     template<class _I> string_type lookup_collatename(_I __first,_I __last) const {
         string_type __text(__first,__last);
