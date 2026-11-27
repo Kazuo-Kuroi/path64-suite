@@ -255,6 +255,24 @@ WhirlExprBuilder::GenerateCall(const char* fname, TY_IDX rtype, INT parm_cnt, co
   return Result::nwNode(ret, rtype);
 }
 
+#ifdef TARG_X8664
+static bool Constant_Atomic_Order(const Expr *expr, ASTContext &context, int &order) {
+  llvm::APSInt constant;
+  if (!expr->isIntegerConstantExpr(constant, context)) return false;
+  order = constant.getExtValue();
+  return true;
+}
+
+static const ValueDecl *Atomic_Address_Declaration(const Expr *pointer) {
+  const auto *address = dyn_cast<UnaryOperator>(pointer->IgnoreParenCasts());
+  if (!address || address->getOpcode() != UO_AddrOf) return NULL;
+  const Expr *object = address->getSubExpr()->IgnoreParens();
+  if (const auto *member = dyn_cast<MemberExpr>(object)) return member->getMemberDecl();
+  if (const auto *reference = dyn_cast<DeclRefExpr>(object)) return reference->getDecl();
+  return NULL;
+}
+#endif
+
 Result
 WhirlExprBuilder::GenerateIntrinsic(const CallExpr *expr, TY_IDX rtype, INTRINSIC iopc, BOOL is_op, BOOL retv) {
   WN* kids[MAX_PARM_CNT];
@@ -988,21 +1006,36 @@ WhirlExprBuilder::ConvertBuiltinExpr(const CallExpr *expr, const FunctionDecl *d
 
   case Builtin::BI__c11_atomic_thread_fence:
   case Builtin::BI__atomic_thread_fence:
-    // INTRN_THREAD_FENCE
-    Is_True(expr->getNumArgs() == 1, ("wrong arg num for thread_fence"));
-    // Path64: no ordered fences; use the full barrier.
-    iopc = INTRN_SYNCHRONIZE;
-    intrinsic_call = TRUE;
-    break;
-
   case Builtin::BI__c11_atomic_signal_fence:
   case Builtin::BI__atomic_signal_fence:
-    // INTRN_SIGNAL_FENCE
-    Is_True(expr->getNumArgs() == 1, ("wrong arg num for thread_fence"));
-    // Path64: a signal fence only orders the compiler; use the full barrier.
+#ifdef TARG_X8664
+    {
+      const bool thread_fence = builtin_id == Builtin::BI__c11_atomic_thread_fence ||
+                                builtin_id == Builtin::BI__atomic_thread_fence;
+      WN *block = WN_CreateBlock();
+      int order = __ATOMIC_SEQ_CST;
+      if (!Constant_Atomic_Order(expr->getArg(0), *_builder->Context(), order)) {
+        WN *evaluate = WN_CreateEval(ConvertToNode(expr->getArg(0)));
+        WN_Set_Linenum(evaluate, GetSrcPos());
+        WN_INSERT_BlockLast(block, evaluate);
+      }
+      if (order != __ATOMIC_RELAXED) {
+        WN_INSERT_BlockLast(block, WN_CreateBarrier(TRUE, 0));
+        if (thread_fence && order == __ATOMIC_SEQ_CST) {
+          WN *call = WN_Create_Intrinsic(OPC_VINTRINSIC_CALL, INTRN_SYNCHRONIZE, 0, NULL);
+          WN_Set_Call_Default_Flags(call);
+          WN_Set_Linenum(call, GetSrcPos());
+          WN_INSERT_BlockLast(block, call);
+        }
+        WN_INSERT_BlockLast(block, WN_CreateBarrier(FALSE, 0));
+      }
+      return Result::nwNode(block, 0);
+    }
+#else
     iopc = INTRN_SYNCHRONIZE;
     intrinsic_call = TRUE;
     break;
+#endif
 
   case Builtin::BI__atomic_always_lock_free:
     // ALWAYS_LOCK_FREE
@@ -1427,11 +1460,174 @@ WhirlExprBuilder::ConvertTargetBuiltinExpr(const CallExpr *expr, const FunctionD
 #endif
 }
 
+#ifdef TARG_X8664
+static INTRINSIC Atomic_Rmw_Intrinsic(AtomicExpr::AtomicOp op) {
+  switch (op) {
+  case AtomicExpr::AO__c11_atomic_fetch_add:
+  case AtomicExpr::AO__atomic_fetch_add: return INTRN_FETCH_AND_ADD_I4;
+  case AtomicExpr::AO__c11_atomic_fetch_sub:
+  case AtomicExpr::AO__atomic_fetch_sub: return INTRN_FETCH_AND_SUB_I4;
+  case AtomicExpr::AO__c11_atomic_fetch_and:
+  case AtomicExpr::AO__atomic_fetch_and: return INTRN_FETCH_AND_AND_I4;
+  case AtomicExpr::AO__c11_atomic_fetch_or:
+  case AtomicExpr::AO__atomic_fetch_or:  return INTRN_FETCH_AND_OR_I4;
+  case AtomicExpr::AO__c11_atomic_fetch_xor:
+  case AtomicExpr::AO__atomic_fetch_xor: return INTRN_FETCH_AND_XOR_I4;
+  case AtomicExpr::AO__atomic_fetch_nand: return INTRN_FETCH_AND_NAND_I4;
+  case AtomicExpr::AO__atomic_add_fetch:  return INTRN_ADD_AND_FETCH_I4;
+  case AtomicExpr::AO__atomic_sub_fetch:  return INTRN_SUB_AND_FETCH_I4;
+  case AtomicExpr::AO__atomic_and_fetch:  return INTRN_AND_AND_FETCH_I4;
+  case AtomicExpr::AO__atomic_or_fetch:   return INTRN_OR_AND_FETCH_I4;
+  case AtomicExpr::AO__atomic_xor_fetch:  return INTRN_XOR_AND_FETCH_I4;
+  case AtomicExpr::AO__atomic_nand_fetch: return INTRN_NAND_AND_FETCH_I4;
+  default: return INTRINSIC_NONE;
+  }
+}
+#endif
+
 Result
 WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
-  // Path64: C11/GNU __atomic builtins need intrinsics Path64 does not
-  // have yet (INTRN_ATOM_*, 1/2-byte and float forms). Upstream's
-  // lowering is kept below, disabled, as the starting point.
+#ifdef TARG_X8664
+  const AtomicExpr::AtomicOp op = expr->getOp();
+  const bool init = op == AtomicExpr::AO__c11_atomic_init;
+  const bool load = op == AtomicExpr::AO__c11_atomic_load ||
+                    op == AtomicExpr::AO__atomic_load_n ||
+                    op == AtomicExpr::AO__atomic_load;
+  const bool store = op == AtomicExpr::AO__c11_atomic_store ||
+                     op == AtomicExpr::AO__atomic_store_n ||
+                     op == AtomicExpr::AO__atomic_store;
+  const bool exchange = op == AtomicExpr::AO__c11_atomic_exchange ||
+                        op == AtomicExpr::AO__atomic_exchange_n ||
+                        op == AtomicExpr::AO__atomic_exchange;
+  const bool gnu_compare = op == AtomicExpr::AO__atomic_compare_exchange ||
+                           op == AtomicExpr::AO__atomic_compare_exchange_n;
+  const bool compare = gnu_compare || op == AtomicExpr::AO__c11_atomic_compare_exchange_strong ||
+                       op == AtomicExpr::AO__c11_atomic_compare_exchange_weak;
+  const INTRINSIC rmw = Atomic_Rmw_Intrinsic(op);
+  QualType object_type = expr->getPtr()->getType()->getPointeeType();
+  if (const AtomicType *atomic = object_type->getAs<AtomicType>())
+    object_type = atomic->getValueType();
+  const auto size = _builder->Context()->getTypeSizeInChars(object_type).getQuantity();
+  if ((init || load || store || exchange || compare || rmw != INTRINSIC_NONE) &&
+      (object_type->isIntegerType() || (rmw == INTRINSIC_NONE && object_type->isPointerType())) &&
+      (size == 1 || size == 2 || size == 4 ||
+       (size == 8 && MTYPE_byte_size(Pointer_Mtype) == 8))) {
+    const TY_IDX ty = _builder->TB().ConvertType(object_type.getUnqualifiedType());
+    const ValueDecl *object = Atomic_Address_Declaration(expr->getPtr());
+    if (TY_size(ty) != size || TY_align(ty) < size ||
+        (object && _builder->Context()->getDeclAlign(object).getQuantity() < size)) {
+      ErrMsg(EC_Unimplemented_Feature, "atomic access with unsupported type layout");
+      return Result::nwNone();
+    }
+    const TYPE_ID mtype = TY_mtype(ty);
+    const TYPE_ID promoted = Mtype_comparison(mtype);
+    WN *block = WN_CreateBlock();
+    auto append = [&](WN *statement) {
+      WN_Set_Linenum(statement, GetSrcPos());
+      WN_INSERT_BlockLast(block, statement);
+    };
+    auto save = [&](TY_IDX type, WN *value, const char *name) {
+      WN *temp = WGEN_StidTemp(type, value, name);
+      append(temp);
+      return WN_Ldid(TY_mtype(type), WN_offset(temp), WN_st(temp), type);
+    };
+    auto evaluate = [&](const Expr *arg, const char *name) {
+      return save(_builder->TB().ConvertType(arg->getType()),
+                  ConvertToNode(arg), name);
+    };
+
+    // Evaluate operands before applying the ordering for the access itself.
+    WN *address = evaluate(expr->getPtr(), ".atomic.address");
+    WN *expected_address = compare ? evaluate(expr->getVal1(), ".atomic.expected") : NULL;
+    WN *value = NULL;
+    WN *source = NULL;
+    if (!load) {
+      const Expr *input = compare ? expr->getVal2() : expr->getVal1();
+      if (op == AtomicExpr::AO__atomic_store ||
+          op == AtomicExpr::AO__atomic_exchange ||
+          op == AtomicExpr::AO__atomic_compare_exchange)
+        source = evaluate(input, ".atomic.input");
+      else
+        value = save(ty, ConvertToNode(input), ".atomic.value");
+    }
+    const Expr *output = op == AtomicExpr::AO__atomic_load ? expr->getVal1() :
+                         op == AtomicExpr::AO__atomic_exchange ? expr->getVal2() : NULL;
+    WN *destination = output ? evaluate(output, ".atomic.output") : NULL;
+
+    // A dynamic order is evaluated once and gets the strongest ordering.
+    int order = __ATOMIC_RELAXED;
+    if (!init && !Constant_Atomic_Order(expr->getOrder(), *_builder->Context(), order)) {
+      append(WN_CreateEval(ConvertToNode(expr->getOrder())));
+      order = __ATOMIC_SEQ_CST;
+    }
+    // A locked compare-and-swap meets both order operands and implements a
+    // weak request by attempting the strong operation once.
+    if (gnu_compare) append(WN_CreateEval(ConvertToNode(expr->getWeak())));
+    if (compare) append(WN_CreateEval(ConvertToNode(expr->getOrderFail())));
+    if (source)
+      value = save(ty, WN_Iload(mtype, 0, ty, source), ".atomic.value");
+    WN *expected = compare ? save(ty, WN_Iload(mtype, 0, ty, WN_COPY_Tree(expected_address)),
+                                  ".atomic.comparand") : NULL;
+
+    // Volatile WHIRL accesses keep even unused relaxed loads observable.
+    // Aligned loads and release stores are ordinary x86 mov instructions.
+    TY_IDX access_ty = ty;
+    if (!init || expr->isVolatile()) Set_TY_is_volatile(access_ty);
+    const TY_IDX pointer_ty = Make_Pointer_Type(access_ty);
+    const bool returns_value = exchange || compare || rmw != INTRINSIC_NONE;
+    const bool locked = returns_value ||
+                        (store && order != __ATOMIC_RELAXED && order != __ATOMIC_RELEASE);
+    const bool ordered = order != __ATOMIC_RELAXED || locked;
+    if (ordered) append(WN_CreateBarrier(TRUE, 0));
+
+    WN *result = NULL;
+    if (locked) {
+      const INTRINSIC i4 = compare ? INTRN_VAL_COMPARE_AND_SWAP_I4 :
+                           rmw != INTRINSIC_NONE ? rmw : INTRN_LOCK_TEST_AND_SET_I4;
+      const INTRINSIC intrinsic = size == 8 ? Sync_Intrinsic_For_Size(i4, size) : i4;
+      WN *args[] = { WGEN_CreateParm(Pointer_Mtype, address, pointer_ty),
+                     WGEN_CreateParm(promoted, compare ? WN_COPY_Tree(expected) : value, ty),
+                     compare ? WGEN_CreateParm(promoted, value, ty) : NULL };
+      WN *call = WN_Create_Intrinsic(OPR_INTRINSIC_CALL,
+                                    returns_value ? promoted : MTYPE_V, MTYPE_V,
+                                    intrinsic, compare ? 3 : 2, args);
+      WN_Set_Call_Default_Flags(call);
+      append(call);
+      if (returns_value && (compare || retv || destination))
+        result = WN_Ldid(mtype, -1, Return_Val_Preg, ty);
+    } else if (load) {
+      WN *access = WN_Iload(mtype, 0, access_ty, address);
+      if (retv || destination) result = access;
+      else append(WN_CreateEval(access));
+    } else {
+      append(WN_Istore(mtype, 0, pointer_ty, address, value));
+    }
+
+    if (result) result = save(ty, result, ".atomic.result");
+    if (ordered) append(WN_CreateBarrier(FALSE, 0));
+    if (compare) {
+      const TY_IDX bool_ty = _builder->TB().ConvertType(expr->getType());
+      WN *matched = save(bool_ty, WN_EQ(promoted, WN_COPY_Tree(result), expected),
+                         ".atomic.matched");
+      WN *failure = WN_CreateBlock();
+      WN *update = WN_Istore(mtype, 0, Make_Pointer_Type(ty), expected_address, result);
+      WN_Set_Linenum(update, GetSrcPos());
+      WN_INSERT_BlockLast(failure, update);
+      WN *failed = WN_EQ(MTYPE_I4, WN_COPY_Tree(matched), WN_Intconst(MTYPE_I4, 0));
+      append(WN_CreateIf(failed, failure, WN_CreateBlock()));
+      if (retv)
+        return Result::nwNode(WGEN_CreateComma(WN_rtype(matched), block, matched), bool_ty);
+      return Result::nwNode(block, 0);
+    }
+    if (destination) {
+      append(WN_Istore(mtype, 0, Make_Pointer_Type(ty), destination, result));
+      result = NULL;
+    }
+    if (result) return Result::nwNode(WGEN_CreateComma(promoted, block, result), ty);
+    return Result::nwNode(block, 0);
+  }
+#endif
+  // The upstream cases below depend on intrinsic IDs Path64 lacks.
   ErrMsg(EC_Unimplemented_Feature, "C11 / __atomic builtins");
   return Result::nwNone();
 #if 0 // upstream
