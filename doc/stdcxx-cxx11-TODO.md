@@ -380,11 +380,12 @@ test without the library before fixing it in clang2whirl.
   in the legacy front end. `compiler-volatile-access.pass.cpp`.
 - [x] **`__sync_synchronize` (psclang)** asserted as unsupported; it now
   lowers to `INTRN_SYNCHRONIZE` between compiler barriers, as wgen does.
-- [ ] **Dynamic `typeid` on a polymorphic reference.** On Linux x86-64,
-  psclang returns the static type for `typeid(base)` when `base` is a
-  `const Base&` to a derived object. A standalone C++14 probe fails at O0
-  and O2 and passes with host Clang. The regex facet dispatch lives in
-  the runtime, where the legacy frontend emits the dynamic lookup.
+- [x] **Dynamic `typeid` on a polymorphic reference.** psclang loads RTTI
+  through the vtable for polymorphic glvalues, including reference returns
+  and xvalues. A pointer dereference evaluates once and throws `bad_typeid`
+  for null. Nonpolymorphic operands stay unevaluated. The regression covers
+  a secondary base and passes with psclang and host Clang in C++11 and C++14
+  at O0 and O2. See `compiler-polymorphic-typeid.pass.cpp`.
 - [ ] **1- and 2-byte `__sync` builtins.** psclang rejects them ("operands
   other than 4 or 8 bytes"), and the legacy front end's 1-byte
   `__sync_val_compare_and_swap` returns wrong values on x86-64 (the back

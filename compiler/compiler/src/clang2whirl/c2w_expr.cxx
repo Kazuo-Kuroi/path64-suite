@@ -3754,27 +3754,25 @@ WhirlExprBuilder::ConvertCXXThrowExpr(const CXXThrowExpr *expr) {
 
 Result
 WhirlExprBuilder::EmitLoadRTTIFromVTable(const Expr *expr, TY_IDX ptr_ty) {
-  Result r = ConvertExpr(expr);
+  Result object = ConvertExpr(expr);
+  const auto *unary = dyn_cast<UnaryOperator>(expr->IgnoreParens());
+  const bool check_null = object.IsDeref() ||
+                          (unary && unary->getOpcode() == UO_Deref);
+  TY_IDX obj_ty = _builder->TB().ConvertType(expr->getType());
+  Is_True(TY_kind(obj_ty) == KIND_STRUCT, ("not struct type"));
+  WN *base_ptr = object.GetLValue();
   SRCPOS spos = SetSrcPos(getLocation(expr));
-  if (r.IsDeref()) {
-    TY_IDX obj_ty = _builder->TB().ConvertType(expr->getType());
-    Is_True(TY_kind(obj_ty) == KIND_STRUCT, ("not struct type"));
-    WN *base_ptr = r.GetLValue();
-    WN* cmp = WN_NE(MTYPE_I4, base_ptr, WN_Intconst(Pointer_Mtype, 0));
-#if 0
-    // make sure vtable exists
-    if (!TY_vtable(obj_ty)) {
-      const CXXRecordDecl *decl = expr->getType()->getAsCXXRecordDecl();
-      Is_True(decl != NULL, ("null decl"));
-      _builder->DeclBuilder().ConvertVTable(decl);
-      Is_True(TY_vtable(obj_ty), ("no vtable for record"));
-    }
-#endif
-    // kid0
-    WN *ilod_vptr_wn = WN_Iload(Pointer_Mtype, 0, obj_ty,
-                                WN_COPY_Tree(base_ptr), 1);
-    WN *ilod_rtti_wn = WN_Iload(Pointer_Mtype, -8, ptr_ty, ilod_vptr_wn, 0);
-    // kid1
+  if (check_null)
+    base_ptr = Handle_expr_for_copy(WhirlBlockUtil::getCurrentBlock(), base_ptr,
+                                    Make_Pointer_Type(obj_ty), spos, ".typeid");
+
+  WN *vptr = WN_Iload(Pointer_Mtype, 0, obj_ty, base_ptr, 1);
+  // The RTTI pointer precedes the vtable address point.
+  const INT rtti_offset = -static_cast<INT>(MTYPE_byte_size(Pointer_Mtype));
+  WN *rtti = WN_Iload(Pointer_Mtype, rtti_offset, ptr_ty, vptr, 0);
+  if (check_null) {
+    WN *nonnull = WN_NE(Pointer_Mtype, WN_COPY_Tree(base_ptr),
+                        WN_Intconst(Pointer_Mtype, 0));
     static ST_IDX cxa_bad_typeid_st;  // TODO: improve later
     if (!cxa_bad_typeid_st)
       cxa_bad_typeid_st = ST_st_idx(Create_function("__cxa_bad_typeid",
@@ -3790,13 +3788,11 @@ WhirlExprBuilder::EmitLoadRTTIFromVTable(const Expr *expr, TY_IDX ptr_ty) {
     WN_INSERT_BlockLast(blk, call);
     WN *retv = WN_Ldid(Pointer_Mtype, -1, Return_Val_Preg, ptr_ty);
     WN *comma = WGEN_CreateComma(Pointer_Mtype, blk, retv);
-    // cselect
-    WN *cselect = WGEN_CreateCselect(Pointer_Mtype, cmp, ilod_rtti_wn, comma);
-    Result ret = Result::nwNode(cselect, ptr_ty);
-    ret.SetRValue();
-    return ret;
+    rtti = WGEN_CreateCselect(Pointer_Mtype, nonnull, rtti, comma);
   }
-  return Result::nwNone();
+  Result ret = Result::nwNode(rtti, ptr_ty);
+  ret.SetRValue();
+  return ret;
 }
 
 Result
@@ -3814,14 +3810,10 @@ WhirlExprBuilder::ConvertCXXTypeidExpr(const CXXTypeidExpr *expr) {
     return Result::nwNode(rtti.GetRValue(), ptr_ty);
   }
 
-  if (expr->isPotentiallyEvaluated()) {
-    const Expr *oper = expr->getExprOperand();
-    Result r = EmitLoadRTTIFromVTable(expr->getExprOperand(), ptr_ty);
-    if (!r.isNone())
-      return r;
-  }
+  if (expr->isPotentiallyEvaluated())
+    return EmitLoadRTTIFromVTable(expr->getExprOperand(), ptr_ty);
 
-  QualType OperandTy = expr->getExprOperand()->getType();
+  QualType OperandTy = expr->getExprOperand()->getType().getUnqualifiedType();
   ST_IDX st = _builder->TB().ConvertRTTIForType(OperandTy);
   Result rtti = Result::nwSym(st, TY_IDX_ZERO);
   rtti.SetAddrOf();
