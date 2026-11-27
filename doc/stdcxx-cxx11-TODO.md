@@ -941,6 +941,15 @@ real and complex x87 values, and concurrent use of inline and runtime
 operations on the same naturally aligned object. All 51 applicable atomic
 reference checks passed at O0 and O2 in C++11 and C++14.
 
+A freestanding i386 probe ran at O0 and O2 on Rocky Linux 10. It linked
+psclang's 32-bit output with the 32-bit Path64-built atomic runtime and
+exercised native 4-byte accesses, aligned 8-byte fallback, an 8-byte object
+crossing a cache-line boundary, compare-exchange success and failure,
+3-byte aggregate exchange and load, and lock-free queries. Distinct traps
+reported success and a forced failure without requiring a 32-bit libc or
+guest syscalls. This was a single-threaded probe. A hosted 32-bit regression
+run and cross-platform ordering checks remain open.
+
 The byte flag and query tests cover adjacent sentinels, erased pointers,
 runtime sizes and misaligned addresses. Native `<atomic>` passed all 51
 applicable references with psclang and host Clang at O0 and O2 in C++11 and
