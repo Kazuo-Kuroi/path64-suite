@@ -554,6 +554,7 @@ WhirlExprBuilder::SaveWideBitFieldBase(Result field, WN *block) {
   WN_INSERT_BlockLast(block, save);
   Result saved = Result::nwNode(WN_Ldid(Pointer_Mtype, WN_offset(save), WN_st(save), type), type);
   saved.SetFieldId(field.FieldId());
+  saved.SetBitFieldChoice(field.BitFieldChoice());
   saved.SetLValue();
   return saved;
 }
@@ -563,13 +564,21 @@ WhirlExprBuilder::EmitWideBitFieldAssignment(Result lhs, WN *block, WN *value, R
   UINT64 offset = 0;
   FLD_HANDLE field = lhs.WideBitField(offset);
   WN *base = lhs.BitFieldBase();
-  WN *result = Store_wide_bitfield(block, base, offset, field, value,
-                                    lhs.BitFieldIsVolatile(field), GetSrcPos(),
-                                    kind == R_RVALUE);
+  WN *result = NULL;
+  if (lhs.BitFieldChoice()) {
+    // C++ assignments and prefix updates produce the selected lvalue.
+    Is_True(kind == R_LVALUE || kind == R_NVALUE, ("unexpected bit-field result"));
+    Store_wide_bitfield_choice(block, base, TY_pointed(lhs.Ty()), *lhs.BitFieldChoice(),
+                               value, GetSrcPos());
+  } else {
+    result = Store_wide_bitfield(block, base, offset, field, value,
+                                 lhs.BitFieldIsVolatile(field), GetSrcPos(), kind == R_RVALUE);
+  }
   if (kind == R_LVALUE) {
     Result lvalue = Result::nwNode(WGEN_CreateComma(Pointer_Mtype, block, lhs.BitFieldBase()),
                                    lhs.Ty());
     lvalue.SetFieldId(lhs.FieldId());
+    lvalue.SetBitFieldChoice(lhs.BitFieldChoice());
     lvalue.SetLValue();
     return lvalue;
   }
@@ -586,8 +595,7 @@ WhirlExprBuilder::EmitAssignNode(Result lhs, Result rhs, TY_IDX ty, RV rv) {
   Is_True(ty != (TY_IDX)0,
           ("TY for assignment operator can not be NULL"));
 
-  UINT64 wide_offset = 0;
-  if (!lhs.WideBitField(wide_offset).Is_Null()) {
+  if (lhs.IsWideBitFieldLValue()) {
     WN *block = WN_CreateBlock();
     Result saved = SaveWideBitFieldBase(lhs, block);
     return EmitWideBitFieldAssignment(saved, block, rhs.GetRValue(), rv);
@@ -1226,6 +1234,12 @@ WhirlExprBuilder::ConvertBinaryOperator(const BinaryOperator *expr, BOOL retv) {
   SRCPOS spos = SetSrcPos(getLocation(expr));
 
   BinaryOperatorKind opcode = expr->getOpcode();
+  if (opcode == BO_Comma && expr->getObjectKind() == OK_BitField &&
+      Is_wide_integer(expr->getType())) {
+    // Keep the right operand's field layout with its lvalue.
+    ConvertToNode(lhs_expr, Result::nwNone(), FALSE);
+    return ConvertExpr(rhs_expr, Result::nwNone(), retv);
+  }
   if (opcode == clang::BO_Assign) {
 #ifdef TARG_X8664
     if (!_builder->Context()->getLangOpts().CPlusPlus && lhs_type->isAtomicType())
@@ -1962,8 +1976,7 @@ WhirlExprBuilder::ConvertCompoundAssignOperator(const CompoundAssignOperator *ex
 
   const TY_IDX ty_idx = _builder->TB().ConvertType(expr->getType());
   Result lhs_r = ConvertExpr(expr->getLHS());
-  UINT64 wide_offset = 0;
-  if (!lhs_r.WideBitField(wide_offset).Is_Null()) {
+  if (lhs_r.IsWideBitFieldLValue()) {
     WN *block = WN_CreateBlock();
     Result saved = SaveWideBitFieldBase(lhs_r, block);
     WN *old = saved.ConvertToRValue(ty_idx).GetRValue();
@@ -2151,54 +2164,64 @@ WhirlExprBuilder::ConvertCompoundLiteralExpr(const CompoundLiteralExpr *expr, Re
 
 Result
 WhirlExprBuilder::ConvertWideBitFieldConditional(const ConditionalOperator *expr, WN *condition) {
-  WN *branches[2];
-  Result values[2] = {Result::nwNone(), Result::nwNone()};
-  const Expr *operands[] = {expr->getTrueExpr(), expr->getFalseExpr()};
-  UINT64 offsets[2] = {0, 0};
-  FLD_HANDLE fields[2];
-  for (unsigned i = 0; i < 2; ++i) {
-    branches[i] = WhirlBlockUtil::nwBlock();
-    values[i] = ConvertExpr(operands[i]);
-    fields[i] = values[i].WideBitField(offsets[i]);
-    WhirlBlockUtil::popCurrentBlock();
-  }
-
-  const unsigned sample = fields[0].Is_Null() ? 1 : 0;
-  FLD_HANDLE field = fields[sample];
-  if (fields[0].Is_Null() || fields[1].Is_Null() ||
-      FLD_bsize(fields[0]) != FLD_bsize(fields[1]) ||
-      FLD_bofst(fields[0]) != FLD_bofst(fields[1]))
-    ErrMsg(EC_Unimplemented_Feature, "conditional __int128 bit-field with different layouts");
-  if (field.Is_Null()) return Result::nwNone();
-
-  TY_IDX record = values[sample].Ty();
-  if (TY_kind(record) == KIND_POINTER) record = TY_pointed(record);
-  if (expr->getType().isVolatileQualified()) Set_TY_is_volatile(record);
-  const TY_IDX ptr = Make_Pointer_Type(record);
+  const SRCPOS pos = GetSrcPos();
+  const TY_IDX type = _builder->TB().ConvertType(expr->getType());
+  const TY_IDX ptr = Make_Pointer_Type(type);
   ST *address = Gen_Temp_Symbol(ptr, ".bitfield.selected");
+  WN *block = WN_CreateBlock();
+  WN *save_condition = WGEN_StidTemp(MTYPE_To_TY(MTYPE_I4), condition, ".bitfield.condition");
+  WN_Set_Linenum(save_condition, pos);
+  WN_INSERT_BlockLast(block, save_condition);
+
+  auto choice = std::make_shared<WideBitFieldChoice>();
+  choice->condition = WN_Ldid(MTYPE_I4, WN_offset(save_condition), WN_st(save_condition),
+                               MTYPE_To_TY(MTYPE_I4));
+  WN *branches[2];
+  const Expr *operands[] = {expr->getTrueExpr(), expr->getFalseExpr()};
   for (unsigned i = 0; i < 2; ++i) {
-    WN *base = values[i].BitFieldBase();
-    const INT64 delta = static_cast<INT64>(offsets[i]) - static_cast<INT64>(offsets[sample]);
-    if (delta) base = WN_Add(Pointer_Mtype, base, WN_Intconst(Pointer_Mtype, delta));
+    // A reference-producing operand can construct a full-expression
+    // temporary. Its cleanup runs only if this branch was entered.
+    const TY_IDX int_ty = MTYPE_To_TY(MTYPE_I4);
+    ST *reached = Create_tmp_sym(int_ty, ".bitfield.reached", pos);
+    WN *init = WN_Stid(MTYPE_I4, 0, reached, int_ty, WN_Intconst(MTYPE_I4, 0));
+    WN_Set_Linenum(init, pos);
+    WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), init);
+    Push_conditional_temporary_guard(ST_st_idx(reached));
+    branches[i] = WhirlBlockUtil::nwBlock();
+    WN *enter = WN_Stid(MTYPE_I4, 0, reached, int_ty, WN_Intconst(MTYPE_I4, 1));
+    WN_Set_Linenum(enter, pos);
+    WN_INSERT_BlockLast(branches[i], enter);
+
+    Result operand = ConvertExpr(operands[i]);
+    WideBitFieldLayout &layout = choice->operands[i];
+    UINT64 offset = 0;
+    FLD_HANDLE field = operand.WideBitField(offset);
+    layout.choice = operand.BitFieldChoice();
+    layout.field = field.Idx();
+    layout.is_volatile = operands[i]->getType().isVolatileQualified() ||
+                         (!field.Is_Null() && operand.BitFieldIsVolatile(field));
+    WN *base = field.Is_Null() ? operand.GetLValue() : operand.BitFieldBase();
+    if (offset && !field.Is_Null())
+      base = WN_Add(Pointer_Mtype, base, WN_Intconst(Pointer_Mtype, offset));
     WN *save = WN_Stid(Pointer_Mtype, 0, address, ptr, base);
-    WN_Set_Linenum(save, GetSrcPos());
+    WN_Set_Linenum(save, pos);
     WN_INSERT_BlockLast(branches[i], save);
+    WhirlBlockUtil::popCurrentBlock();
+    Pop_conditional_temporary_guard();
   }
 
-  WN *block = WN_CreateBlock();
-  WN *selection = WN_CreateIf(condition, branches[0], branches[1]);
-  WN_Set_Linenum(selection, GetSrcPos());
+  WN *selection = WN_CreateIf(WN_COPY_Tree(choice->condition), branches[0], branches[1]);
+  WN_Set_Linenum(selection, pos);
   WN_INSERT_BlockLast(block, selection);
   WN *base = WGEN_CreateComma(Pointer_Mtype, block, WN_Ldid(Pointer_Mtype, 0, address, ptr));
   Result lvalue = Result::nwNode(base, ptr);
-  lvalue.SetFieldId(values[sample].FieldId());
+  lvalue.SetBitFieldChoice(choice);
   lvalue.SetLValue();
   return lvalue;
 }
 
 Result
-WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Result dest, BOOL retv,
-                                              bool read_bitfield) {
+WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Result dest, BOOL retv) {
   TRACE_FUNC();
   const Expr *cond_expr = expr->getCond();
   const Expr *true_expr = expr->getTrueExpr();
@@ -2213,15 +2236,14 @@ WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Re
           OPCODE_is_expression(WN_opcode(cond)) &&
           MTYPE_is_integral(WN_rtype(cond)), ("bad cond"));
 
-  if (!read_bitfield && expr->getObjectKind() == OK_BitField &&
-      Is_wide_integer(expr->getType()))
+  if (expr->getObjectKind() == OK_BitField && Is_wide_integer(expr->getType()))
     return ConvertWideBitFieldConditional(expr, cond);
 
   // A class prvalue constructs one result object in the selected branch.
   // Sharing its destination also keeps inactive branch temporaries out of
   // the full-expression cleanup stack.
-  if (read_bitfield || (expr->isRValue() && (expr->getType()->isRecordType() ||
-                                               Is_wide_integer(expr->getType())))) {
+  if (expr->isRValue() && (expr->getType()->isRecordType() ||
+                           Is_wide_integer(expr->getType()))) {
     if (dest.isNone())
       dest = Result::nwSym(ST_st_idx(Create_tmp_sym(true_ty, ".conditional", GetSrcPos())),
                            true_ty);
@@ -2229,8 +2251,7 @@ WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Re
     const Expr *values[2] = { true_expr, false_expr };
     for (unsigned i = 0; i < 2; ++i) {
       branches[i] = WhirlBlockUtil::nwBlock();
-      WN *value = read_bitfield ? ConvertExpr(values[i]).ConvertToRValue(true_ty).GetRValue()
-                               : ConvertToNode(values[i], dest);
+      WN *value = ConvertToNode(values[i], dest);
       if (value) {
         WN *store = WN_Istore(TY_mtype(true_ty), 0, Make_Pointer_Type(true_ty),
                               dest.GetLValue(), value);
@@ -5361,9 +5382,6 @@ WhirlExprBuilder::ConvertLambdaExpr(const LambdaExpr *expr, Result dest) {
 
 Result
 WhirlExprBuilder::ConvertLValueToRValue(const clang::Expr* expr) {
-  if (Is_wide_integer(expr->getType()) && expr->getObjectKind() == OK_BitField)
-    if (const auto *conditional = dyn_cast<ConditionalOperator>(expr->IgnoreParens()))
-      return ConvertConditionalOperator(conditional, Result::nwNone(), TRUE, true);
 #ifdef TARG_X8664
   if (!_builder->Context()->getLangOpts().CPlusPlus && expr->getType()->isAtomicType())
     return ConvertImplicitAtomicLoad(expr);
@@ -6158,8 +6176,7 @@ WhirlExprBuilder::ConvertUnaryOperator(const UnaryOperator *expr, BOOL retv) {
       const TY_IDX ptr_ty = Make_Pointer_Type(ty);
       WN *block = WN_CreateBlock();
       Result lhs = ConvertExpr(expr->getSubExpr());
-      UINT64 wide_offset = 0;
-      if (!lhs.WideBitField(wide_offset).Is_Null()) {
+      if (lhs.IsWideBitFieldLValue()) {
         Result saved = SaveWideBitFieldBase(lhs, block);
         WN *old = saved.ConvertToRValue(ty).GetRValue();
         const bool return_old = expr->isPostfix() && retv;

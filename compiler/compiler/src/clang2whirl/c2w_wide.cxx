@@ -139,6 +139,55 @@ WN *Store_wide_bitfield(WN *block, WN *base, UINT64 offset, FLD_HANDLE field,
                 : NULL;
 }
 
+// Dispatch using predicates saved while selecting the address. Nested
+// conditionals only read the selector that belongs to the selected branch.
+static void Access_wide_bitfield_choice(WN *block, WN *address, TY_IDX type,
+                                       const WideBitFieldChoice &choice, ST *value,
+                                       bool load, SRCPOS pos) {
+  WN *branches[2];
+  for (unsigned i = 0; i < 2; ++i) {
+    const WideBitFieldLayout &layout = choice.operands[i];
+    WN *branch = branches[i] = WN_CreateBlock();
+    if (layout.choice) {
+      Access_wide_bitfield_choice(branch, address, type, *layout.choice, value, load, pos);
+      continue;
+    }
+    FLD_HANDLE field(layout.field);
+    const bool is_volatile = layout.is_volatile || TY_is_volatile(type);
+    TY_IDX access_type = type;
+    if (is_volatile) Set_TY_is_volatile(access_type);
+    WN *base = WN_COPY_Tree(address);
+    if (load) {
+      WN *read = field.Is_Null() ? WN_Iload(MTYPE_M, 0, access_type, base)
+                                 : Load_wide_bitfield(base, 0, field, is_volatile);
+      Append_wide_stmt(branch, WN_Stid(MTYPE_M, 0, value, type, read), pos);
+    } else {
+      WN *write = WN_Ldid(MTYPE_M, 0, value, type);
+      if (field.Is_Null())
+        Append_wide_stmt(branch, WN_Istore(MTYPE_M, 0, Make_Pointer_Type(access_type),
+                                           base, write), pos);
+      else
+        Store_wide_bitfield(branch, base, 0, field, write, is_volatile, pos, false);
+    }
+  }
+  Append_wide_stmt(block, WN_CreateIf(WN_COPY_Tree(choice.condition),
+                                     branches[0], branches[1]), pos);
+}
+
+WN *Load_wide_bitfield_choice(WN *address, TY_IDX type, const WideBitFieldChoice &choice) {
+  WN *block = WN_CreateBlock();
+  address = Keep_in_preg(block, Make_Pointer_Type(type), address, 0);
+  ST *temp = Gen_Temp_Symbol(type, ".bitfield.selected.value");
+  Access_wide_bitfield_choice(block, address, type, choice, temp, true, 0);
+  return WGEN_CreateComma(MTYPE_M, block, WN_Ldid(MTYPE_M, 0, temp, type));
+}
+
+void Store_wide_bitfield_choice(WN *block, WN *address, TY_IDX type,
+                               const WideBitFieldChoice &choice, WN *value, SRCPOS pos) {
+  ST *saved = Save_wide_operand(block, value, type, pos);
+  Access_wide_bitfield_choice(block, address, type, choice, saved, false, pos);
+}
+
 WN *
 WhirlExprBuilder::Gen_wide_constant(TY_IDX ty, const llvm::APInt &bits) {
   return Gen_wide_value(ty, WN_CreateBlock(),

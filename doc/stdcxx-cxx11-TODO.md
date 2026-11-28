@@ -6,7 +6,7 @@ This file lists what is left, for anyone who wants to take a piece. Put
 your name on an item before you start, and tick it off (or update the
 numbers) in the same change that does it.
 
-## Remaining scope (2026-11-26)
+## Remaining scope
 
 The November 21–22 contributions implement associative and unordered containers,
 container adaptors, forward_list, ratio, chrono, typeindex, scoped_allocator,
@@ -17,13 +17,23 @@ The remaining Phase 4 regex work covers syntax edge cases, ranges and
 equivalence involving multicharacter elements, and resource behavior beyond
 the tested cases. The algorithm
 follow-up below closes the six failures from the November 25 audit. Random
-sampling still differs from the fixed-seed reference assertions. Compiler follow-ups include
-atomic verification on other platforms and narrow `__sync` operations. The host array-length
-test and IRIX validation are separate items below.
+sampling still differs from the fixed-seed reference assertions. The compiler
+follow-ups cover native atomic ordering on other platforms and the
+host-compiler array-length regression. Hosted i386 and IRIX validation
+remain open.
 
 The other tracked TODO files are component backlogs for the assembler,
 libunwind and PathDB. This checkpoint covers the active PathScale C++11/14
 library and compiler backlog.
+
+### November 27 verification
+
+Linux x86-64 psclang in C++14 at O2 passed 477/493 random reference tests.
+All 16 failures were the recorded fixed-seed higher-moment assertions.
+The regex sweep passed 150/151 applicable tests and excluded 16. Its
+sole failure checks the exact wording of an invalid collating element
+diagnostic. Syntax and multicharacter collation cases outside the passing
+tests remain open.
 
 ### November 25 verification
 
@@ -454,8 +464,8 @@ test without the library before fixing it in clang2whirl.
   collides with the definition in `libstl.a`'s `memory_cpp.o` (multiple
   definition at -O0; at -O2 the test asserts). psclang links and passes.
   Not caused by the thread/future work; replacement operators may need
-  their own object files in `src/memory.cpp`. Reproduced both host
-  failure modes on November 25 in C++14.
+  their own object files in `src/memory.cpp`. The current Linux x86-64
+  C++14 audit reproduced both host failures.
 - [x] **Call result read across a branchy conversion (back end).** At -O2,
   a call's result register could be read after a float-to-unsigned-64
   conversion that CG expands with branches; localization only followed
@@ -660,9 +670,14 @@ C++11 and 24 C++14 tests.
   automatic C initialization, C++ constructors and chained assignments, and
   packed objects at a protected page boundary. Mixed Path64 and Clang calls
   verified aggregate arguments and returns at O0 and O2.
-- [ ] Support C++ updates through conditional lvalues when the alternatives
-  have different bit widths or different offsets within a byte. Reading
-  either alternative already works.
+- [x] **C++ updates through conditional wide bit-field lvalues.** psclang
+  saves the selected address and the conditions used to select it. Reads,
+  assignments, compound assignments and pre/post updates use the selected
+  field's width, signedness and bit offset. The regression covers nested
+  and chained expressions, comma operands, a full-width scalar alternative,
+  branch-local temporary cleanup, and single evaluation of the condition,
+  selected address and right operand. A separate C++14 probe checked unwinding
+  when either the condition or a selected operand throws.
 
 - [x] (Codex) **`<iterator>`:**
   * [x] (Codex) `begin`, `end` and C++14 const and reverse range access

@@ -136,6 +136,11 @@ FLD_HANDLE Result::WideBitField(UINT64 &offset) const {
   return Is_wide_bitfield(field) ? field : FLD_HANDLE();
 }
 
+bool Result::IsWideBitFieldLValue() const {
+  UINT64 offset = 0;
+  return _wide_choice || !WideBitField(offset).Is_Null();
+}
+
 WN *Result::BitFieldBase() {
   const UINT32 id = FieldId();
   SetFieldId(0);
@@ -152,6 +157,8 @@ bool Result::BitFieldIsVolatile(FLD_HANDLE field) const {
 
 WN*
 Result::GetRValue() {
+  if (_wide_choice)
+    return Load_wide_bitfield_choice(GetLValue(), TY_pointed(Ty()), *_wide_choice);
   UINT64 wide_offset = 0;
   FLD_HANDLE wide_field = WideBitField(wide_offset);
   if (!wide_field.Is_Null())
@@ -234,6 +241,11 @@ Result::GetRValue() {
 // Handle array/arrow/deref in this function
 Result
 Result::ConvertToRValue(TY_IDX rty) {
+  if (_wide_choice) {
+    Result value = Result::nwNode(GetRValue(), rty);
+    value.SetRValue();
+    return value;
+  }
   UINT64 wide_offset = 0;
   FLD_HANDLE wide_field = WideBitField(wide_offset);
   if (!wide_field.Is_Null()) {

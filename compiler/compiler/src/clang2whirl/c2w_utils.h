@@ -54,6 +54,9 @@ WN *Load_wide_bitfield(WN *base, UINT64 offset, FLD_HANDLE field, bool is_volati
 WN *Store_wide_bitfield(WN *block, WN *base, UINT64 offset, FLD_HANDLE field,
                         WN *value, bool is_volatile, SRCPOS pos, bool result,
                         unsigned initialized_bytes = UINT_MAX);
+WN *Load_wide_bitfield_choice(WN *address, TY_IDX type, const WideBitFieldChoice &choice);
+void Store_wide_bitfield_choice(WN *block, WN *address, TY_IDX type,
+                               const WideBitFieldChoice &choice, WN *value, SRCPOS pos);
 INITV_IDX Gen_wide_initv(const llvm::APInt &bits, INT repeat = 1);
 
 

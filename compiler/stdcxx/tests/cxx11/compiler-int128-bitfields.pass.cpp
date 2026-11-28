@@ -25,6 +25,85 @@ struct Initializer {
   unsigned suffix : 7;
   explicit Initializer(U value) : prefix(87), payload(value), suffix(105) {}
 };
+#ifdef __PATHCC__
+static int conditions;
+static int narrow_addresses;
+static int updates;
+
+struct Narrow {
+  unsigned left : 3;
+  U value : 7;
+  I signed_value : 6;
+  unsigned right : 4;
+} __attribute__((packed));
+
+static bool choose(bool first) {
+  ++conditions;
+  return first;
+}
+
+static Narrow &narrow_address(Narrow &value) {
+  ++narrow_addresses;
+  return value;
+}
+
+static U increment() {
+  ++updates;
+  return 5;
+}
+
+struct Temporary {
+  static int constructed;
+  static int destroyed;
+  Temporary() { ++constructed; }
+  ~Temporary() { ++destroyed; }
+};
+int Temporary::constructed;
+int Temporary::destroyed;
+
+static Narrow &borrow(const Temporary &, Narrow &narrow) {
+  return narrow;
+}
+
+static void check_conditional_updates() {
+  Fields local = frozen;
+  Narrow narrow = {5, 126, -1, 11};
+  U ordinary = bit | 24;
+
+  // Load the old value once and store with the selected field's width.
+  assert((choose(false) ? local.value : narrow_address(narrow).value)++ == 126);
+  assert(conditions == 1 && narrow_addresses == 1 && narrow.value == 127);
+  assert(((choose(false) ? local.value : narrow_address(narrow).value) += increment()) == 4);
+  assert(conditions == 2 && narrow_addresses == 2 && updates == 1);
+  assert(narrow.value == 4 && narrow.left == 5 && narrow.right == 11);
+  assert(local.value == (bit | 40));
+
+  // A chained update must reuse the selected lvalue and its bit offset.
+  (((choose(true) ? local.value : narrow_address(narrow).value) = bit | 8) ^= 3) += 2;
+  assert(conditions == 3 && narrow_addresses == 2 && local.value == (bit | 13));
+
+  // Both a nested conditional and a full-width scalar can be alternatives.
+  assert(++(choose(true) ? (choose(false) ? local.value : narrow_address(narrow).value)
+                         : ordinary) == 5);
+  assert(conditions == 5 && narrow_addresses == 3 && ordinary == (bit | 24));
+  (choose(false) ? narrow_address(narrow).value : ordinary) = bit | 30;
+  assert(conditions == 6 && narrow_addresses == 3 && ordinary == (bit | 30));
+
+  assert((--(choose(false) ? local.negative : narrow.signed_value)) == -2);
+  assert(local.negative == -(I(1) << 64) && narrow.signed_value == -2);
+
+  ((choose(true) ? (++updates, local.value) : narrow_address(narrow).value) = bit | 8)++;
+  assert(updates == 2 && narrow_addresses == 3 && local.value == (bit | 9));
+  assert(narrow.value == 5 && narrow.left == 5 && narrow.right == 11);
+
+  (choose(true) ? local.value : borrow(Temporary(), narrow).value) += 1;
+  assert(Temporary::constructed == 0 && Temporary::destroyed == 0);
+  (choose(false) ? local.value : borrow(Temporary(), narrow).value) += 1;
+  assert(Temporary::constructed == 1 && Temporary::destroyed == 1);
+  assert(local.value == (bit | 10) && narrow.value == 6);
+}
+#endif
+
 int main() {
   assert(fields.prev == 13 && fields.value == (bit | 40) &&
          fields.negative == -(I(1) << 64) && fields.end == 7);
@@ -46,6 +125,7 @@ int main() {
   (evaluated == 3 ? fields.value : other.value) = bit | 12;
   assert(other.value == (bit | 40));
   assert(fields.value == (bit | 12) && item.payload == (bit | 9));
+  check_conditional_updates();
 #endif
   return 0;
 }

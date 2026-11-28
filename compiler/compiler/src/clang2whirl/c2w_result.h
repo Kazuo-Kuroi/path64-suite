@@ -33,8 +33,24 @@
 
 #include "errors.h"
 #include "open64decl.h"
+#include <memory>
 
 namespace wgen {
+
+struct WideBitFieldChoice;
+
+// The selected address points at the first byte of the field. A leaf
+// with no field describes an ordinary __int128 lvalue.
+struct WideBitFieldLayout {
+  FLD_IDX field = 0;
+  bool is_volatile = false;
+  std::shared_ptr<const WideBitFieldChoice> choice;
+};
+
+struct WideBitFieldChoice {
+  WN *condition;
+  WideBitFieldLayout operands[2];
+};
 
 // Result:
 // Convert clang AST node into Result and assemble WHIRL TREE with Result
@@ -88,6 +104,7 @@ private:
   mUINT16    _kind : 3;     // kind (3bit). See RK above 
   mUINT16    _flag :13;     // flag (13bit). See RF above
   mUINT16    _fld;          // field (16bit, WHIRL support 14bit)
+  std::shared_ptr<const WideBitFieldChoice> _wide_choice;
 
 private:
   // constructor, set all fields to 0
@@ -148,6 +165,11 @@ public:
   // get Result type
   TY_IDX    Ty() const       { return _ty;       }
   FLD_HANDLE WideBitField(UINT64 &offset) const;
+  bool IsWideBitFieldLValue() const;
+  const std::shared_ptr<const WideBitFieldChoice> &BitFieldChoice() const { return _wide_choice; }
+  void SetBitFieldChoice(const std::shared_ptr<const WideBitFieldChoice> &choice) {
+    _wide_choice = choice;
+  }
   WN *BitFieldBase();
   bool BitFieldIsVolatile(FLD_HANDLE field) const;
   // get Result field id
@@ -267,7 +289,8 @@ public:
            _ty == rhs._ty &&
            _kind == rhs._kind &&
            _flag == rhs._flag &&
-           _fld == rhs._fld;
+           _fld == rhs._fld &&
+           _wide_choice == rhs._wide_choice;
   }
 
   // compare two Results

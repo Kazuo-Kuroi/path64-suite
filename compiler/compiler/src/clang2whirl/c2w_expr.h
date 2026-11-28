@@ -136,8 +136,7 @@ private:
   
   Result ConvertCompoundLiteralExpr(const clang::CompoundLiteralExpr *expr, Result dest);
   
-  Result ConvertConditionalOperator(const clang::ConditionalOperator *expr, Result dest, BOOL retv,
-                                    bool read_bitfield = false);
+  Result ConvertConditionalOperator(const clang::ConditionalOperator *expr, Result dest, BOOL retv);
   Result ConvertWideBitFieldConditional(const clang::ConditionalOperator *expr, WN *condition);
   
   Result ConvertCStyleCastExpr(const clang::CStyleCastExpr *expr, Result dest);
