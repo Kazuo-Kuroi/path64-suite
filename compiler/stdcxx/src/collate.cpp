@@ -51,6 +51,7 @@
 #  include <langinfo.h>
 #  include <locale.h>
 #  include <regex.h>
+#  include <stdint.h>
 #endif
 
 #ifndef _RWSTD_NO_WCHAR_H
@@ -200,6 +201,50 @@ __rw_collating_bytes (const wchar_t* low, const wchar_t* high)
     return bytes;
 }
 #endif
+
+static _RWSTD_SIZE_T
+__rw_libc_collating_element_limit (const char* name)
+{
+    const __rw_collating_locale guard (name);
+    if (!guard.active ())
+        return 1;
+
+    // glibc publishes these locale items through nl_langinfo. The hash
+    // table indexes records starting with a byte-length-prefixed name
+    // followed by a byte-length-prefixed multibyte spelling.
+    const uint32_t slots = uint32_t (reinterpret_cast<uintptr_t> (
+        nl_langinfo (_NL_COLLATE_SYMB_HASH_SIZEMB)));
+    const char* table = nl_langinfo (_NL_COLLATE_SYMB_TABLEMB);
+    const unsigned char* records = reinterpret_cast<const unsigned char*> (
+        nl_langinfo (_NL_COLLATE_SYMB_EXTRAMB));
+    const uintptr_t table_start = reinterpret_cast<uintptr_t> (table);
+    const uintptr_t records_start = reinterpret_cast<uintptr_t> (records);
+    const uintptr_t records_end = reinterpret_cast<uintptr_t> (
+        nl_langinfo (_NL_COLLATE_COLLSEQMB));
+    const _RWSTD_SIZE_T slot_size = 2 * sizeof (uint32_t);
+    if (!slots || !table || !records || records_start < table_start ||
+        slots > (records_start - table_start) / slot_size ||
+        records_end < records_start)
+        return 1;
+
+    const uintptr_t records_size = records_end - records_start;
+    _RWSTD_SIZE_T limit = 1;
+    for (uint32_t i = 0; i < slots; ++i) {
+        uint32_t slot[2];
+        memcpy (slot, table + i * slot_size, sizeof slot);
+        if (!slot[0] || slot[1] >= records_size)
+            continue;
+        const uintptr_t offset = slot[1];
+        if (records[offset] >= records_size - offset - 1)
+            continue;
+        const uintptr_t length = offset + 1 + records[offset];
+        if (records[length] <= records_size - length - 1 &&
+            records[length] > limit)
+            limit = records[length];
+    }
+    // Multibyte length also bounds the number of wide characters.
+    return limit;
+}
 
 template <class CharT>
 static bool
@@ -1084,6 +1129,24 @@ _C_is_collating_element (const char* low, const char* high) const
 #endif
 }
 
+
+_RWSTD_SIZE_T collate<char>::
+_C_collating_element_limit () const
+{
+    if (!_RW::__rw_named_collation (*this)) return 1;
+    const _RW::__rw_collate_t* db = static_cast<const _RW::__rw_collate_t*> (_C_data ());
+    if (db && !(this->_C_opts & this->_C_use_libc)) {
+        if (db->largest_ce < 2) return 1;
+        // The database records the longest element in wide characters.
+        return db->largest_ce * (strcmp (db->codeset_name (), "C") ? _RWSTD_MB_MAX : 1);
+    }
+#ifdef __GLIBC__
+    return _RW::__rw_libc_collating_element_limit (_C_get_name ());
+#else
+    return 1;
+#endif
+}
+
 collate<char>::string_type
 collate_byname<char>::
 _C_transform (const char* low, const char* high, bool primary) const
@@ -1360,6 +1423,21 @@ _C_is_collating_element (const wchar_t* low, const wchar_t* high) const
     return _RW::__rw_libc_collating_element (_C_get_name (), low, high);
 #else
     return false;
+#endif
+}
+
+
+_RWSTD_SIZE_T collate<wchar_t>::
+_C_collating_element_limit () const
+{
+    if (!_RW::__rw_named_collation (*this)) return 1;
+    const _RW::__rw_collate_t* db = static_cast<const _RW::__rw_collate_t*> (_C_data ());
+    if (db && !(this->_C_opts & this->_C_use_libc))
+        return db->largest_ce > 1 ? db->largest_ce : 1;
+#ifdef __GLIBC__
+    return _RW::__rw_libc_collating_element_limit (_C_get_name ());
+#else
+    return 1;
 #endif
 }
 

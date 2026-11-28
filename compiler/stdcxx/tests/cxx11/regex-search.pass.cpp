@@ -46,6 +46,15 @@ int main() {
     std::wcmatch wm; assert(std::regex_search(L"123 xyz",wm,std::wregex(L"(\\d+)\\s+(\\w+)")) && wm.str(2)==L"xyz");
     const char high_byte[]={char(0xff)}; assert(std::regex_match(high_byte,high_byte+1,std::regex("[\\x00-\\xff]+")));
     assert(std::regex_match("AB",std::regex("\\x41\\u0042")));
+    assert(std::regex_match(L"\u0100",std::wregex(L"[\\u0100]")));
+    for (const char* pattern : {"\\u0100", "[\\u0100]"}) {
+        try { std::regex invalid(pattern); assert(false); }
+        catch (const std::regex_error& e) { assert(e.code()==std::regex_constants::error_escape); }
+    }
+    for (const char* pattern : {"[[.=.]]", "[[=: =]]", "[[..]]"}) {
+        try { std::regex invalid(pattern); assert(false); }
+        catch (const std::regex_error& e) { assert(e.code()==std::regex_constants::error_collate); }
+    }
     const std::string long_run(500000,'a');
     assert(std::regex_match(long_run,std::regex("a*")));
     assert(std::regex_match(long_run,std::regex("[ab]{500000}")));

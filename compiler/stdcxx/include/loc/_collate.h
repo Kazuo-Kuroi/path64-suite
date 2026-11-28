@@ -76,6 +76,8 @@ public:
         return false;
     }
 
+    _RWSTD_SIZE_T _C_collating_element_limit () const { return 1; }
+
     int
     compare (const char_type* __low1, const char_type* __high1,
              const char_type* __low2, const char_type* __high2) const {
@@ -127,6 +129,7 @@ public:
 
     bool _C_primary_key (const char_type*, const char_type*, string_type&) const;
     bool _C_is_collating_element (const char_type*, const char_type*) const;
+    _RWSTD_SIZE_T _C_collating_element_limit () const;
 
     int
     compare (const char_type* __low1, const char_type* __high1,
@@ -178,6 +181,7 @@ public:
 
     bool _C_primary_key (const char_type*, const char_type*, string_type&) const;
     bool _C_is_collating_element (const char_type*, const char_type*) const;
+    _RWSTD_SIZE_T _C_collating_element_limit () const;
 
     int
     compare (const char_type* __low1, const char_type* __high1,

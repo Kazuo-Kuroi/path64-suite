@@ -12,6 +12,7 @@
 #include <ostream>
 #include <algorithm>
 #include <limits>
+#include <type_traits>
 #include <cstdlib>
 namespace std {
 namespace regex_constants {
@@ -98,6 +99,9 @@ public:
         for (_C& __c : __text) __c=translate_nocase(__c);
         __p=__text.data();
         return __facet.transform(__p,__p+__text.size());
+    }
+    size_t _C_collating_element_limit() const {
+        return use_facet<collate<_C> >(__locale)._C_collating_element_limit();
     }
     template<class _I> string_type lookup_collatename(_I __first,_I __last) const {
         string_type __text(__first,__last);
@@ -339,12 +343,13 @@ template<class _C,class _T> struct __program {
         __key lower_key,upper_key;
         bool negate;
         __term() : kind(__single),lo(),hi(),mask(),negate(false) {}
-        size_t width() const { return kind==__element?lower_key.size():1; }
     };
     struct __node {
         __kind kind; int left,right; _C value; size_t low,high,group,last_group; bool negate,lazy;
         vector<__term> terms;
-        explicit __node(__kind k=__empty) : kind(k),left(-1),right(-1),value(),low(0),high(0),group(0),last_group(0),negate(false),lazy(false) {}
+        vector<__key> named_elements;
+        size_t element_limit;
+        explicit __node(__kind k=__empty) : kind(k),left(-1),right(-1),value(),low(0),high(0),group(0),last_group(0),negate(false),lazy(false),element_limit(1) {}
     };
     struct __fragment { int first; vector<int> pending; explicit __fragment(int p) : first(p) { pending.push_back(p*2); } };
     _T traits; regex_constants::syntax_option_type flags;
@@ -395,6 +400,8 @@ template<class _C,class _T> struct __program {
                 int digit=traits.value(pattern[at++],16); if (digit<0) fail(regex_constants::error_escape);
                 value=value*16+unsigned(digit);
             }
+            if (c==_C('u') && value>static_cast<unsigned long>((numeric_limits<_C>::max)()))
+                fail(regex_constants::error_escape);
             return _C(value);
         }
         if (c==_C('c')) {
@@ -436,7 +443,19 @@ template<class _C,class _T> struct __program {
         term.kind=__term::__class; term.negate=c!=lower;
         term.mask=traits.lookup_classname(&lower,&lower+1,(flags&regex_constants::icase)!=0); return true;
     }
-    __term class_term() {
+    size_t class_name_end(_C delimiter,regex_constants::error_type error) {
+        const size_t start=++at;
+        while (at<pattern.size() && pattern[at]!=delimiter) {
+            if (!grammar() &&
+                (pattern[at]==_C('.') || pattern[at]==_C('=') || pattern[at]==_C(':')))
+                fail(error);
+            ++at;
+        }
+        if (at==start || at+1>=pattern.size() || pattern[at+1]!=_C(']'))
+            fail(error);
+        return start;
+    }
+    __term class_term(__node& bracket) {
         if (at==pattern.size()) fail(regex_constants::error_brack);
         __term t; _C c=pattern[at++];
         if (c==_C('\\') && (!grammar() || (flags&regex_constants::awk))) {
@@ -448,25 +467,21 @@ template<class _C,class _T> struct __program {
                 c=c==_C('b')?_C('\b'):escaped_char(c);
             }
         } else if (c==_C('[') && peek(':')) {
-            ++at; size_t start=at;
-            while (at<pattern.size() && !peek(':')) ++at;
-            if (at==pattern.size() || at+1==pattern.size() || pattern[at+1]!=_C(']')) fail(regex_constants::error_ctype);
+            const size_t start=class_name_end(_C(':'),regex_constants::error_ctype);
             t.kind=__term::__class;
             t.mask=traits.lookup_classname(pattern.begin()+start,pattern.begin()+at,(flags&regex_constants::icase)!=0);
             if (t.mask==typename _T::char_class_type()) fail(regex_constants::error_ctype);
             at+=2; return t;
         } else if (c==_C('[') && (peek('.') || peek('='))) {
             const _C delimiter=pattern[at];
-            const size_t start=++at;
-            while (at<pattern.size() && pattern[at]!=delimiter) ++at;
-            if (at+1>=pattern.size() || pattern[at+1]!=_C(']'))
-                fail(regex_constants::error_collate);
+            const size_t start=class_name_end(delimiter,regex_constants::error_collate);
             __key name=
                 traits.lookup_collatename(pattern.begin()+start,pattern.begin()+at);
             if (name.empty()) fail(regex_constants::error_collate);
             at+=2;
+            if (name.size()>1)
+                bracket.named_elements.push_back(name);
             if (delimiter==_C('=')) {
-                if (name.size()!=1) fail(regex_constants::error_complexity);
                 t.kind=__term::__equivalence;
                 if (flags&regex_constants::icase)
                     for (_C& character : name) character=traits.translate_nocase(character);
@@ -483,6 +498,11 @@ template<class _C,class _T> struct __program {
         }
         t.lo=t.hi=c; return t;
     }
+    size_t collating_limit(true_type) const { return traits._C_collating_element_limit(); }
+    // RegexTraits has no standard way to enumerate its collating elements.
+    // Try bounded prefixes through lookup_collatename for custom traits.
+    size_t collating_limit(false_type) const { return 255; }
+
     int atom(bool first) {
         if (at==pattern.size()) return put(__node());
         const bool group=group_or_interval('(');
@@ -517,30 +537,37 @@ template<class _C,class _T> struct __program {
         }
         if (c==_C('[')) {
             n.kind=__set; if (peek('^')) { n.negate=true; ++at; }
+            bool keyed=false;
             while (at<pattern.size() && (!peek(']') || (grammar() && n.terms.empty()))) {
-                __term t=class_term();
+                __term t=class_term(n);
                 if (peek('-') && at+1<pattern.size() && pattern[at+1]!=_C(']')) {
-                    ++at; __term last=class_term();
-                    if (t.kind!=__term::__single || last.kind!=__term::__single)
+                    ++at; __term last=class_term(n);
+                    if ((t.kind!=__term::__single && t.kind!=__term::__element) ||
+                        (last.kind!=__term::__single && last.kind!=__term::__element))
                         fail(regex_constants::error_range);
                     t.hi=last.lo;
-                    if (flags&regex_constants::collate) {
+                    if ((flags&regex_constants::collate) || t.kind==__term::__element ||
+                        last.kind==__term::__element) {
+                        t.lower_key=range_key(t.kind==__term::__element?t.lower_key:__key(1,t.lo));
+                        t.upper_key=range_key(last.kind==__term::__element?last.lower_key:__key(1,last.lo));
                         t.kind=__term::__collated_range;
-                        t.lower_key=range_key(t.lo);
-                        t.upper_key=range_key(t.hi);
                         if (t.upper_key<t.lower_key) fail(regex_constants::error_range);
                     } else {
                         t.kind=__term::__range;
                         if (char_traits<_C>::lt(t.hi,t.lo)) fail(regex_constants::error_range);
                     }
                 }
-                if (t.kind==__term::__element) n.kind=__set_elements;
+                if (t.kind==__term::__collated_range || t.kind==__term::__equivalence)
+                    keyed=true;
                 n.terms.push_back(t);
             }
             if (!peek(']')) fail(regex_constants::error_brack);
-            if (n.kind==__set_elements)
-                std::sort(n.terms.begin(),n.terms.end(),
-                          [](const __term& a,const __term& b) { return a.width()<b.width(); });
+            if (keyed) n.element_limit=collating_limit(is_same<_T,regex_traits<_C> >());
+            if (!n.named_elements.empty() || n.element_limit>1) {
+                n.kind=__set_elements;
+                std::sort(n.named_elements.begin(),n.named_elements.end(),
+                          [](const __key& a,const __key& b) { return a.size()<b.size(); });
+            }
             ++at; return put(n);
         }
         if (c==_C('.')) n.kind=__any;
@@ -694,9 +721,13 @@ template<class _C,class _T> struct __program {
         if (flags&regex_constants::collate) return traits.translate(a)==traits.translate(b);
         return a==b;
     }
-    __key range_key(_C c) const {
-        c=flags&regex_constants::icase?traits.translate_nocase(c):traits.translate(c);
-        return traits.transform(&c,&c+1);
+    __key range_key(__key text) const {
+        for (_C& c : text) {
+            if (flags&regex_constants::icase) c=traits.translate_nocase(c);
+            else if (flags&regex_constants::collate) c=traits.translate(c);
+        }
+        if (flags&regex_constants::collate) return traits.transform(text.begin(),text.end());
+        return text;
     }
     static bool in_range(_C c,_C lo,_C hi) {
         return !char_traits<_C>::lt(c,lo) && !char_traits<_C>::lt(hi,c);
@@ -719,7 +750,7 @@ template<class _C,class _T> struct __program {
                 hit=traits.isctype(c,t.mask);
                 break;
             case __term::__collated_range: {
-                const __key key=range_key(c);
+                const __key key=range_key(__key(1,c));
                 hit=!(key<t.lower_key) && !(t.upper_key<key);
                 break;
             }
@@ -729,7 +760,7 @@ template<class _C,class _T> struct __program {
                 break;
             }
             case __term::__element:
-                return false; // Multicharacter terms follow all scalar terms.
+                continue; // This term cannot match a single character.
             }
             if (hit!=t.negate) return true;
         }
@@ -742,9 +773,9 @@ template<class _C,class _T> struct __program {
         return c!=_C('\n') && c!=_C('\r')
             && !(sizeof(_C)>1 && (c==_C(0x2028) || c==_C(0x2029)));
     }
-    static void spend(size_t& budget) {
-        if (!budget) fail(regex_constants::error_complexity);
-        --budget;
+    static void spend(size_t& budget,size_t cost=1) {
+        if (cost>budget) fail(regex_constants::error_complexity);
+        budget-=cost;
     }
     typedef pair<size_t,size_t> capture;
     // Called only for acceptances at the same start position. Earlier
@@ -776,6 +807,67 @@ template<class _C,class _T> struct __program {
             captures[0].first=start;
         }
     };
+    bool equal_element(const __key& a,const __key& b,size_t& budget) const {
+        if (a.size()!=b.size()) return false;
+        for (size_t i=0;i<a.size();++i) {
+            spend(budget);
+            if (!equal(a[i],b[i])) return false;
+        }
+        return true;
+    }
+    bool contains_element(const __node& n,const __key& text,size_t& budget) const {
+        bool keyed=false;
+        for (const __term& t : n.terms) {
+            spend(budget);
+            if (t.kind==__term::__element && equal_element(text,t.lower_key,budget)) return true;
+            if (t.kind==__term::__collated_range || t.kind==__term::__equivalence) keyed=true;
+        }
+        if (!keyed) return false;
+
+        // A matching key alone does not turn a run of ordinary characters
+        // into one collating element. Check the locale or a resolved name.
+        bool named=false;
+        for (const __key& name : n.named_elements) {
+            spend(budget);
+            if (equal_element(text,name,budget)) { named=true; break; }
+        }
+        if (!named) named=is_collating_element(text,budget);
+        __key folded;
+        const __key* primary_text=&text;
+        if (flags&regex_constants::icase) {
+            folded=text;
+            for (_C& c : folded) c=traits.translate_nocase(c);
+            primary_text=&folded;
+            if (!named && folded!=text) named=is_collating_element(folded,budget);
+        }
+        if (!named) return false;
+
+        __key full,primary;
+        bool have_full=false,have_primary=false;
+        for (const __term& t : n.terms) {
+            spend(budget);
+            if (t.kind==__term::__collated_range) {
+                if (!have_full) {
+                    spend(budget,text.size());
+                    full=range_key(text);
+                    have_full=true;
+                }
+                if (!(full<t.lower_key) && !(t.upper_key<full)) return true;
+            } else if (t.kind==__term::__equivalence) {
+                if (!have_primary) {
+                    spend(budget,text.size());
+                    primary=traits.transform_primary(primary_text->begin(),primary_text->end());
+                    have_primary=true;
+                }
+                if (primary==t.lower_key) return true;
+            }
+        }
+        return false;
+    }
+    bool is_collating_element(const __key& text,size_t& budget) const {
+        spend(budget,text.size());
+        return traits.lookup_collatename(text.begin(),text.end())==text;
+    }
     bool match_collating_set(const __node& n,const vector<_C>& input,__state& state,
                              vector<__state>& stack,size_t& budget,size_t state_limit) const {
         const size_t available=input.size()-state.pos;
@@ -783,21 +875,20 @@ template<class _C,class _T> struct __program {
         size_t length=contains(n,input[state.pos])?1:0;
         if (n.negate && length) return false;
 
-        for (const __term& t : n.terms) {
-            if (t.kind!=__term::__element) continue;
-            spend(budget);
-            const size_t width=t.width();
+        const size_t limit=(std::min)(available,n.element_limit);
+        const auto first=input.begin()+state.pos;
+        auto named=n.named_elements.begin();
+        size_t width=2;
+        while (width<=limit || named!=n.named_elements.end()) {
+            if (width>limit) width=named->size();
             if (width>available) break;
-            if (width==length) continue;
-            size_t i=0;
-            for (;i<width;++i) {
-                spend(budget);
-                if (!equal(input[state.pos+i],t.lower_key[i])) break;
-            }
-            if (i!=width) continue;
+            while (named!=n.named_elements.end() && named->size()==width) ++named;
+            spend(budget,width);
+            const size_t candidate=width++;
+            if (!contains_element(n,__key(first,first+candidate),budget)) continue;
             if (n.negate) return false;
-            // Prefer the longer element while allowing the rest of the
-            // expression to backtrack to every shorter matching length.
+            // Prefer the longer element but keep shorter matches available
+            // for backtracking. Each possible width is queued only once.
             if (length) {
                 if (stack.size()>=state_limit) fail(regex_constants::error_stack);
                 __state alternative=state;
@@ -805,7 +896,7 @@ template<class _C,class _T> struct __program {
                 alternative.pos+=length;
                 stack.push_back(std::move(alternative));
             }
-            length=width;
+            length=candidate;
         }
         if (n.negate) length=1;
         state.pos+=length;

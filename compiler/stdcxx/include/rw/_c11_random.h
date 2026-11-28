@@ -428,15 +428,19 @@ typedef shuffle_order_engine<minstd_rand0,256> knuth_b;
 typedef minstd_rand default_random_engine;
 template<class _Real,size_t __bits,class _G> _Real generate_canonical(_G& __g) {
     const unsigned __wanted=__bits<unsigned(numeric_limits<_Real>::digits)?unsigned(__bits):unsigned(numeric_limits<_Real>::digits);
-    _Real __range=_Real((_G::max)())-_Real((_G::min)())+_Real(1);
+    typedef typename _G::result_type _UInt;
+    const _UInt __min=(_G::min)();
+    const _UInt __range_max=(_G::max)()-__min;
+    _UInt __span=_UInt(__range_max+1);
+    const _Real __range=__span?_Real(__span):_Real(__range_max)+_Real(1);
     _Real __total=0,__factor=1;
     unsigned __width=0;
-    unsigned long long __span=static_cast<unsigned long long>((_G::max)())-static_cast<unsigned long long>((_G::min)())+1;
-    if (!__span) __width=64;
+    if (!__span) __width=numeric_limits<_UInt>::digits;
     else while (__span>1) { ++__width; __span>>=1; }
     unsigned __draws=__wanted?(__wanted+__width-1)/__width:1;
     for (unsigned __i=0;__i<__draws;++__i) {
-        __total+=(_Real(__g())-_Real((_G::min)()))*__factor;
+        const _UInt __offset=__g()-__min;
+        __total+=_Real(__offset)*__factor;
         __factor*=__range;
     }
     _Real __value=_Real(__total/__factor);
@@ -725,7 +729,7 @@ namespace __rw_random {
 // Marsaglia's cubic normal proposal for gamma shapes >= 1. Keep the full
 // logarithmic acceptance test, without a polynomial squeeze approximation.
 template<class _Real,class _G> _Real __gamma_shape(_Real __shape,_G& __g) {
-    const _Real __d=__shape-_Real(1)/3,__c=1/std::sqrt(9*__d);
+    const _Real __d=__shape-_Real(1)/3,__c=(_Real(1)/3)/std::sqrt(__d);
     normal_distribution<_Real> __normal;
     for (;;) {
         _Real __z=__normal(__g),__v=1+__c*__z;
@@ -764,8 +768,17 @@ public:
         _Real __shape=__p.alpha();
         _Real __value=__rw_random::__gamma_shape(__shape<1?__shape+1:__shape,__g);
         if (__shape<1) {
-            _Real __u=generate_canonical<_Real,numeric_limits<_Real>::digits>(__g);
-            __value*=std::pow(__u,1/__shape);
+            const _Real __u=generate_canonical<_Real,numeric_limits<_Real>::digits>(__g);
+            if (__u==0) return 0;
+            const _Real __power=std::pow(__u,1/__shape);
+            const _Real __adjusted=__value*__power;
+            // A large scale can bring an underflowed intermediate back
+            // into range. Recombine the factors in the logarithmic domain.
+            if (__p.beta()>1 && (__power<(numeric_limits<_Real>::min)() ||
+                               __adjusted<(numeric_limits<_Real>::min)()))
+                return std::exp(std::log(__value)+std::log(__p.beta())+
+                                std::log(__u)/__shape);
+            __value=__adjusted;
         }
         return __value*__p.beta();
     }

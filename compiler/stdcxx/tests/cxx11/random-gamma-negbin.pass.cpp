@@ -5,6 +5,7 @@
 #include <sstream>
 #include <vector>
 #include <cmath>
+#include <stdint.h>
 #include <cassert>
 #include <limits>
 
@@ -68,7 +69,45 @@ struct NoDraw {
     static constexpr unsigned max() { return 0xffffffffU; }
     unsigned operator()() { assert(false); return 0; }
 };
+// The first pair gives the polar normal sampler a nonzero radius. The
+// remaining draws are the gamma acceptance test and small-shape uniform.
+template<class Real> struct GammaDraws {
+    typedef uint64_t result_type;
+    static constexpr unsigned draws_per_value() {
+        return (std::numeric_limits<Real>::digits+63)/64;
+    }
+    unsigned position = 0;
+    static constexpr result_type min() { return 0; }
+    static constexpr result_type max() { return UINT64_MAX; }
+    result_type operator()() {
+        static const result_type draws[] = {
+            UINT64_C(3) << 62, UINT64_C(1) << 63,
+            UINT64_C(1) << 62, UINT64_C(1) << 63
+        };
+        const unsigned index = position++;
+        const unsigned width = draws_per_value();
+        assert(index/width < sizeof draws / sizeof *draws);
+        return index%width+1==width ? draws[index/width] : 0;
+    }
+};
+
+template<class Real> void scaled_gamma() {
+    const Real scale = (std::numeric_limits<Real>::max)();
+    const Real shape = std::log(Real(2)) / (Real(1.5)*std::log(scale));
+    GammaDraws<Real> sample, control;
+    const Real unit = std::gamma_distribution<Real>(1+shape)(control);
+    assert(control.position==3*control.draws_per_value());
+    const Real log_expected = std::log(unit)+std::log(scale)-std::log(Real(2))/shape;
+    const Real value = std::gamma_distribution<Real>(shape,scale)(sample);
+    assert(sample.position==4*sample.draws_per_value() && value>0 && std::isfinite(value));
+    const Real tolerance = Real(16)*std::numeric_limits<Real>::epsilon()*std::log(scale);
+    assert(std::abs(std::log(value)-log_expected)<tolerance);
+}
+
 int main() {
+    scaled_gamma<float>();
+    scaled_gamma<double>();
+    scaled_gamma<long double>();
     for(double shape:{.125,.5,1.,2.,40.}) moments(std::gamma_distribution<>(shape,2),shape*2,shape*4,6/shape);
     gamma_cdf(.5); gamma_cdf(1); gamma_cdf(2);
     for(double p:{.25,.8}) { double k=5,mean=k*(1-p)/p; moments(std::negative_binomial_distribution<>(5,p),mean,mean/p,6/k+p*p/(k*(1-p))); }

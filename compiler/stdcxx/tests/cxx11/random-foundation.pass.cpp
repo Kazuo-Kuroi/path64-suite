@@ -22,6 +22,12 @@ struct Full {
     static constexpr result_type max() { return ULLONG_MAX; }
     result_type operator()() { return calls++%2?ULLONG_MAX:0; }
 };
+struct HighRange {
+    typedef unsigned long long result_type;
+    static constexpr result_type min() { return ULLONG_MAX-7; }
+    static constexpr result_type max() { return ULLONG_MAX; }
+    result_type operator()() { return min()+3; }
+};
 struct Reject {
     typedef unsigned result_type;
     unsigned calls;
@@ -50,6 +56,10 @@ int main() {
     std::uniform_int_distribution<unsigned long long> across(0,ULLONG_MAX);
     assert(across(binary)==0x5555555555555555ULL && binary.calls==64);
     Full full;
+    HighRange high;
+    assert((std::generate_canonical<float,3>(high)==0.375f));
+    assert((std::generate_canonical<double,3>(high)==0.375));
+    assert((std::generate_canonical<long double,3>(high)==0.375L));
     std::uniform_int_distribution<long long> signed_range(LLONG_MIN,LLONG_MAX);
     assert(signed_range(full)==LLONG_MIN && signed_range(full)==LLONG_MAX);
     std::uniform_int_distribution<int> singleton(17,17); unsigned calls=full.calls;

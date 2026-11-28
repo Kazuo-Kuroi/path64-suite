@@ -29,7 +29,7 @@ int main() {
     struct payload {
         unsigned table_offset;
         unsigned table[256];
-        unsigned weights[4][3];
+        unsigned weights[5][3];
         unsigned element_offsets[2];
         unsigned element_tables[2];
         unsigned char element_first[2];
@@ -49,7 +49,7 @@ int main() {
     header.n_ce_last_char_off = header.w_ce_last_char_off = offsetof(payload, element_last);
     header.weight_tab_off = offsetof(payload, weights);
     header.elm_size = sizeof data.weights[0];
-    header.num_elms = 4;
+    header.num_elms = 5;
     header.longest_weight = 1;
     header.num_weights = 2;
     header.largest_ce = 2;
@@ -57,6 +57,7 @@ int main() {
     data.table['a'] = 0;
     data.table['b'] = 1;
     data.table['c'] = 2;
+    data.table['d'] = 4;
     data.weights[0][1] = data.weights[1][1] = 20;
     data.weights[0][2] = 30;
     data.weights[1][2] = 40;
@@ -64,6 +65,8 @@ int main() {
     data.weights[2][2] = 30;
     data.weights[3][1] = 60;
     data.weights[3][2] = 30;
+    data.weights[4][1] = 60;
+    data.weights[4][2] = 40;
     data.element_offsets[1] = 1;
     data.element_tables[0] = 0x80000001;
     data.element_tables[1] = 3;
@@ -106,12 +109,36 @@ int main() {
     narrow.assign("^[^[.ch.]]");
     assert(std::regex_search("ca", narrow));
     assert(!std::regex_search("ch", narrow));
+    narrow.assign("[[=ch=]]");
+    assert(std::regex_match("ch", narrow));
+    assert(std::regex_match("d", narrow));
+    assert(!std::regex_match("c", narrow));
+    assert(!std::regex_match("ca", narrow));
+    narrow.assign("[[=d=]]", std::regex::icase);
+    assert(std::regex_match("Ch", narrow));
+
+    narrow.assign("[c-[.ch.]]", std::regex::collate);
+    assert(std::regex_match("c", narrow));
+    assert(std::regex_match("ch", narrow));
+    assert(!std::regex_match("d", narrow));
+    narrow.assign("[c-d]h", std::regex::collate);
+    assert(std::regex_match("ch", narrow)); // Backtrack from ch to c.
+    assert(std::regex_match("chh", narrow));
+    assert(!std::regex_match("cdh", narrow));
+    narrow.assign("[[.ch.]-d]");
+    assert(std::regex_match("ch", narrow));
+    assert(std::regex_match("d", narrow));
+    assert(!std::regex_match("c", narrow));
     try {
-        narrow.assign("[[=ch=]]");
+        narrow.assign("[d-[.ch.]]", std::regex::collate);
         assert(false);
     } catch (const std::regex_error& e) {
-        assert(e.code() == std::regex_constants::error_complexity);
+        assert(e.code() == std::regex_constants::error_range);
     }
+
+    narrow.assign("^[^[=d=]]");
+    assert(!std::regex_search("ch", narrow));
+    assert(std::regex_search("ca", narrow));
 
     std::wregex re;
     re.imbue(db);
@@ -121,6 +148,13 @@ int main() {
     re.assign(L"[[.ch.]]{2}");
     assert(std::regex_match(L"chch", re));
     assert(!std::regex_match(L"chc", re));
+    re.assign(L"[[=ch=]]{2}");
+    assert(std::regex_match(L"dch", re));
+    assert(!std::regex_match(L"chc", re));
+    re.assign(L"[[.ch.]-d]", std::regex::extended | std::regex::collate);
+    assert(std::regex_match(L"ch", re));
+    assert(std::regex_match(L"d", re));
+    assert(!std::regex_match(L"c", re));
 
     traits.imbue(std::locale(classic, new override_collation(path)));
     assert(traits.transform_primary(&a, &a + 1) == "custom");
