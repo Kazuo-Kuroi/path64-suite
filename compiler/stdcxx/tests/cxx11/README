@@ -348,3 +348,13 @@ with the staged C driver from this directory at both optimization levels.
   "$PATH64_STAGE/bin/pathcc" -fpsclang -std=c11 -O2 \
       compiler-implicit-atomic.c -pthread -o /tmp/path64-implicit-atomic
   /tmp/path64-implicit-atomic
+
+
+compiler-int128-bitfields.pass.cpp covers C++ initialization, reads, writes,
+chained updates and conditional selection of wide bit-fields. The standalone
+C probe adds packed neighbors and protected-page boundary checks. Run it with
+the staged C driver from this directory at both optimization levels.
+
+  "$PATH64_STAGE/bin/pathcc" -fpsclang -std=gnu11 -O2 \
+      compiler-int128-bitfields.c -o /tmp/path64-int128-bitfields
+  /tmp/path64-int128-bitfields

@@ -526,6 +526,19 @@ WhirlConstBuilder::EmitRecordInitialization(const clang::InitListExpr *expr) {
       emitted_bytes += pad;
     }
 
+    if (is_bit_field) {
+      llvm::APSInt bits;
+      if (isa<ImplicitValueInitExpr>(init))
+        bits = llvm::APSInt(1);
+      else {
+        const bool evaluated = evaluateAsInt(init, bits, _builder->Context());
+        Is_True(evaluated, ("bit-field initializer is not constant"));
+      }
+      AddBitfieldInitvForTree(bits, fld, last, emitted_bytes);
+      fld = FLD_next(fld);
+      continue;
+    }
+
     // generate padding for ImplicitValueInitExpr
     if (isa<ImplicitValueInitExpr>(init)) {
       if (FLD_next(fld).Is_Null())
@@ -573,30 +586,24 @@ WhirlConstBuilder::EmitRecordInitialization(const clang::InitListExpr *expr) {
 
     INT size = TY_size(fld_ty);
 
-    if (is_bit_field) {
-      Is_True(ret.isIntConst(),
-        ("initialization value of bitfield expected to be integer"));
-      AddBitfieldInitvForTree(ret.IntConst(), fld, last, emitted_bytes);
-    } else {
-      INITV_IDX cur = EmitInitV(ret, init->getType());
-      if (last != 0)
-        Set_INITV_next(last, cur);
-      last = cur;
+    INITV_IDX cur = EmitInitV(ret, init->getType());
+    if (last != 0)
+      Set_INITV_next(last, cur);
+    last = cur;
 
-      // add padding for StringLiteral
-      if (init->getStmtClass() == Stmt::StringLiteralClass) {
-        const StringLiteral *str_expr = cast<StringLiteral>(init);
-        INT val_size = str_expr->getByteLength() + 1;
-        if (size > val_size) {
-          INITV_IDX inv = New_INITV();
-          INITV_Init_Pad(inv, size - val_size);
-          Set_INITV_next(last, inv);
-          last = inv;
-        }
+    // add padding for StringLiteral
+    if (init->getStmtClass() == Stmt::StringLiteralClass) {
+      const StringLiteral *str_expr = cast<StringLiteral>(init);
+      INT val_size = str_expr->getByteLength() + 1;
+      if (size > val_size) {
+        INITV_IDX inv = New_INITV();
+        INITV_Init_Pad(inv, size - val_size);
+        Set_INITV_next(last, inv);
+        last = inv;
       }
-
-      emitted_bytes += size;
     }
+
+    emitted_bytes += size;
     fld = FLD_next(fld);
   }
   pad = TY_size(ty) - emitted_bytes;

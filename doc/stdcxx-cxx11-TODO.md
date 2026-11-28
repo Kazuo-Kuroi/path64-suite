@@ -652,8 +652,17 @@ C++11 and 24 C++14 tests.
   including stack and variadic alignment. Arithmetic uses paired integer
   operations and the bundled compiler-rt helpers, which the host C compiler
   builds for mode TI. The numeric-limits min, max and lowest regressions now
-  pass and are included in the reference checkpoint. The WHIRL bit-field
-  operations still need separate support for fields declared as `__int128`.
+  pass and are included in the reference checkpoint.
+- [x] **x86-64 psclang `__int128` bit-fields.** Signed and unsigned fields
+  support initialization, loads, assignments and updates. Accesses use the
+  bytes occupied by the field and preserve neighboring fields, including
+  fields packed across both 64-bit halves. The regression covers static and
+  automatic C initialization, C++ constructors and chained assignments, and
+  packed objects at a protected page boundary. Mixed Path64 and Clang calls
+  verified aggregate arguments and returns at O0 and O2.
+- [ ] Support C++ updates through conditional lvalues when the alternatives
+  have different bit widths or different offsets within a byte. Reading
+  either alternative already works.
 
 - [x] (Codex) **`<iterator>`:**
   * [x] (Codex) `begin`, `end` and C++14 const and reverse range access

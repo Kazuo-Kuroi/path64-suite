@@ -136,7 +136,9 @@ private:
   
   Result ConvertCompoundLiteralExpr(const clang::CompoundLiteralExpr *expr, Result dest);
   
-  Result ConvertConditionalOperator(const clang::ConditionalOperator *expr, Result dest, BOOL retv);
+  Result ConvertConditionalOperator(const clang::ConditionalOperator *expr, Result dest, BOOL retv,
+                                    bool read_bitfield = false);
+  Result ConvertWideBitFieldConditional(const clang::ConditionalOperator *expr, WN *condition);
   
   Result ConvertCStyleCastExpr(const clang::CStyleCastExpr *expr, Result dest);
   
@@ -280,6 +282,8 @@ private:
                                      bool increment, bool post, BOOL retv);
 #endif
   WN *Gen_compound_value(const clang::CompoundAssignOperator *expr, WN *lhs, WN *rhs);
+  Result SaveWideBitFieldBase(Result field, WN *block);
+  Result EmitWideBitFieldAssignment(Result field, WN *block, WN *value, RV kind);
   WN *Gen_wide_value(TY_IDX ty, WN *block, WN *low, WN *high);
   WN *Gen_wide_constant(TY_IDX ty, const llvm::APInt &bits);
   WN *Gen_wide_binary(clang::BinaryOperatorKind op, clang::QualType type,

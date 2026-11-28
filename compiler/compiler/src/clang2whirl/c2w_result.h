@@ -147,6 +147,9 @@ public:
   RK        Kind() const     { return (RK)_kind; }
   // get Result type
   TY_IDX    Ty() const       { return _ty;       }
+  FLD_HANDLE WideBitField(UINT64 &offset) const;
+  WN *BitFieldBase();
+  bool BitFieldIsVolatile(FLD_HANDLE field) const;
   // get Result field id
   UINT32    FieldId() const  { return _fld;      }
   // get Result WHIRL node

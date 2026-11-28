@@ -3,6 +3,7 @@
 #include "c2w_expr.h"
 #include "c2w_utils.h"
 #include "open64inc.h"
+#include <algorithm>
 
 using namespace clang;
 
@@ -23,13 +24,119 @@ static WN *Wide_word(ST *source, int offset) {
   return WN_Ldid(MTYPE_U8, offset, source, MTYPE_To_TY(MTYPE_U8));
 }
 
-WN *
-WhirlExprBuilder::Gen_wide_value(TY_IDX ty, WN *block, WN *low, WN *high) {
+static WN *Build_wide_value(TY_IDX ty, WN *block, WN *low, WN *high, SRCPOS pos) {
   ST *temp = Gen_Temp_Symbol(ty, ".wide.value");
   const TY_IDX word = MTYPE_To_TY(MTYPE_U8);
-  Append_wide_stmt(block, WN_Stid(MTYPE_U8, 0, temp, word, low), GetSrcPos());
-  Append_wide_stmt(block, WN_Stid(MTYPE_U8, 8, temp, word, high), GetSrcPos());
+  Append_wide_stmt(block, WN_Stid(MTYPE_U8, 0, temp, word, low), pos);
+  Append_wide_stmt(block, WN_Stid(MTYPE_U8, 8, temp, word, high), pos);
   return WGEN_CreateComma(MTYPE_M, block, WN_Ldid(MTYPE_M, 0, temp, ty));
+}
+
+WN *
+WhirlExprBuilder::Gen_wide_value(TY_IDX ty, WN *block, WN *low, WN *high) {
+  return Build_wide_value(ty, block, low, high, GetSrcPos());
+}
+
+static WN *Keep_in_preg(WN *block, TY_IDX type, WN *value, SRCPOS pos) {
+  WN *save = WGEN_StidTemp(type, value, ".bitfield");
+  Append_wide_stmt(block, save, pos);
+  return WN_Ldid(TY_mtype(type), WN_offset(save), WN_st(save), type);
+}
+
+static WN *Shift_left(WN *value, unsigned count) {
+  return count ? WN_Shl(MTYPE_U8, value, WN_Intconst(MTYPE_I4, count)) : value;
+}
+
+static WN *Shift_right(WN *value, unsigned count) {
+  return count ? WN_Lshr(MTYPE_U8, value, WN_Intconst(MTYPE_I4, count)) : value;
+}
+
+static WN *Mask_low_bits(WN *value, unsigned count) {
+  return count == 64 ? value :
+    WN_Band(MTYPE_U8, value, WN_Intconst(MTYPE_U8, (UINT64(1) << count) - 1));
+}
+
+static WN *Extend_bits(WN *value, unsigned count, bool sign) {
+  if (count == 64) return value;
+  if (!sign) return Mask_low_bits(value, count);
+  return WN_Ashr(MTYPE_I8, Shift_left(value, 64 - count), WN_Intconst(MTYPE_I4, 64 - count));
+}
+
+static WN *Bitfield_value(WN *block, FLD_HANDLE field, WN *low, WN *high, SRCPOS pos) {
+  const TY_IDX type = FLD_type(field);
+  const bool sign = strcmp(TY_name(type), "__int128") == 0;
+  const unsigned width = FLD_bsize(field);
+  if (width <= 64) {
+    low = Extend_bits(low, width, sign);
+    if (sign) {
+      low = Keep_in_preg(block, MTYPE_To_TY(MTYPE_I8), low, pos);
+      high = WN_Ashr(MTYPE_I8, WN_COPY_Tree(low), WN_Intconst(MTYPE_I4, 63));
+    } else {
+      high = WN_Intconst(MTYPE_U8, 0);
+    }
+  } else {
+    high = Extend_bits(high, width - 64, sign);
+  }
+  return Build_wide_value(type, block, low, high, pos);
+}
+
+WN *Load_wide_bitfield(WN *base, UINT64 offset, FLD_HANDLE field, bool is_volatile) {
+  WN *block = WN_CreateBlock();
+  TY_IDX byte = MTYPE_To_TY(MTYPE_U1);
+  if (is_volatile) Set_TY_is_volatile(byte);
+  base = Keep_in_preg(block, Make_Pointer_Type(byte), base, 0);
+  WN *words[] = {WN_Intconst(MTYPE_U8, 0), WN_Intconst(MTYPE_U8, 0)};
+  const unsigned width = FLD_bsize(field);
+  for (unsigned bit = 0; bit < width;) {
+    const unsigned position = FLD_bofst(field) + bit;
+    const unsigned shift = position % 8;
+    const unsigned count = std::min(8 - shift, width - bit);
+    WN *read = WN_Iload(MTYPE_U1, offset + position / 8, byte, WN_COPY_Tree(base));
+    WN *chunk = Mask_low_bits(Shift_right(WN_Int_Type_Conversion(read, MTYPE_U8), shift), count);
+    const bool crosses_word = bit < 64 && bit + count > 64;
+    if (crosses_word || is_volatile)
+      chunk = Keep_in_preg(block, MTYPE_To_TY(MTYPE_U8), chunk, 0);
+    if (crosses_word)
+      words[1] = Shift_right(WN_COPY_Tree(chunk), 64 - bit);
+    const unsigned word = bit / 64;
+    words[word] = WN_Bior(MTYPE_U8, words[word], Shift_left(chunk, bit % 64));
+    bit += count;
+  }
+  return Bitfield_value(block, field, words[0], words[1], 0);
+}
+
+WN *Store_wide_bitfield(WN *block, WN *base, UINT64 offset, FLD_HANDLE field,
+                        WN *value, bool is_volatile, SRCPOS pos, bool result,
+                        unsigned initialized_bytes) {
+  TY_IDX byte = MTYPE_To_TY(MTYPE_U1);
+  if (is_volatile) Set_TY_is_volatile(byte);
+  const TY_IDX byte_ptr = Make_Pointer_Type(byte);
+  base = Keep_in_preg(block, byte_ptr, base, pos);
+  ST *saved = Save_wide_operand(block, value, FLD_type(field), pos);
+  const unsigned width = FLD_bsize(field);
+  for (unsigned bit = 0; bit < width;) {
+    const unsigned position = FLD_bofst(field) + bit;
+    const unsigned byte_index = position / 8;
+    const unsigned shift = position % 8;
+    const unsigned count = std::min(8 - shift, width - bit);
+    WN *chunk = Shift_right(Wide_word(saved, bit / 64 * 8), bit % 64);
+    if (bit < 64 && bit + count > 64)
+      chunk = WN_Bior(MTYPE_U8, chunk, Shift_left(Wide_word(saved, 8), 64 - bit));
+    chunk = Shift_left(Mask_low_bits(chunk, count), shift);
+
+    if (count != 8 && byte_index < initialized_bytes) {
+      const UINT64 mask = ((1U << count) - 1) << shift;
+      WN *read = WN_Iload(MTYPE_U1, offset + byte_index, byte, WN_COPY_Tree(base));
+      WN *neighbours = WN_Band(MTYPE_U8, WN_Int_Type_Conversion(read, MTYPE_U8),
+                                WN_Intconst(MTYPE_U8, 255 ^ mask));
+      chunk = WN_Bior(MTYPE_U8, neighbours, chunk);
+    }
+    Append_wide_stmt(block, WN_Istore(MTYPE_U1, offset + byte_index, byte_ptr,
+                                      WN_COPY_Tree(base), chunk), pos);
+    bit += count;
+  }
+  return result ? Bitfield_value(block, field, Wide_word(saved, 0), Wide_word(saved, 8), pos)
+                : NULL;
 }
 
 WN *

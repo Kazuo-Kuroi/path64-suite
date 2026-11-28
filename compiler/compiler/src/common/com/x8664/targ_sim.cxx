@@ -187,6 +187,15 @@ INT Classify_Aggregate(const TY_IDX ty,
       FLD_ITER fld_iter = Make_fld_iter(TY_fld(ty));
       do {
         FLD_HANDLE fld(fld_iter);
+        if (FLD_is_bit_field(fld)) {
+          if (FLD_bsize(fld) != 0) {
+            const UINT64 bit = FLD_ofst(fld) * 8 + FLD_bofst(fld);
+            const UINT64 last = (bit + FLD_bsize(fld) - 1) / 64;
+            for (UINT64 slot = bit / 64; slot <= last && slot < size_in_dwords; ++slot)
+              classes[slot] = Merge_Classes(classes[slot], X86_64_INTEGER_CLASS);
+          }
+          continue;
+        }
         if (TY_size(FLD_type(fld)) == 0)
 	  continue;
         n = Classify_Aggregate(FLD_type(fld), subclasses);

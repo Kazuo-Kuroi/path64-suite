@@ -1114,9 +1114,21 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
       }
       WhirlStmtBuilder stmt_bldr(_builder);
       if (init_wn && OPERATOR_is_expression(WN_operator(init_wn))) {
-        init_wn = WN_Istore(mtype, 0, ptr_ty,
-                            dest.GetLValue(), init_wn);
-        WN_Set_Linenum(init_wn, srcpos);
+        if (I->isMemberInitializer() && I->getMember()->isBitField()) {
+          UINT64 offset = 0;
+          FLD_HANDLE field = dest.WideBitField(offset);
+          if (field.Is_Null()) {
+            init_wn = WN_Istore(MTYPE_BS, 0, this_ptr_ty,
+                                dest.BitFieldBase(), init_wn, field_id);
+          } else {
+            Store_wide_bitfield(blk, dest.BitFieldBase(), offset, field, init_wn,
+                                dest.BitFieldIsVolatile(field), srcpos, false);
+            init_wn = NULL;
+          }
+        } else {
+          init_wn = WN_Istore(mtype, 0, ptr_ty, dest.GetLValue(), init_wn);
+        }
+        if (init_wn) WN_Set_Linenum(init_wn, srcpos);
       }
       if (init_wn) {
         Is_True(OPERATOR_is_stmt(WN_operator(init_wn)), ("not stmt"));

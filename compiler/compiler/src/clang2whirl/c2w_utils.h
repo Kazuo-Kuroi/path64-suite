@@ -48,6 +48,12 @@ namespace wgen {
 
 // x86-64 uses a pair of integer eightbytes for the SysV ABI.
 bool Is_wide_integer(clang::QualType type);
+bool Is_wide_integer(TY_IDX type);
+bool Is_wide_bitfield(FLD_HANDLE field);
+WN *Load_wide_bitfield(WN *base, UINT64 offset, FLD_HANDLE field, bool is_volatile);
+WN *Store_wide_bitfield(WN *block, WN *base, UINT64 offset, FLD_HANDLE field,
+                        WN *value, bool is_volatile, SRCPOS pos, bool result,
+                        unsigned initialized_bytes = UINT_MAX);
 INITV_IDX Gen_wide_initv(const llvm::APInt &bits, INT repeat = 1);
 
 
@@ -137,7 +143,8 @@ void Mark_call_region(WN *wn);
 void Unmark_call_region();
 void Clear_call_region();
 void GenMstoreForString(WN *addr, WN *value, TY_IDX ty, UINT len, UINT off, SRCPOS spos);
-void AddBitfieldInitvForTree(INT64 val, FLD_HANDLE fld, INITV_IDX &last_initv, UINT64 &bytes);
+void AddBitfieldInitvForTree(const llvm::APInt &value, FLD_HANDLE field,
+                             INITV_IDX &last_initv, UINT64 &bytes);
 } // namespace wgen
 
 

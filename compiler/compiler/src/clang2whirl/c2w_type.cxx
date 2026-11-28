@@ -780,6 +780,8 @@ WhirlTypeBuilder::ConvertRecordType(const RecordType *type, BOOL incomplete, TY_
     FieldDecl *fld_decl = *iter;
     const Type *fld_type = fld_decl->getType().getCanonicalType().getTypePtr();
     TY_IDX ty = ConvertType(fld_type);
+    if (fld_decl->isBitField() && Is_wide_integer(ty) && fld_decl->getType().isVolatileQualified())
+      Set_TY_is_volatile(ty);
     long ofst = layout.getFieldOffset(field_index);
     fields.push_back(FieldLayoutInfo(fld_decl, ofst, ty));
     if (is_empty)
@@ -847,8 +849,9 @@ WhirlTypeBuilder::ConvertRecordType(const RecordType *type, BOOL incomplete, TY_
         Set_FLD_is_bit_field(fld);
         Set_FLD_bofst(fld, ofst%8);
         UINT bsize = fld_decl->getBitWidthValue(*ast_c);
-        if (bsize > MTYPE_bit_size(TY_mtype(ty)))
-          bsize = MTYPE_bit_size(TY_mtype(ty));
+        const unsigned value_bits = Is_wide_integer(ty) ? 128 : MTYPE_bit_size(TY_mtype(ty));
+        if (bsize > value_bits)
+          bsize = value_bits;
         Set_FLD_bsize(fld, bsize);
       }
       fld_type = fld_decl->getType().getCanonicalType().getTypePtr();

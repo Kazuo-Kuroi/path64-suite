@@ -519,7 +519,7 @@ WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat
              it != cxx_decl->bases_end(); ++it) {
           FLD_HANDLE fld(fld_iter);
           // add pad if needed
-          if (FLD_ofst(fld) - emitted > 0) {
+          if (FLD_ofst(fld) > emitted) {
             INITV_IDX pad_inv = New_INITV();
             INITV_Init_Pad(pad_inv, FLD_ofst(fld) - emitted);
             if (last_inv != INITV_IDX_ZERO)
@@ -550,7 +550,7 @@ WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat
            it != decl->field_end(); ++it) {
         FLD_HANDLE fld(fld_iter);
         // add pad if needed
-        if (FLD_ofst(fld) - emitted > 0) {
+        if (FLD_ofst(fld) > emitted) {
           INITV_IDX pad_inv = New_INITV();
           INITV_Init_Pad(pad_inv, FLD_ofst(fld) - emitted);
           if (last_inv != INITV_IDX_ZERO)
@@ -558,14 +558,13 @@ WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat
           last_inv = pad_inv;
           emitted = FLD_ofst(fld);
         }
-        if (TY_size(FLD_type(fld)) != 0) {
+        if (!(*it)->isUnnamedBitfield() && TY_size(FLD_type(fld)) != 0) {
           // add field
           const APValue fld_val = value->getStructField(idx);
           if (FLD_is_bit_field(fld)) {
             Is_True(fld_val.getKind() == APValue::ValueKind::Int,
               ("initialization value of bitfield expected to be integer"));
-            AddBitfieldInitvForTree(fld_val.getInt().getLimitedValue(),
-                                    fld, last_inv, emitted);
+            AddBitfieldInitvForTree(fld_val.getInt(), fld, last_inv, emitted);
           } else {
             INITV_IDX fld_inv = ConvertAPValue(it->getType(), &fld_val);
             Is_True(fld_inv != INITV_IDX_ZERO, ("zero initv"));
@@ -598,8 +597,29 @@ WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat
     {
       if (value->getUnionField() == NULL)
         return INITV_IDX_ZERO;
-      QualType fld_type = value->getUnionField()->getType();
-      inv = ConvertAPValue(fld_type, &value->getUnionValue(), repeat);
+      const FieldDecl *active = value->getUnionField();
+      QualType fld_type = active->getType();
+      if (active->isBitField()) {
+        const TY_IDX type_index = _builder->TB().ConvertType(type);
+        UINT32 id = 0;
+        UINT64 offset = 0;
+        FLD_HANDLE field = get_fld_and_offset(type_index,
+                              _builder->TB().GetFieldIDFromDecl(active), id, offset);
+        Is_True(offset == 0 && FLD_bsize(field), ("bad union bit-field initializer"));
+        inv = New_INITV();
+        INITV_IDX last = 0;
+        UINT64 emitted = 0;
+        const INITV_IDX first = INITV_Next_Idx();
+        AddBitfieldInitvForTree(value->getUnionValue().getInt(), field, last, emitted);
+        INITV_Init_Block(inv, first, repeat);
+        if (TY_size(type_index) > emitted) {
+          INITV_IDX padding = New_INITV();
+          INITV_Init_Pad(padding, TY_size(type_index) - emitted);
+          Set_INITV_next(last, padding);
+        }
+      } else {
+        inv = ConvertAPValue(fld_type, &value->getUnionValue(), repeat);
+      }
       break;
     }
   case APValue::ValueKind::MemberPointer:

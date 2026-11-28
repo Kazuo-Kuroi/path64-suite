@@ -125,8 +125,38 @@ Result::GetLValue() {
 // WN* Result::GetRValue
 // Get WHIRL node for Result as RValue
 // Array/arrow/deref not handled here. They are handled in ConvertToRValue
+FLD_HANDLE Result::WideBitField(UINT64 &offset) const {
+  if (!FieldId() || IsAddrOf()) return FLD_HANDLE();
+  TY_IDX record = Ty();
+  if (TY_kind(record) == KIND_POINTER) record = TY_pointed(record);
+  if (TY_kind(record) == KIND_ARRAY) record = TY_etype(record);
+  if (TY_kind(record) != KIND_STRUCT) return FLD_HANDLE();
+  UINT32 id = 0;
+  FLD_HANDLE field = get_fld_and_offset(record, FieldId(), id, offset);
+  return Is_wide_bitfield(field) ? field : FLD_HANDLE();
+}
+
+WN *Result::BitFieldBase() {
+  const UINT32 id = FieldId();
+  SetFieldId(0);
+  WN *base = GetLValue();
+  SetFieldId(id);
+  return base;
+}
+
+bool Result::BitFieldIsVolatile(FLD_HANDLE field) const {
+  TY_IDX record = Ty();
+  if (TY_kind(record) == KIND_POINTER) record = TY_pointed(record);
+  return TY_is_volatile(record) || TY_is_volatile(FLD_type(field));
+}
+
 WN*
 Result::GetRValue() {
+  UINT64 wide_offset = 0;
+  FLD_HANDLE wide_field = WideBitField(wide_offset);
+  if (!wide_field.Is_Null())
+    return Load_wide_bitfield(BitFieldBase(), wide_offset, wide_field,
+                              BitFieldIsVolatile(wide_field));
   if (isNode()) {
     WN* wn = Node();
     // copy node is necessary
@@ -204,6 +234,15 @@ Result::GetRValue() {
 // Handle array/arrow/deref in this function
 Result
 Result::ConvertToRValue(TY_IDX rty) {
+  UINT64 wide_offset = 0;
+  FLD_HANDLE wide_field = WideBitField(wide_offset);
+  if (!wide_field.Is_Null()) {
+    Result value = Result::nwNode(Load_wide_bitfield(BitFieldBase(), wide_offset, wide_field,
+                                                     BitFieldIsVolatile(wide_field) ||
+                                                     TY_is_volatile(rty)), rty);
+    value.SetRValue();
+    return value;
+  }
   WN* ret = NULL;
   if (isNode()) {
     if (!IsRValue() ||

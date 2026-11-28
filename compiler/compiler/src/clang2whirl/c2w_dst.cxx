@@ -31,6 +31,7 @@
 #include "c2w_dst.h"
 #include "c2w_builder.h"
 #include "c2w_tracer.h"
+#include "c2w_utils.h"
 
 // clang header files
 #include "clanginc.h"
@@ -49,6 +50,7 @@ using namespace clang;
 #include "c2w_version.h"
 
 // stdc++
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -596,17 +598,21 @@ WhirlDstBuilder::CreateDstForRecordType(const RecordType *type) {
       unsigned width = f->getBitWidthValue(*ctx);
       if (width == 0)
         continue;
-      // As wgen's DST_enter_normal_field: the container is the field's
-      // type, at the alignment boundary at or before the field; the bit
-      // offset counts from the container's most significant bit.
       UINT64 tsize = ctx->getTypeSize(ftype) / 8;
-      UINT64 align = ctx->getTypeAlign(ftype) / 8;
-      if (align == 0)
-        align = 1;
-      UINT64 byteoff = bitoff / 8;
-      UINT64 container = byteoff - byteoff % align;
-      while (container * 8 + tsize * 8 < bitoff + width)
-        container += align;   // a field that crosses its boundary (packed)
+      const UINT64 byteoff = bitoff / 8;
+      UINT64 container = byteoff;
+      if (Is_wide_integer(ftype)) {
+        // A packed 128-bit value starting mid-byte occupies 17 bytes.
+        // Describe the bytes that contain it with a nonnegative bit offset.
+        width = std::min(width, 128U);
+        tsize = (bitoff % 8 + width + 7) / 8;
+      } else {
+        // Use the field's aligned storage unit, as in wgen.
+        const UINT64 align = std::max<UINT64>(1, ctx->getTypeAlign(ftype) / 8);
+        container -= byteoff % align;
+        while (container * 8 + tsize * 8 < bitoff + width)
+          container += align;
+      }
       UINT64 into = bitoff - container * 8;
       if (Target_Is_Little_Endian)
         into = tsize * 8 - into - width;

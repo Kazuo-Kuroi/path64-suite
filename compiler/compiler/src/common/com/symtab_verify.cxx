@@ -603,7 +603,10 @@ void INITV::Verify(UINT) const
 void FLD::Verify (UINT64 record_size) const
 {
 #ifdef Is_True_On
-  const  int FLD_BIT_FIELD_SIZE   = 64;
+  // clang2whirl lowers wide integer bit-fields before the backend sees
+  // them. Keep the full width here for layout and ABI classification.
+  const int FLD_BIT_FIELD_SIZE = TY_kind(type) == KIND_STRUCT && TY_size(type) == 16
+                               ? 128 : 64;
   const  int FLD_BIT_OFFSET_SIZE = 64;
   static char msg[] = "Invalid entry for FLD Field: (%s)"; 
 

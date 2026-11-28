@@ -45,6 +45,15 @@ bool Is_wide_integer(clang::QualType type) {
 #endif
 }
 
+bool Is_wide_integer(TY_IDX type) {
+  return TY_kind(type) == KIND_STRUCT && TY_mtype(type) == MTYPE_M && TY_size(type) == 16 &&
+         (strcmp(TY_name(type), "__int128") == 0 || strcmp(TY_name(type), "__uint128") == 0);
+}
+
+bool Is_wide_bitfield(FLD_HANDLE field) {
+  return !field.Is_Null() && FLD_is_bit_field(field) && Is_wide_integer(FLD_type(field));
+}
+
 INITV_IDX Gen_wide_initv(const llvm::APInt &bits, INT repeat) {
   INITV_IDX block = New_INITV();
   INITV_IDX low = New_INITV();
@@ -478,9 +487,7 @@ WN *
 Gen_null_const(TY_IDX ty_idx) {
   TCON tcon;
   TYPE_ID mtype = TY_mtype(ty_idx);
-  if (mtype == MTYPE_M && TY_kind(ty_idx) == KIND_STRUCT && TY_size(ty_idx) == 16 &&
-      (strcmp(TY_name(ty_idx), "__int128") == 0 ||
-       strcmp(TY_name(ty_idx), "__uint128") == 0)) {
+  if (Is_wide_integer(ty_idx)) {
     ST *temp = Gen_Temp_Symbol(ty_idx, ".wide.zero");
     WN *block = WN_CreateBlock();
     const TY_IDX word = MTYPE_To_TY(MTYPE_U8);
@@ -932,84 +939,44 @@ GenMstoreForString(WN *addr, WN *value, TY_IDX ty, UINT len, UINT off, SRCPOS sp
 
 // buffer for simulating the initialized memory unit;
 // it is managed independent of host's endianness
-class INITBUF {
-public:
-  UINT64 ival;
-
-  INITBUF(void) {}
-  INITBUF(UINT64 i): ival(i) {}
-  ~INITBUF(void) {}
-  mUINT8 NthByte(INT i) { // i must be from 0 to 7
-    INT rshft_amt = (!Target_Is_Little_Endian) ? 7-i : i;
-    return (ival >> (rshft_amt * 8)) & 0xff;
-  }
-};
-
 // at entry, assumes that in the current struct, initv for "bytes" bytes have
 // been generated; at exit, "bytes" will be updated with the additional
 // bytes that this invocation generates.
 void
-AddBitfieldInitvForTree(INT64 val, FLD_HANDLE fld,
-                        INITV_IDX &last_initv, UINT64 &bytes) {
-#if 0
-  Is_True(init_val.isIntConst(),
-          ("initialization value of bitfield expected to be integer"));
-#endif
-  INT bofst = FLD_bofst(fld);
-  INT bsize = FLD_bsize(fld);
-  if (bsize == 0)
-    return;
+AddBitfieldInitvForTree(const llvm::APInt &value, FLD_HANDLE field,
+                       INITV_IDX &last_initv, UINT64 &bytes) {
+  const unsigned width = FLD_bsize(field);
+  if (!width) return;
+  const unsigned bit = FLD_bofst(field);
+  const unsigned count = (bit + width + 7) / 8;
+  const bool little = Target_Is_Little_Endian;
+  const unsigned shift = little ? bit : count * 8 - bit - width;
+  const auto representation = value.zextOrTrunc(width).zextOrTrunc(count * 8).shl(shift);
+  Is_True(bytes >= FLD_ofst(field), ("missing bit-field initializer padding"));
+  const auto overlap = bytes - FLD_ofst(field);
+  Is_True(overlap <= 1 && overlap <= count, ("overlapping bit-field initializers"));
 
-//  INITBUF ib(init_val.IntConst());
-  INITBUF ib(val);
-  // truncate ival according to the bitfield size and leave it left-justified
-  ib.ival = ib.ival << (64 - bsize);
-  // shift the value back right to the precise position within INITBUF
-  if (!Target_Is_Little_Endian)
-    ib.ival = ib.ival >> bofst;
-  else
-    ib.ival = ib.ival >> (64 - bofst - bsize);
-
-  // find number of bytes to output
-  INT num_of_bytes = ((bofst + bsize - 1) >> 3) + 1;
-  // find number of bytes that have been output with previous bitfields
-  INT bytes_out = bytes - FLD_ofst(fld);
-  INT i;
-  if (bytes_out > 0) {
-    // verify that, other than the last output byte, the earlier bytes in
-    // ib are all 0
-    for (i = 0; i < bytes_out - 1; i++)
-      Is_True(ib.NthByte(i) == 0,
-              ("processing error in AddBitfieldInitvForTree"));
-    if (ib.NthByte(bytes_out-1) != 0) {// merge and change last_initv
-      if (INITV_kind(last_initv) == INITVKIND_VAL) {
-        TCON &tc = INITV_tc_val(last_initv);
-        mUINT8 last_ival = TCON_k0(tc);
-        tc.vals.k0 = last_ival | ib.NthByte(bytes_out-1);
-      }
-      else { // need to create a new TCON
-        if (INITV_kind(last_initv) == INITVKIND_ONE)
-          INITV_Init_Integer(last_initv, MTYPE_I1,
-                             1 | ib.NthByte(bytes_out-1));
-        else {
-          Is_True(INITV_kind(last_initv) == INITVKIND_ZERO,
-                  ("processing error in static bit field initialization"));
-          INITV_Init_Integer(last_initv, MTYPE_I1,
-                             ib.NthByte(bytes_out-1));
-        }
-      }
+  for (unsigned i = 0; i < count; ++i) {
+    const unsigned index = little ? i : count - 1 - i;
+    unsigned byte = representation.lshr(index * 8).zextOrTrunc(8).getZExtValue();
+    if (i < overlap) {
+      if (!byte) continue;
+      const auto kind = INITV_kind(last_initv);
+      Is_True(kind == INITVKIND_VAL || kind == INITVKIND_ONE || kind == INITVKIND_ZERO,
+              ("bad adjacent bit-field initializer"));
+      if (kind == INITVKIND_VAL)
+        byte |= static_cast<unsigned char>(TCON_k0(INITV_tc_val(last_initv)));
+      else if (kind == INITVKIND_ONE)
+        byte |= 1;
+      INITV_Init_Integer(last_initv, MTYPE_U1, byte);
+    } else {
+      INITV_IDX cur = New_INITV();
+      INITV_Init_Integer(cur, MTYPE_U1, byte);
+      if (last_initv) Set_INITV_next(last_initv, cur);
+      last_initv = cur;
+      ++bytes;
     }
   }
-  // output the remaining bytes
-  for (i = bytes_out; i < num_of_bytes; i++) {
-    INITV_IDX cur = New_INITV();
-    INITV_Init_Integer(cur, MTYPE_I1, ib.NthByte(i));
-    if (last_initv != 0) {
-      Set_INITV_next(last_initv, cur);
-    }
-    last_initv = cur;
-  }
-  bytes += num_of_bytes - bytes_out;
 }
 
 }
