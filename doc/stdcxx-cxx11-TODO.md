@@ -237,6 +237,11 @@ locale requirements passed when run directly. An additional glibc smoke
 test matched Czech `ch` in narrow and wide patterns and exercised a
 10,000-character range match in the English UTF-8 locale.
 
+Flat sequences and alternations now compile with balanced trees while
+preserving pattern order. This keeps long, shallow patterns within the
+compiler's nesting limit. The regression covers a 6,000-character
+literal, more than 3,000 alternatives, and first-match and capture order.
+
 ### Random numerical follow-up
 
 For shapes below one, gamma sampling now recombines its factors in the
@@ -1125,6 +1130,8 @@ in C++14 at both optimization levels.
   using stdcxx and glibc locale data.
 - [x] (Codex) Reject out-of-range ECMAScript Unicode escapes and malformed
   bracket class names.
+- [x] (Codex) Compile long flat sequences and alternations within the
+  existing pattern and program size bounds.
 - [ ] Continue regex grammar and resource-limit coverage. The reference
   exact-message check still differs because diagnostic wording is
   implementation-defined.

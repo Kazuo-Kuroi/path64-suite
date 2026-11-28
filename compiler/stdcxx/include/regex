@@ -634,20 +634,30 @@ template<class _C,class _T> struct __program {
         if (!grammar() && peek('?')) { ++at; n.lazy=true; }
         return put(n);
     }
+    int join_parts(__kind kind,const vector<int>& parts,size_t first,size_t last) {
+        if (last-first==1) return parts[first];
+        // Split flat sequences and alternatives without changing their order.
+        const size_t middle=first+(last-first)/2;
+        const int left=join_parts(kind,parts,first,middle);
+        const int right=join_parts(kind,parts,middle,last);
+        return join(kind,left,right);
+    }
     int sequence() {
-        int result=put(__node());
+        vector<int> parts(1,put(__node()));
         bool first=true;
         while (at<pattern.size() && !group_or_interval(')') && !alternative()) {
             const int part=piece(first);
-            result=join(__cat,result,part);
+            parts.push_back(part);
             first=first && basic_grammar() && ast[part].kind==__bol;
         }
-        return result;
+        return join_parts(__cat,parts,0,parts.size());
     }
     int expression() {
-        int result=sequence();
-        while (alternative()) { ++at; result=join(__alt,result,sequence()); }
-        return result;
+        const int first=sequence();
+        if (!alternative()) return first;
+        vector<int> parts(1,first);
+        do { ++at; parts.push_back(sequence()); } while (alternative());
+        return join_parts(__alt,parts,0,parts.size());
     }
     void patch(const vector<int>& list,int target) {
         for (size_t i=0;i<list.size();++i) { int slot=list[i]; if (slot&1) code[slot/2].right=target; else code[slot/2].left=target; }

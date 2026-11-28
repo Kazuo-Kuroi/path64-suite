@@ -59,6 +59,15 @@ int main() {
     assert(std::regex_match(long_run,std::regex("a*")));
     assert(std::regex_match(long_run,std::regex("[ab]{500000}")));
     assert(std::regex_search(long_run.c_str(),m,std::regex("a*?")) && m.length()==0);
+    const std::string flat(6000,'a');
+    assert(std::regex_match(flat,std::regex(flat)));
+    std::string alternatives="(a)|(ab)|";
+    for (int i=0;i<3000;++i) alternatives+="x|";
+    alternatives+="z";
+    std::regex flat_alternation(alternatives);
+    assert(std::regex_search("ab",m,flat_alternation) && m.str()=="a" && m[1].matched);
+    assert(std::regex_match("ab",m,flat_alternation) && m[2].matched);
+    assert(std::regex_match("z",flat_alternation));
     const std::string with_tail=long_run+"b";
     assert(std::regex_search(with_tail.c_str(),m,std::regex("^a*?b$")) && m.length()==500001);
     assert(!std::regex_match(long_run,std::regex("a*b")));
