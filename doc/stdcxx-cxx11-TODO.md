@@ -439,22 +439,15 @@ excluded from each denominator. `PR31384` is the sole remaining run failure.
 
 These fail with psclang and pass with `--host`. Reduce each one to a small
 test without the library before fixing it in clang2whirl.
-- [ ] **Template static constexpr data member read through an object.**
-  The executable reads address zero with psclang on Linux x86-64 in C++11
-  and C++14 at O0 and O2. Host Clang passes. The gamma test uses a
-  constexpr function for the draw count. This reduction needs no headers.
-
-  ```cpp
-  template<class T> struct engine {
-      static constexpr unsigned calls = sizeof(T);
-  };
-  template<class T> unsigned measure() {
-      engine<T> e;
-      return 3 * e.calls;
-  }
-  int main() { return measure<double>() != 3 * sizeof(double); }
-  ```
-
+- [x] **Scalar static constexpr member read through an object.**
+  psclang previously emitted a load from an undefined weak symbol when a
+  templated member was read through an object. The value conversion now
+  folds integral and floating-point static constants, as well as ordinary
+  pointers to objects, functions, and string literals. Object expressions
+  still run for their side effects, including when naming an enumerator.
+  Address-taking still uses the member's definition. The regression covers
+  conditional evaluation, volatile static storage, and 128-bit values.
+  `compiler-static-constexpr-member.pass.cpp`.
 - [x] **Copying an empty class with an empty base.** The trivial copy (or
   value-initialization) stored one byte at the shared address, overwriting
   a subobject there (a stateful allocator next to `std::less` in `std::set`).

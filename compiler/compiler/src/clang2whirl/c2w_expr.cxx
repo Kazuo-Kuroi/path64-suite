@@ -4749,37 +4749,76 @@ WhirlExprBuilder::ConvertCastExpr(const CastExpr *expr, Result dest) {
   case CK_NoOp:
     return ConvertExpr(sub, dest);
 
-  case CK_LValueToRValue:
-    // Integral static members used as values need no out-of-class storage.
-    // Do not turn these reads into references to an undefined weak symbol.
-    if (const DeclRefExpr *ref = dyn_cast<DeclRefExpr>(sub->IgnoreParens())) {
-      if (const VarDecl *var = dyn_cast<VarDecl>(ref->getDecl())) {
-        const bool static_value = var->isStaticDataMember() &&
-            var->getType().isConstQualified() && !var->getType().isVolatileQualified() &&
-            var->getType()->isIntegralOrEnumerationType();
-        // Path64: C++14 may omit an enclosing integral constant from the
-        // capture list. Fold its value at the lvalue-to-rvalue conversion,
-        // preserving genuine lvalues, captured fields and local addresses.
-        const FunctionDecl *current = dyn_cast<FunctionDecl>(_builder->Scope().CurrentDecl());
-        const bool uncaptured_value = _builder->LambdaHelper().IsInLambdaBody() &&
-            current && var->hasLocalStorage() && var->getDeclContext() != current &&
-            !_builder->LambdaHelper().GetCapFld(var) &&
-            var->getType()->isIntegralOrEnumerationType() &&
-            var->isUsableInConstantExpressions(*_builder->Context());
-        if (static_value || uncaptured_value) {
-          llvm::APSInt value;
-          if (evaluateAsInt(expr, value, _builder->Context()) &&
-              (!uncaptured_value || value.getBitWidth() <= 64)) {
-            TY_IDX type = _builder->TB().ConvertType(expr->getType());
-            if (Is_wide_integer(expr->getType()))
-              return Result::nwNode(Gen_wide_constant(type, value), type);
-            return Result::nwIntConst(value.isSigned() ? value.getSExtValue()
-                                      : (INT64)value.getZExtValue(), type);
+  case CK_LValueToRValue: {
+    const Expr *operand = sub->IgnoreParens();
+    const MemberExpr *member = dyn_cast<MemberExpr>(operand);
+    const ValueDecl *decl = member ? member->getMemberDecl() : nullptr;
+    if (const DeclRefExpr *ref = dyn_cast<DeclRefExpr>(operand))
+      decl = ref->getDecl();
+    if (const VarDecl *var = dyn_cast_or_null<VarDecl>(decl)) {
+      const QualType value_type = expr->getType();
+      const bool static_value = var->isStaticDataMember() &&
+          var->isUsableInConstantExpressions(*_builder->Context()) &&
+          (value_type->isIntegralOrEnumerationType() ||
+           value_type->isRealFloatingType() || value_type->isPointerType());
+      // C++14 can omit a read of an enclosing integral constant from the
+      // capture list. Keep genuine lvalues and captured fields on the load path.
+      const FunctionDecl *current = dyn_cast<FunctionDecl>(_builder->Scope().CurrentDecl());
+      const bool uncaptured_value = !member && _builder->LambdaHelper().IsInLambdaBody() &&
+          current && var->hasLocalStorage() && var->getDeclContext() != current &&
+          !_builder->LambdaHelper().GetCapFld(var) && value_type->isIntegralOrEnumerationType() &&
+          var->isUsableInConstantExpressions(*_builder->Context());
+      if (static_value || uncaptured_value) {
+        Expr::EvalResult folded;
+        if (expr->EvaluateAsRValue(folded, *_builder->Context()) &&
+            (member || !folded.HasSideEffects)) {
+          const APValue &value = folded.Val;
+          Result result = Result::nwNone();
+          if (value.isInt()) {
+            const llvm::APSInt &bits = value.getInt();
+            TY_IDX type = _builder->TB().ConvertType(value_type);
+            if (Is_wide_integer(value_type) && !uncaptured_value)
+              result = Result::nwNode(Gen_wide_constant(type, bits), type);
+            else if (bits.getBitWidth() <= 64)
+              result = Result::nwIntConst(bits.isSigned() ? bits.getSExtValue()
+                                                           : (INT64)bits.getZExtValue(), type);
+          } else if (value.isFloat()) {
+            TY_IDX type = _builder->TB().ConvertType(value_type);
+            result = Result::nwTcon(Convert_float_to_tcon(type, value.getFloat()), type);
+          } else if (value.isLValue() && value_type->isPointerType()) {
+            const APValue::LValueBase base = value.getLValueBase();
+            const INT64 offset = value.getLValueOffset().getQuantity();
+            TY_IDX type = _builder->TB().ConvertType(value_type);
+            if (!base) {
+              result = Result::nwIntConst(offset, type);
+            } else {
+              ST_IDX symbol = ST_IDX_ZERO;
+              if (const ValueDecl *target = base.dyn_cast<const ValueDecl *>()) {
+                if (isa<FunctionDecl>(target) || isa<VarDecl>(target))
+                  symbol = _builder->Get_decl_st(target);
+              } else if (const StringLiteral *literal =
+                             dyn_cast_or_null<StringLiteral>(base.dyn_cast<const Expr *>())) {
+                symbol = WN_st_idx(ConvertStringLiteral(literal).Node());
+              }
+              if (symbol != ST_IDX_ZERO) {
+                Set_ST_addr_saved(ST_ptr(symbol));
+                WN *address = WN_CreateLda(OPR_LDA, Pointer_Mtype, MTYPE_V,
+                                          offset, type, symbol);
+                result = Result::nwNode(address, type);
+              }
+            }
+          }
+          if (!result.isNone()) {
+            // Even when the member value is constant, evaluate its object.
+            if (member)
+              ConvertToNode(member->getBase(), Result::nwNone(), FALSE);
+            return result;
           }
         }
       }
     }
     return ConvertLValueToRValue(sub);
+  }
 
   case CK_UncheckedDerivedToBase:
   case CK_DerivedToBase:
@@ -5584,6 +5623,7 @@ WhirlExprBuilder::ConvertMemberExpr(const MemberExpr *expr, BOOL retv) {
 
   EnumConstantDecl *enum_decl = dyn_cast<EnumConstantDecl>(decl);
   if (enum_decl) {
+    ConvertToNode(base, Result::nwNone(), FALSE);
     llvm::APSInt val = enum_decl->getInitVal();
     TY_IDX ty = _builder->TB().ConvertType(expr->getType());
     WN *ret = WN_Intconst(Mtype_comparison(TY_mtype(ty)),
@@ -5593,8 +5633,7 @@ WhirlExprBuilder::ConvertMemberExpr(const MemberExpr *expr, BOOL retv) {
 
   VarDecl *var_decl = dyn_cast<VarDecl>(decl);
   if (var_decl) {
-    // call ctor if exist
-    ConvertExpr(base);
+    ConvertToNode(base, Result::nwNone(), FALSE);
     TY_IDX mem_ty = _builder->TB().ConvertType(decl->getType());
     ST_IDX st = _builder->Get_var_st(var_decl);
     Is_True(st != ST_IDX_ZERO, ("bad st"));
