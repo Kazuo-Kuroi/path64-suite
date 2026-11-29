@@ -55,6 +55,7 @@ class WhirlExprBuilder {
 private:
   // pointer to WhirlBuilder
   WhirlBuilder *_builder;
+  bool _defer_constructor_regions;
 
 public:
   WN *Gen_wide_case_test(clang::QualType type, WN *index, const clang::CaseStmt *entry);
@@ -64,7 +65,7 @@ public:
   static void InitializeBuiltinTable();
 
   // constructor to convert expr into return value
-  WhirlExprBuilder(WhirlBuilder *builder) : _builder(builder) { }
+  WhirlExprBuilder(WhirlBuilder *builder) : _builder(builder), _defer_constructor_regions(false) { }
 
   // destructor
   ~WhirlExprBuilder() { }
@@ -79,6 +80,11 @@ private:
   Result EmitAssignNode(Result lhs, Result rhs, TY_IDX ty, RV rv);
 
   Result EmitArrayInitialization(const clang::InitListExpr *expr, Result dest, UINT current_offset = 0);
+
+  void EmitNewArrayInitializer(const clang::Expr *init, ST *next, SRCPOS spos);
+  void EmitNewArrayList(const clang::InitListExpr *list, WN *count, ST *next, SRCPOS spos);
+  WN *NewClassArrayCleanup(const clang::CXXNewExpr *expr, clang::QualType element,
+                          ST *array, ST *next, WN *allocation, INT64 cookie, SRCPOS spos);
 
   Result EmitRecordInitialization(const clang::InitListExpr *expr, Result dest, UINT current_offset = 0);
   

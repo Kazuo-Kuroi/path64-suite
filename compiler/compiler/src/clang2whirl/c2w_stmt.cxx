@@ -161,35 +161,38 @@ DTOR_COPY_STACK dtor_for_copy_ctor_stack;
 static bool constructor_cleanup_context;
 static DTOR_ST_VECTOR constructor_cleanups;
 static std::map<ST_IDX, WN*> constructor_destructors;
-struct StaticGuardCleanup {
-  ST_IDX guard;
+struct ExpressionCleanup {
+  ST_IDX key;
   size_t local_depth, temporary_depth;
   int scope;
 };
-static std::vector<StaticGuardCleanup> static_guard_cleanups;
-class StaticGuardScope {
-  ST_IDX guard;
-public:
-  StaticGuardScope(ST_IDX value, SRCPOS spos) : guard(value) {
-    if (!guard) return;
-    StaticGuardCleanup cleanup={guard,dtor_call_stack.size(),dtor_for_copy_ctor_stack.size(),scope_cleanup_i};
-    static_guard_cleanups.push_back(cleanup);
-    constructor_destructors[guard]=wgen::Emit_guard_abort(guard,spos);
-  }
-  ~StaticGuardScope() {
-    if (!guard) return;
-    Is_True(!static_guard_cleanups.empty() && static_guard_cleanups.back().guard==guard,
-            ("unbalanced static initializer cleanup"));
-    static_guard_cleanups.pop_back();
-  }
-};
+static std::vector<ExpressionCleanup> expression_cleanups;
 
-// Preserve cleanup ordering around the initializer: its own locals/temporaries,
-// then abort, then the enclosing function's locals and constructor subobjects.
-static bool Append_static_guard_cleanups(DTOR_ST_VECTOR *cleanups, int target_scope) {
-  std::vector<StaticGuardCleanup> guards;
-  for (const StaticGuardCleanup& guard:static_guard_cleanups)
-    if (guard.scope>=target_scope) guards.push_back(guard);
+ExpressionCleanupScope::ExpressionCleanupScope(ST_IDX key, WN *cleanup) : _key(key) {
+  if (!_key) return;
+  ExpressionCleanup entry = {_key, dtor_call_stack.size(),
+                             dtor_for_copy_ctor_stack.size(), scope_cleanup_i};
+  expression_cleanups.push_back(entry);
+  constructor_destructors[_key] = cleanup;
+}
+
+ExpressionCleanupScope::~ExpressionCleanupScope() {
+  if (!_key) return;
+  Is_True(!expression_cleanups.empty() && expression_cleanups.back().key == _key,
+          ("unbalanced expression cleanup"));
+  expression_cleanups.pop_back();
+}
+
+size_t Temporary_cleanup_depth() {
+  return dtor_for_copy_ctor_stack.size();
+}
+
+// Finish initializer temporaries first, then release its storage or guard,
+// then unwind the enclosing expression and scope.
+static bool Append_expression_cleanups(DTOR_ST_VECTOR *cleanups, int target_scope) {
+  std::vector<ExpressionCleanup> guards;
+  for (const ExpressionCleanup& entry : expression_cleanups)
+    if (entry.scope >= target_scope) guards.push_back(entry);
   if (guards.empty()) return false;
   std::map<ST_IDX,size_t> levels;
   DTOR_CALL_STACK locals=dtor_call_stack;
@@ -211,7 +214,7 @@ static bool Append_static_guard_cleanups(DTOR_ST_VECTOR *cleanups, int target_sc
   for (size_t level=guards.size();level;--level) {
     for (const DTOR_ST_PAIR& cleanup:previous)
       if (levels[cleanup.second]==level) cleanups->push_back(cleanup);
-    cleanups->push_back(DTOR_ST_PAIR(QualType(),guards[level-1].guard));
+    cleanups->push_back(DTOR_ST_PAIR(QualType(),guards[level-1].key));
   }
   for (const DTOR_ST_PAIR& cleanup:previous)
     if (!levels[cleanup.second]) cleanups->push_back(cleanup);
@@ -219,7 +222,7 @@ static bool Append_static_guard_cleanups(DTOR_ST_VECTOR *cleanups, int target_sc
 }
 
 void Begin_constructor_cleanups(bool active) {
-  static_guard_cleanups.clear();
+  expression_cleanups.clear();
   constructor_cleanup_context = active;
   constructor_cleanups.clear();
   constructor_destructors.clear();
@@ -1218,7 +1221,7 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
     return New_eh_cleanup_entry(NULL, cleanups, 0);
   }
 
-  if (scope_cleanup_i == -1 && !constructor_cleanup_context && static_guard_cleanups.empty())
+  if (scope_cleanup_i == -1 && !constructor_cleanup_context && expression_cleanups.empty())
   {
     iv = New_INITV();
     INITV_Set_ZERO(Initv_Table[iv], MTYPE_U4, 1);
@@ -1253,8 +1256,8 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
         continue;
       }
       if (item.second.second) {
-        if (is_dtor_or_ctor_call && (static_guard_cleanups.empty() ||
-            may_cleanup.size()>static_guard_cleanups.back().local_depth)) {
+        if (is_dtor_or_ctor_call && (expression_cleanups.empty() ||
+            may_cleanup.size()>expression_cleanups.back().local_depth)) {
           if (pop_current_decl)
             cleanups->push_back(item.second);
           else
@@ -1288,7 +1291,7 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
         WN *cleanup_call = WN_operator(wn) == OPR_CALL ? wn : FindCallWn(wn);
         if (cleanup_call && WN_operator(cleanup_call) == OPR_CALL &&
             (strcmp(ST_name(WN_st(cleanup_call)), "__cxa_throw") ||
-             !static_guard_cleanups.empty())) {
+             !expression_cleanups.empty())) {
           cleanups->push_back(item);
           may_cleanup.pop();
           continue;
@@ -1327,7 +1330,7 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
   {
     Append_constructor_cleanups(cleanups);
   }
-  bool guarded=Append_static_guard_cleanups(cleanups,scope_index);
+  bool guarded=Append_expression_cleanups(cleanups,scope_index);
   if (!t || !isa<CXXTryStmt>(t) || scope_index<0) {
     if (cleanups->empty() && (!t || !isa<CXXCatchStmt>(t)))
     {
@@ -1553,7 +1556,7 @@ WhirlStmtBuilder::Pop_scope_and_do_cleanups (void)
   }
 }
 
-void WhirlStmtBuilder::Append_constructor_initializer(WN *body, WN *block) {
+void WhirlStmtBuilder::Append_eh_statements(WN *body, WN *block) {
   if (emit_exceptions && FindCallWn(block))
     SetEHRegionForCall(body, block);
   else if (!WN_block_empty(block))
@@ -1849,7 +1852,7 @@ Get_cleanup_info(DTOR_ST_VECTOR *cleanups, LABEL_IDX *goto_idx)
       }
     }
     if (isa<CXXTryStmt>(scope_cleanup_stack[i].stmt)) {
-      Append_static_guard_cleanups(cleanups,i);
+      Append_expression_cleanups(cleanups,i);
       *goto_idx = scope_cleanup_stack[i].cmp_idx;
       return false;
     }
@@ -1858,7 +1861,7 @@ Get_cleanup_info(DTOR_ST_VECTOR *cleanups, LABEL_IDX *goto_idx)
   if (!processing_handler)
   {
     Append_constructor_cleanups(cleanups);
-    Append_static_guard_cleanups(cleanups,-1);
+    Append_expression_cleanups(cleanups,-1);
     *goto_idx = 0;
     return true;
   }
@@ -2590,7 +2593,8 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
     STR_IDX guard_name=_builder->DeclBuilder().ConvertName(decl,name,true);
     initializer_guard=Create_guard_symbol(guard_name,spos,idx);
   }
-  StaticGuardScope initializer_cleanup(initializer_guard,spos);
+  ExpressionCleanupScope initializer_cleanup(initializer_guard,
+    initializer_guard ? wgen::Emit_guard_abort(initializer_guard, spos) : NULL);
   if (isStaticLocal && ST_is_initialized(ST_ptr(idx)) &&
       _builder->Context()->getAsConstantArrayType(decl->getType())) {
     int count = 0;

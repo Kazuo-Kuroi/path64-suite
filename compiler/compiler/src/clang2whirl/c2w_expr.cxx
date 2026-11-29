@@ -2543,6 +2543,134 @@ static INT64 ArrayCookiePrefix(ASTContext &context, QualType element) {
   return element_align > count_size ? element_align : count_size;
 }
 
+// NEXT always points one past the completed elements, including when an
+// initializer throws halfway through a multidimensional row.
+void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPOS spos) {
+  ASTContext &context = *_builder->Context();
+  const QualType type = init->getType();
+  if (const ConstantArrayType *row = context.getAsConstantArrayType(type)) {
+    if (const InitListExpr *list = dyn_cast<InitListExpr>(init)) {
+      const TYPE_ID count_type = _builder->TB().GetUIntPtrMType();
+      EmitNewArrayList(list, WN_Intconst(count_type, row->getSize().getZExtValue()), next, spos);
+      return;
+    }
+  }
+
+  const size_t depth = Temporary_cleanup_depth();
+  WN *part = WhirlBlockUtil::nwBlock();
+  TY_IDX ty = _builder->TB().ConvertType(type);
+  TY_IDX ptr_ty = Make_Pointer_Type(ty);
+  Result dest = Result::nwNode(WN_Ldid(Pointer_Mtype, 0, next, ptr_ty), ptr_ty);
+  const bool defer = _defer_constructor_regions;
+  // Snapshot the regions in evaluation order, including constructor arguments.
+  _defer_constructor_regions = true;
+  Result value = ConvertExpr(init, dest);
+  _defer_constructor_regions = defer;
+  // In-place initialization may have marked the address node as used.
+  if (!value.isNone() && !(value.isNode() && value.Node() == dest.Node())) {
+    if (value.isNode() && OPERATOR_is_stmt(WN_operator(value.Node())))
+      WN_INSERT_BlockLast(part, value.Node());
+    else {
+      Result store = EmitAssignNode(dest, value, ty, R_NVALUE);
+      WN_INSERT_BlockLast(part, store.Node());
+    }
+  }
+  WhirlBlockUtil::popCurrentBlock();
+  WN *block = WhirlBlockUtil::getCurrentBlock();
+  WhirlStmtBuilder stmt_builder(_builder);
+  stmt_builder.Append_eh_statements(block, part);
+
+  const INT64 stride = context.getTypeSizeInChars(type).getQuantity();
+  WN *advance = WN_Add(Pointer_Mtype, WN_Ldid(Pointer_Mtype, 0, next, ptr_ty),
+                       WN_Intconst(Pointer_Mtype, stride));
+  WN *save = WN_Stid(Pointer_Mtype, 0, next, ST_type(next), advance);
+  WN_Set_Linenum(save, spos);
+  WN_INSERT_BlockLast(block, save);
+  stmt_builder.pop_dtor_for_copy_ctor_stack(block, QualType(), depth);
+}
+
+void WhirlExprBuilder::EmitNewArrayList(const InitListExpr *list, WN *count, ST *next,
+                                       SRCPOS spos) {
+  const unsigned explicit_count = list->getNumInits();
+  for (unsigned i = 0; i < explicit_count; ++i)
+    EmitNewArrayInitializer(list->getInit(i), next, spos);
+  if (const Expr *filler = list->getArrayFiller()) {
+    const TYPE_ID count_type = WN_rtype(count);
+    WN *remaining = WN_Sub(count_type, count, WN_Intconst(count_type, explicit_count));
+    WN *body = WhirlBlockUtil::nwBlock();
+    EmitNewArrayInitializer(filler, next, spos);
+    WhirlBlockUtil::popCurrentBlock();
+    WN *loop = ConvertConstantArray(TY_pointed(ST_type(next)), remaining, body, NULL, 0);
+    WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), loop);
+  }
+}
+
+WN *WhirlExprBuilder::NewClassArrayCleanup(const CXXNewExpr *expr, QualType element,
+                                          ST *array, ST *next, WN *allocation,
+                                          INT64 cookie, SRCPOS spos) {
+  const CXXRecordDecl *record = element->getAsCXXRecordDecl();
+  const FunctionDecl *deallocate = expr->getOperatorDelete();
+  if (record->hasTrivialDestructor() && !deallocate)
+    return NULL;
+
+  const TY_IDX ptr_ty = ST_type(next);
+  const TYPE_ID count_type = _builder->TB().GetUIntPtrMType();
+  const TY_IDX count_ty = MTYPE_To_TY(count_type);
+  const INT64 stride = _builder->Context()->getTypeSizeInChars(element).getQuantity();
+  WN *cleanup = WN_CreateBlock();
+  if (!record->hasTrivialDestructor()) {
+    // Let the ABI helper terminate if a destructor throws during unwind.
+    static ST *vec_cleanup = Create_function("__cxa_vec_cleanup", MTYPE_To_TY(MTYPE_V), TY_IDX_ZERO);
+    ST *destructor = ST_ptr(_builder->Get_func_st(GlobalDecl(record->getDestructor(), Dtor_Complete)));
+    Set_ST_addr_saved(destructor);
+    TY_IDX dtor_ptr_ty = Make_Pointer_Type(ST_type(destructor));
+    WN *first = WN_Ldid(Pointer_Mtype, 0, array, ST_type(array));
+    WN *end = WN_Ldid(Pointer_Mtype, 0, next, ptr_ty);
+    WN *bytes = WN_Sub(count_type, end, WN_COPY_Tree(first));
+    WN *count = WN_Div(count_type, bytes, WN_Intconst(count_type, stride));
+    WN *destroy = WN_Create(OPR_CALL, MTYPE_V, MTYPE_V, 4);
+    WN_st_idx(destroy) = ST_st_idx(vec_cleanup);
+    WN_Set_Call_Default_Flags(destroy);
+    WN_Set_Linenum(destroy, spos);
+    WN_kid(destroy, 0) = WGEN_CreateParm(Pointer_Mtype, first, ptr_ty);
+    WN_kid(destroy, 1) = WGEN_CreateParm(count_type, count, count_ty);
+    WN_kid(destroy, 2) = WGEN_CreateParm(count_type, WN_Intconst(count_type, stride), count_ty);
+    WN_kid(destroy, 3) = WGEN_CreateParm(Pointer_Mtype,
+                                        WN_Lda(Pointer_Mtype, 0, destructor), dtor_ptr_ty);
+    WN_INSERT_BlockLast(cleanup, destroy);
+  }
+
+  if (deallocate) {
+    const unsigned placement_args = expr->getNumPlacementArgs();
+    const unsigned nargs = placement_args ? 1 + placement_args : deallocate->getNumParams();
+    WN *call = WN_Create(OPR_CALL, MTYPE_V, MTYPE_V, nargs);
+    WN_st_idx(call) = _builder->Get_func_st(deallocate);
+    WN_Set_Call_Default_Flags(call);
+    WN_Set_Linenum(call, spos);
+    WN *raw = WN_Ldid(Pointer_Mtype, 0, array, ST_type(array));
+    if (cookie)
+      raw = WN_Sub(Pointer_Mtype, raw, WN_Intconst(Pointer_Mtype, cookie));
+    TY_IDX parm_ty = _builder->TB().ConvertType(deallocate->getParamDecl(0)->getType());
+    WN_kid0(call) = WGEN_CreateParm(Pointer_Mtype, raw, parm_ty);
+    if (!placement_args && nargs == 2) {
+      // Recover the request from the cookie rather than rely on the
+      // allocation-size operand surviving in a register across unwinding.
+      Is_True(cookie, ("sized array cleanup needs an array cookie"));
+      WN *count = WN_Iload(count_type, -MTYPE_byte_size(count_type), count_ty,
+                           WN_Ldid(Pointer_Mtype, 0, array, ST_type(array)));
+      WN *size = WN_Add(count_type,
+                        WN_Mpy(count_type, count, WN_Intconst(count_type, stride)),
+                        WN_Intconst(count_type, cookie));
+      WN_kid1(call) = WGEN_CreateParm(count_type, size, count_ty);
+    } else {
+      for (unsigned i = 1; i < nargs; ++i)
+        WN_kid(call, i) = WN_COPY_Tree(WN_kid(allocation, i));
+    }
+    WN_INSERT_BlockLast(cleanup, call);
+  }
+  return cleanup;
+}
+
 Result
 WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   ASTContext &context = *_builder->Context();
@@ -2563,12 +2691,14 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   Is_True(TY_kind(ty_idx) == KIND_POINTER, ("not ptr type"));
   ST *tmp_st = Create_tmp_sym(Make_Pointer_Type(arr_ty), ".nwm.mptr", spos);
   WN *invalid = NULL;
+  WN *outer_count = NULL;
   WN *elem_count = NULL;
   WN *size_wn = NULL;
   TYPE_ID machine_uint_ty = _builder->TB().GetUIntPtrMType();
   const INT64 element_size = context.getTypeSizeInChars(type).getQuantity();
   const InitListExpr *array_init = expr->isArray() && expr->hasInitializer()
     ? dyn_cast<InitListExpr>(expr->getInitializer()) : NULL;
+  const bool class_list = array_init && base_element->isRecordType();
   const StringLiteral *string_init = array_init && array_init->isStringLiteralInit()
     ? dyn_cast<StringLiteral>(array_init->getInit(0)->IgnoreParens()) : NULL;
   if (!expr->isArray()) {
@@ -2605,6 +2735,8 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
       }
     }
     elem_count = WN_Type_Conversion(raw, machine_uint_ty);
+    if (class_list)
+      outer_count = WN_COPY_Tree(elem_count);
     size_wn = WN_Mpy(machine_uint_ty, WN_COPY_Tree(elem_count),
                       WN_Intconst(machine_uint_ty, stride));
     // A multidimensional allocation is sized by rows, but its cookie and
@@ -2661,6 +2793,18 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
     WN *parg_wn = ConvertToNode(parg);
     if (parg->isGLValue())
       parg_ty = Make_Pointer_Type(parg_ty);
+    if (class_list && emit_exceptions && expr->getOperatorDelete()) {
+      // Landing pads can run after arbitrary constructor code. Keep the
+      // original placement arguments available independently of registers.
+      TY_IDX saved_ty = parg_ty;
+      Set_TY_is_volatile(saved_ty);
+      ST *saved = Create_tmp_sym(saved_ty, ".new.placement", spos);
+      const TYPE_ID mtype = TY_mtype(saved_ty);
+      WN *save = WN_Stid(mtype, 0, saved, saved_ty, parg_wn);
+      WN_Set_Linenum(save, spos);
+      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), save);
+      parg_wn = WN_Ldid(mtype, 0, saved, saved_ty);
+    }
     WN_kid(call_wn, i + 1) = WGEN_CreateParm(WN_rtype(parg_wn), parg_wn, parg_ty);
   }
   WN_INSERT_BlockLast(call_blk, call_wn);
@@ -2762,6 +2906,20 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   else {
     Is_True(elem_count != NULL && size_wn != NULL,
             ("elem count or size is null"));
+    if (class_list) {
+      const TY_IDX ptr_ty = Make_Pointer_Type(_builder->TB().ConvertType(base_element));
+      ST *next = Create_tmp_sym(ptr_ty, ".new.next", spos);
+      WN *start = WN_Stid(Pointer_Mtype, 0, next, ptr_ty,
+                          WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx));
+      WN_Set_Linenum(start, spos);
+      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), start);
+      WN *cleanup = emit_exceptions
+        ? NewClassArrayCleanup(expr, base_element, tmp_st, next, call_wn, cookie_prefix, spos)
+        : NULL;
+      ExpressionCleanupScope cleanup_scope(cleanup ? ST_st_idx(next) : ST_IDX_ZERO, cleanup);
+      EmitNewArrayList(array_init, outer_count, next, spos);
+      return Result::nwSym(ST_st_idx(tmp_st), ty_idx);
+    }
     if (array_init) {
       Result result = Result::nwSym(ST_st_idx(tmp_st), ty_idx);
       UINT64 bytes;
@@ -2969,7 +3127,7 @@ WhirlExprBuilder::ConvertCXXConstructExpr(const CXXConstructExpr *expr,
 
   // Capture the live argument temporaries before the destination object
   // enters the cleanup stack. Each constructor has its own unwind region.
-  if (emit_exceptions && OPERATOR_is_call(WN_operator(call_wn)) &&
+  if (emit_exceptions && !_defer_constructor_regions && OPERATOR_is_call(WN_operator(call_wn)) &&
       !_builder->DeclBuilder().Call_nothrow(ctor_decl)) {
     WhirlStmtBuilder stmt_builder(_builder);
     call_wn = stmt_builder.Setup_eh_region(call_wn, spos, false);

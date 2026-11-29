@@ -1677,10 +1677,12 @@ Phase 4 and the earlier statistical reference follow-ups remain open.
   remaining elements of a dynamically sized scalar array after explicit
   braced initializers. The array regression uses allocator storage filled
   with nonzero bytes and checks empty and partial lists.
-- [ ] **Class array list initialization (psclang).** With four elements,
-  `new Element[n]{7}` calls only the converting constructor at O0 and O2.
-  The remaining elements need their default constructors, with cleanup if
-  construction fails.
+- [x] **Class array list initialization (psclang).** Construct omitted
+  elements in order and clean up the completed prefix in reverse order if
+  initialization throws. Array allocation cleanup calls the matching
+  deallocator with the original pointer and any size or placement arguments.
+  `compiler-class-array-init.pass.cpp` covers default arguments, nested rows,
+  null placement allocation and a destructor throwing during unwind.
 - [ ] **IRIX (n32, big-endian).** The C++11 headers are untested there.
   The local n32 build has `PATH64_ENABLE_CLANG_FE=OFF` and no staged psclang.
   A C++11-capable IRIX stage and target runtime validation are still needed.

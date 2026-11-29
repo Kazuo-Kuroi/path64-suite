@@ -116,6 +116,16 @@ static HANDLER_INFO *handler_info_stack =
 void Push_dtor_for_copy_ctor(clang::QualType ty, ST_IDX st);
 void Begin_constructor_cleanups(bool active);
 void Add_constructor_cleanup(clang::QualType ty, ST_IDX key, WN *call);
+class ExpressionCleanupScope {
+  ST_IDX _key;
+public:
+  ExpressionCleanupScope(ST_IDX key, WN *cleanup);
+  ~ExpressionCleanupScope();
+private:
+  ExpressionCleanupScope(const ExpressionCleanupScope&);
+  ExpressionCleanupScope& operator=(const ExpressionCleanupScope&);
+};
+size_t Temporary_cleanup_depth();
 void Reset_conditional_temporary_guards();
 void Push_conditional_temporary_guard(ST_IDX guard);
 void Pop_conditional_temporary_guard();
@@ -252,7 +262,7 @@ public:
 
   void Build_eh_type_info();
 
-  void Append_constructor_initializer(WN *body, WN *block);
+  void Append_eh_statements(WN *body, WN *block);
   WN *Emit_static_initializer(STR_IDX name, WN *initializer, ST_IDX destructor,
                               SRCPOS spos, ST_IDX object, ST_IDX guard, size_t temporary_depth);
   WN *Setup_eh_region(WN *wn, SRCPOS spos, bool for_unwinding, bool is_dtor_or_ctor_call = FALSE);

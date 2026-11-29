@@ -45,3 +45,21 @@ extern "C" void __cxa_throw_bad_array_new_length()
 {
     throw std::bad_array_new_length();
 }
+
+namespace std { void terminate(); }
+
+extern "C" void __cxa_vec_cleanup(void* array, size_t count, size_t size,
+                                  void (*destroy)(void*))
+{
+    if (!destroy) return;
+    char* first = static_cast<char*>(array);
+    try {
+        while (count) {
+            --count;
+            destroy(first + count * size);
+        }
+    } catch (...) {
+        std::terminate();
+        abort();
+    }
+}

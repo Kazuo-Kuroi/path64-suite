@@ -1138,7 +1138,7 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
       WhirlBlockUtil::popCurrentBlock();
       // The initializer consumes its arguments before they are destroyed;
       // attach EH while those full-expression temporaries are still live.
-      stmt_bldr.Append_constructor_initializer(body, blk);
+      stmt_bldr.Append_eh_statements(body, blk);
 
       // Register only after successful initialization. A later initializer
       // or an escaping body exception destroys the completed prefix.

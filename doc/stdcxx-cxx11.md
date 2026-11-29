@@ -1183,5 +1183,27 @@ lists and null pointer tails for successful nonthrowing allocation.
 All 94 C++11 and 95 C++14 in-tree checks pass at both optimization
 levels on Linux x86-64. The C++14 allocation reference selection also
 passes all 22 applicable tests at both levels with sized deallocation.
-The class-array probe still reproduces skipped default construction
-for elements omitted from a braced initializer.
+The class-array probe at this checkpoint reproduced skipped default
+construction for elements omitted from a braced initializer.
+
+### Braced class-array initialization
+
+psclang initializes the explicit elements first and uses the semantic
+array filler for the remaining elements. It tracks the end of the
+completed prefix across rows of multidimensional arrays. If initialization
+throws, the landing pad destroys the completed elements in reverse order
+and calls the matching deallocator with the original allocation pointer.
+Sized deallocation recovers the request from the array cookie. Placement
+deallocation reuses the saved allocation arguments.
+
+The runtime's `__cxa_vec_cleanup` calls `std::terminate` if an element
+destructor throws during unwind. The original regression covers explicit
+and omitted elements, default-argument lifetimes, partial rows,
+nonthrowing allocation that returns null, and the terminate path.
+[C++14 constructor unwinding](https://timsong-cpp.github.io/cppwp/n4140/except.ctor)
+[Itanium C++ ABI array cleanup](https://itanium-cxx-abi.github.io/cxx-abi/abi.html#array-ctor)
+
+On Linux x86-64, all 95 C++11 and 96 C++14 in-tree tests pass at both
+`-O0` and `-O2`. All 22 applicable C++14 allocation reference tests
+pass with sized deallocation enabled at both levels. The class-array
+regression also passes when linked with the static C++ ABI runtime.
