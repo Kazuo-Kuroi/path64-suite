@@ -18,9 +18,9 @@ behavior beyond the tested cases. Validation of libc locale integration on
 FreeBSD and NetBSD is pending. The algorithm
 follow-up below closes the six failures from the November 25 audit. Random
 sampling still differs from the fixed-seed reference assertions. The compiler
-follow-ups cover native atomic ordering on other platforms and the
-host-compiler array-length regression. Hosted i386 and IRIX validation
-remain open.
+follow-ups cover native atomic ordering on other platforms, host-Clang
+array-bound lowering, and C++14 sized-delete selection. Hosted i386 and
+IRIX validation remain open.
 
 The other tracked TODO files are component backlogs for the assembler,
 libunwind and PathDB. This checkpoint covers the active PathScale C++11/14
@@ -241,6 +241,13 @@ Flat sequences and alternations now compile with balanced trees while
 preserving pattern order. This keeps long, shallow patterns within the
 compiler's nesting limit. The regression covers a 6,000-character
 literal, more than 3,000 alternatives, and first-match and capture order.
+
+Saved match states track only actual repetition guards, along with each
+state's captures. Large programs with few guards no longer consume the
+saved-state allowance simply because of their instruction count. The
+regression matches 1,000 optional atoms in sequence. ECMAScript rejects a
+decimal digit immediately following `\0`, both inside and outside a
+bracket expression. [ECMA-262, third edition](https://www.ecma-international.org/wp-content/uploads/ECMA-262_3rd_edition_december_1999.pdf)
 
 ### Random numerical follow-up
 
@@ -509,13 +516,26 @@ test without the library before fixing it in clang2whirl.
   destroyed its temporaries before the EH-region walk, which then saw none.
   Calls anywhere in a statement now list them, and a return makes its regions
   before its cleanup. `compiler-comma-temporaries.pass.cpp`.
-- [ ] **Host-compiler link of `compiler-array-length.pass.cpp`.** With
-  `--host`, the test's replacement `operator new[](size_t, nothrow_t)`
-  collides with the definition in `libstl.a`'s `memory_cpp.o` (multiple
-  definition at -O0; at -O2 the test asserts). psclang links and passes.
-  Not caused by the thread/future work; replacement operators may need
-  their own object files in `src/memory.cpp`. The current Linux x86-64
-  C++14 audit reproduced both host failures.
+- [x] **Static linking of user replacement allocation operators.** ELF
+  fallback definitions in `libstl` are weak. A program can replace an
+  operator even when a separate allocator reference pulls in the archive
+  member. The scalar and array nothrow defaults call the corresponding
+  throwing overload and return null if it throws. The dedicated
+  `new-array-replacement.pass.cpp` test exercises both paths with psclang
+  and host Clang.
+  The Linux x86-64 C++14 allocation reference sweep passes 20/22
+  applicable tests at both O0 and O2. The two sized-delete tests remain
+  open. [C++ allocation and deallocation requirements](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2013/n3690.pdf)
+- [ ] **Host-Clang array-bound lowering.** `compiler-array-length.pass.cpp`
+  now links with host Clang at O0. Host Clang passes an invalid bound as
+  `SIZE_MAX` to the replacement allocator, which throws `bad_alloc`, and
+  can elide the allocation at O2. psclang rejects the bound before the
+  allocator runs and passes the original test at both levels.
+- [ ] **C++14 sized-delete selection.** The staged psclang selects
+  unsized global delete for the scalar and array libc++ 8 C++14 tests.
+  Both tests carry a Clang exclusion because the legacy Clang driver
+  requires an opt-in. Path64's driver currently rejects
+  `-fsized-deallocation`.
 - [x] **Call result read across a branchy conversion (back end).** At -O2,
   a call's result register could be read after a float-to-unsigned-64
   conversion that CG expands with branches; localization only followed
@@ -1132,6 +1152,8 @@ in C++14 at both optimization levels.
   bracket class names.
 - [x] (Codex) Compile long flat sequences and alternations within the
   existing pattern and program size bounds.
+- [x] (Codex) Account for actual storage in saved regex states and reject
+  ECMAScript NUL escapes followed by decimal digits.
 - [ ] Continue regex grammar and resource-limit coverage. The reference
   exact-message check still differs because diagnostic wording is
   implementation-defined.

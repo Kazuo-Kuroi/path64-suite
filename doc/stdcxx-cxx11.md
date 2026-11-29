@@ -1016,3 +1016,21 @@ built by a constructor call asserting in `WN_CreateIstore`, and
 passes 1950/1950 (C++11) and 2007/2007 (C++14) at -O0/-O2; the probes,
 compiler-rt and ABI checks are unchanged. The full check now passes 1881/1881 (C++11) and 1938/1938 (C++14) at
 -O0/-O2; the probes, compiler-rt and ABI checks are unchanged.
+
+### Allocation replacement and regex state limits
+
+The existing allocation and deallocation fallbacks in ELF libstl builds
+use weak definitions so a program can replace them in a static link. The
+scalar nothrow overload in libcxxrt and the stdcxx nothrow fallbacks call
+their corresponding throwing overloads. Linux x86-64 passed 20 of 22
+applicable C++14 allocation reference tests at O0 and O2. The remaining
+two exercise opt-in sized deallocation in Clang. The array-bound regression
+passes with psclang. Host Clang links it and still lowers invalid bounds
+differently.
+
+The regex matcher allocates one repetition position per unbounded loop
+that requires a progress guard. The saved-state cap counts those positions
+and captures. ECMAScript parsing also rejects decimal digits immediately
+following `\0`. The C++14 regex reference sweep passed 150 of 151
+applicable tests at both O0 and O2. All 15 locale-gated cases passed in a
+separate run.

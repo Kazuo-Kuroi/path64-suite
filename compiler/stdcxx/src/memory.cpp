@@ -33,7 +33,6 @@
 #include <rw/_mutex.h>
 
 #include <new>
-#include <stdlib.h>
 
 #include <rw/_defs.h>
 
@@ -95,18 +94,28 @@ __rw_deallocate (void *p, _RWSTD_SIZE_T, int /* = 0 */)
 
 // The following operators are replaceable; provide definitions if they're
 // missing in the compiler support library, and _RWSTD_NO_EXT_OPERATOR_NEW
-// is not defined (i.e., not in strict ansi mode). This means that they will
-// no longer be replaceable, but at least they will be callable without the
-// user providing the definitions
-//
+// is not defined (i.e., not in strict ansi mode). Weak definitions on ELF
+// let a replacement override a fallback even when this object is already
+// pulled in by another library call.
 #ifndef _RWSTD_NO_EXT_OPERATOR_NEW
+
+#  if defined (__ELF__) && defined (__GNUC__)
+#    define _RWSTD_NEW_FALLBACK __attribute__ ((__weak__))
+#  else
+#    define _RWSTD_NEW_FALLBACK
+#  endif
 
 #  ifdef _RWSTD_NO_OPERATOR_NEW_NOTHROW
 
-_RWSTD_EXPORT void*
+_RWSTD_EXPORT _RWSTD_NEW_FALLBACK void*
 operator new (_RWSTD_SIZE_T __size, const _STD::nothrow_t&) _NEW_THROWS (())
 {
-    return malloc (__size);
+    _TRY {
+        return ::operator new (__size);
+    }
+    _CATCH (...) {
+        return 0;
+    }
 }
 
 #  endif   // _RWSTD_NO_OPERATOR_NEW_NOTHROW
@@ -115,17 +124,17 @@ operator new (_RWSTD_SIZE_T __size, const _STD::nothrow_t&) _NEW_THROWS (())
 #  if    defined (_RWSTD_NO_OPERATOR_DELETE_NOTHROW) \
      && !defined (_RWSTD_NO_PLACEMENT_DELETE)
 
-_RWSTD_EXPORT void
+_RWSTD_EXPORT _RWSTD_NEW_FALLBACK void
 operator delete (void* __ptr, const _STD::nothrow_t&) _NEW_THROWS (())
 {
-    free (__ptr);
+    ::operator delete (__ptr);
 }
 
 #  endif   // _RWSTD_NO_OPERATOR_DELETE_NOTHROW && _RWSTD_NO_PLACEMENT_DELETE
 
 #  ifdef _RWSTD_NO_OPERATOR_NEW_ARRAY
 
-_RWSTD_EXPORT void*
+_RWSTD_EXPORT _RWSTD_NEW_FALLBACK void*
 operator new[] (_RWSTD_SIZE_T __size) _NEW_THROWS ((_RWSTD_BAD_ALLOC))
 {
     return ::operator new (__size);
@@ -135,11 +144,11 @@ operator new[] (_RWSTD_SIZE_T __size) _NEW_THROWS ((_RWSTD_BAD_ALLOC))
 
 #  ifdef _RWSTD_NO_OPERATOR_NEW_ARRAY_NOTHROW
 
-_RWSTD_EXPORT void*
+_RWSTD_EXPORT _RWSTD_NEW_FALLBACK void*
 operator new[] (_RWSTD_SIZE_T __size, const _STD::nothrow_t&) _NEW_THROWS (())
 {
     _TRY {
-        return ::operator new (__size);
+        return ::operator new[] (__size);
     }
     _CATCH (...) {
         void *__nil = 0;    // prevent a g++ 2.95.2 warning
@@ -152,7 +161,7 @@ operator new[] (_RWSTD_SIZE_T __size, const _STD::nothrow_t&) _NEW_THROWS (())
 
 #  ifdef _RWSTD_NO_OPERATOR_DELETE_ARRAY
 
-_RWSTD_EXPORT void
+_RWSTD_EXPORT _RWSTD_NEW_FALLBACK void
 operator delete[] (void* __ptr) _NEW_THROWS (())
 {
     ::operator delete (__ptr);
@@ -164,7 +173,7 @@ operator delete[] (void* __ptr) _NEW_THROWS (())
 #  if     defined (_RWSTD_NO_OPERATOR_DELETE_ARRAY_NOTHROW) \
       && !defined (_RWSTD_NO_PLACEMENT_DELETE)
 
-_RWSTD_EXPORT void
+_RWSTD_EXPORT _RWSTD_NEW_FALLBACK void
 operator delete[] (void* __ptr, const _STD::nothrow_t&) _NEW_THROWS (())
 {
     ::operator delete[] (__ptr);  // ::operator delete[] doesn't throw
@@ -172,6 +181,7 @@ operator delete[] (void* __ptr, const _STD::nothrow_t&) _NEW_THROWS (())
 
 #  endif   // _RWSTD_NO_OPERATOR_DELETE_NOTHROW && _RWSTD_NO_PLACEMENT_DELETE
 
+#  undef _RWSTD_NEW_FALLBACK
 #endif   // _RWSTD_NO_EXT_OPERATOR_NEW
 
 //**************************************************************************

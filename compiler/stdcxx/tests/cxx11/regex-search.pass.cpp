@@ -40,6 +40,12 @@ int main() {
     assert(std::regex_match("ok",re));
     std::regex moved(std::move(re)); assert(std::regex_match("ok",moved)); assert(!std::regex_match("ok",re)); re.assign("new"); assert(std::regex_match("new",re));
     const char embedded[]={'a',0,'b'}; assert(std::regex_match(embedded,embedded+3,std::regex("a.b")));
+    assert(std::regex_match(embedded,embedded+3,std::regex("a\\0b")));
+    assert(std::regex_match(embedded,embedded+3,std::regex("a[\\0]b")));
+    for (const char* pattern : {"\\00", "\\09", "[\\01]"}) {
+        try { std::regex invalid(pattern); assert(false); }
+        catch (const std::regex_error& e) { assert(e.code()==std::regex_constants::error_escape); }
+    }
     std::list<char> chars; chars.push_back('a'); chars.push_back('b');
     std::match_results<std::list<char>::const_iterator> list_match;
     assert(std::regex_search(chars.cbegin(),chars.cend(),list_match,std::regex("(ab)")) && list_match.str(1)=="ab");
@@ -68,6 +74,9 @@ int main() {
     assert(std::regex_search("ab",m,flat_alternation) && m.str()=="a" && m[1].matched);
     assert(std::regex_match("ab",m,flat_alternation) && m[2].matched);
     assert(std::regex_match("z",flat_alternation));
+    std::string optional_run;
+    for (int i=0;i<1000;++i) optional_run+="a?";
+    assert(std::regex_match(std::string(1000,'a'),std::regex(optional_run)));
     const std::string with_tail=long_run+"b";
     assert(std::regex_search(with_tail.c_str(),m,std::regex("^a*?b$")) && m.length()==500001);
     assert(!std::regex_match(long_run,std::regex("a*b")));

@@ -356,9 +356,9 @@ template<class _C,class _T> struct __program {
     basic_string<_C> pattern;
     vector<__node> ast,code;
     vector<size_t> open_groups;
-    size_t at,marks,depth,max_ref;
+    size_t at,marks,depth,max_ref,loop_count;
     int entry;
-    __program() : flags(regex_constants::ECMAScript),at(0),marks(0),depth(0),max_ref(0),entry(-1) {}
+    __program() : flags(regex_constants::ECMAScript),at(0),marks(0),depth(0),max_ref(0),loop_count(0),entry(-1) {}
     static void fail(regex_constants::error_type e) {
 #if defined(__EXCEPTIONS) && !defined(_RWSTD_NO_EXCEPTIONS)
         throw regex_error(e);
@@ -392,7 +392,11 @@ template<class _C,class _T> struct __program {
     _C escaped_char(_C c) {
         if (c==_C('n')) return _C('\n'); if (c==_C('r')) return _C('\r');
         if (c==_C('t')) return _C('\t'); if (c==_C('v')) return _C('\v'); if (c==_C('f')) return _C('\f');
-        if (c==_C('0')) return _C(0);
+        if (c==_C('0')) {
+            if (at<pattern.size() && pattern[at]>=_C('0') && pattern[at]<=_C('9'))
+                fail(regex_constants::error_escape);
+            return _C(0);
+        }
         if (c==_C('x') || c==_C('u')) {
             unsigned count=c==_C('x')?2:4, value=0;
             for (unsigned i=0;i<count;++i) {
@@ -704,7 +708,8 @@ template<class _C,class _T> struct __program {
             __fragment f(put(__node(__jump),true));
             for (size_t i=0;i<n.low;++i) f=concatenate(f,repeated(n,nesting));
             if (n.high==__none) {
-                __node loop(__loop); loop.lazy=n.lazy; int pc=put(loop,true);
+                __node loop(__loop); loop.lazy=n.lazy; loop.group=loop_count++;
+                int pc=put(loop,true);
                 __fragment body=repeated(n,nesting); code[pc].left=body.first;
                 patch(f.pending,pc); patch(body.pending,pc); f.pending.clear(); f.pending.push_back(pc*2+1);
             } else for (size_t i=n.low;i<n.high;++i) {
@@ -811,9 +816,9 @@ template<class _C,class _T> struct __program {
         size_t pos,repeat_boundary;
         vector<capture> captures;
         vector<size_t> loops;
-        __state(int p,size_t start,size_t groups,size_t instructions)
+        __state(int p,size_t start,size_t groups,size_t loop_count)
             : pc(p),pos(start),repeat_boundary(__none),
-              captures(groups+1,capture(__none,__none)),loops(instructions,__none) {
+              captures(groups+1,capture(__none,__none)),loops(loop_count,__none) {
             captures[0].first=start;
         }
     };
@@ -952,8 +957,11 @@ template<class _C,class _T> struct __program {
     }
     bool run(const vector<_C>& input,size_t start,regex_constants::match_flag_type f,bool whole,bool previous_word,vector<capture>& result,size_t& budget) const {
         if (entry<0) return false;
-        const size_t state_limit=1048576/(code.size()+2*(marks+1));
-        return run_from(input,__state(entry,start,marks,code.size()),f,whole,
+        // Each saved state owns captures and positions for repetition guards.
+        // The compiled instructions are shared by all states.
+        const size_t state_bytes=sizeof(__state)+(marks+1)*sizeof(capture)+loop_count*sizeof(size_t);
+        const size_t state_limit=1048576*sizeof(size_t)/state_bytes;
+        return run_from(input,__state(entry,start,marks,loop_count),f,whole,
                         previous_word,result,budget,state_limit);
     }
     bool run_from(const vector<_C>& input,__state initial,regex_constants::match_flag_type f,
@@ -986,8 +994,8 @@ template<class _C,class _T> struct __program {
                 }
                 if (n.kind==__split || n.kind==__loop) {
                     if (n.kind==__loop) {
-                        if (state.loops[state.pc]==pos) { state.pc=n.right; continue; }
-                        state.loops[state.pc]=pos;
+                        if (state.loops[n.group]==pos) { state.pc=n.right; continue; }
+                        state.loops[n.group]=pos;
                     }
                     // Bound saved VM data rather than input length: a long
                     // linear repetition can keep many small exit states.

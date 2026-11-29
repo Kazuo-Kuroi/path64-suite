@@ -82,31 +82,14 @@ void* operator new(size_t size)
 __attribute__((weak))
 void* operator new(size_t size, const std::nothrow_t &) throw()
 {
-	void *mem = malloc(size);
-	while (0 == mem)
-	{
-        new_handler handler = std::get_new_handler();
-		if (0 != handler)
-		{
-			try
-			{
-				handler();
-			}
-			catch (...)
-			{
-				// nothrow operator new should return NULL in case of
-				// std::bad_alloc exception in new handler
-				return NULL;
-			}
-		}
-		else
-		{
-			return NULL;
-		}
-		mem = malloc(size);
-	}
-
-	return mem;
+    try
+    {
+        return ::operator new(size);
+    }
+    catch (...)
+    {
+        return NULL;
+    }
 }
 
 
