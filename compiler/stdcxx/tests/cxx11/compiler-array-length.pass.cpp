@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <cstddef>
+#include <cstring>
 #include <stdint.h>
 static int allocations, constructors, evaluations;
 static bool fail_allocation;
@@ -12,6 +13,7 @@ void* operator new[](std::size_t n) {
     if (fail_allocation) throw std::bad_alloc();
     void* p = std::malloc(n ? n : 1);
     if (!p) throw std::bad_alloc();
+    std::memset(p, 0xa5, n);
     return p;
 }
 void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
@@ -25,6 +27,28 @@ struct Element {
     ~Element() { --constructors; }
 };
 long bound(long n) { ++evaluations; return n; }
+
+static void check_string_array_bounds() {
+    const int initial_allocations = allocations;
+    const int initial_evaluations = evaluations;
+    volatile long short_count = 3;
+    try { char* p = new char[bound(short_count)]{"a\0b"}; delete[] p; assert(false); }
+    catch (const std::bad_array_new_length&) {}
+    assert(allocations == initial_allocations && evaluations == initial_evaluations + 1);
+    assert((new (std::nothrow) wchar_t[short_count]{L"abc"}) == 0);
+    assert(allocations == initial_allocations);
+
+    volatile int exact_count = 4;
+    char* exact = new char[exact_count]{"a\0b"};
+    assert(exact[0] == 'a' && exact[1] == 0 && exact[2] == 'b' && exact[3] == 0);
+    delete[] exact;
+    volatile int padded_count = 7;
+    wchar_t* padded = new wchar_t[padded_count]{L"abc"};
+    assert(padded[0] == L'a' && padded[1] == L'b' && padded[2] == L'c');
+    for (int i = 3; i < padded_count; ++i) assert(padded[i] == 0);
+    delete[] padded;
+}
+
 int main() {
     volatile long negative = -1;
     try { int* p = new int[bound(negative)]; delete[] p; assert(false); }
@@ -58,4 +82,5 @@ int main() {
     fail_allocation = false;
     int* empty = new int[0];
     delete[] empty;
+    check_string_array_bounds();
 }

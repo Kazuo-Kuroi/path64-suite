@@ -1115,3 +1115,17 @@ front end. At both optimization levels the C++14 libc++ 8 reference
 results match the previous per-file results, with 477 of 493 random
 tests and 150 of 151 applicable regex tests passing. Direct execution
 passes 14 of 15 locale-gated regex tests at both levels.
+
+### String-literal array bounds
+
+psclang checks the full length of a braced string initializer before
+allocating an array, including the terminating NUL. It copies the
+literal and zero-fills any excess elements on successful allocations.
+The C++11/C++14 regression covers throwing and nonthrowing allocation,
+narrow and wide strings, and exact and padded bounds at both optimization
+levels. [C++14 new-expression rules](https://timsong-cpp.github.io/cppwp/n4140/expr.new)
+
+A standalone C++14 probe with a class-specific allocator reproduces
+host Clang 21.1.8's `SIZE_MAX` request at `-O0` and `-O2` with the
+system runtime. The allocator throws `bad_alloc`. psclang throws
+`bad_array_new_length` before the allocator runs.

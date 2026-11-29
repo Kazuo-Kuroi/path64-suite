@@ -578,11 +578,12 @@ test without the library before fixing it in clang2whirl.
   The Linux x86-64 C++14 allocation reference sweep passes 22/22
   applicable tests at both O0 and O2 with sized deallocation enabled.
   [C++ allocation and deallocation requirements](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2013/n3690.pdf)
-- [ ] **Host-Clang array-bound lowering.** `compiler-array-length.pass.cpp`
-  now links with host Clang at O0. Host Clang passes an invalid bound as
-  `SIZE_MAX` to the replacement allocator, which throws `bad_alloc`, and
-  can elide the allocation at O2. psclang rejects the bound before the
-  allocator runs and passes the original test at both levels.
+- [ ] **External host-Clang array-bound lowering.** Host Clang 21.1.8
+  passes `SIZE_MAX` to a class-specific allocator for a negative runtime
+  bound at O0 and O2. The reproducer observes `bad_alloc` with the system
+  C++ runtime. psclang rejects the same bound before calling the allocator
+  and throws `bad_array_new_length`. The remaining host discrepancy is
+  in the separately installed compiler.
 - [x] **C++14 sized-delete selection.** Path64 forwards
   `-fsized-deallocation` and `-fno-sized-deallocation` to psclang's
   preprocessor and frontend. Sized global delete is opt-in. The compiler
@@ -1617,6 +1618,11 @@ Phase 4 and the earlier statistical reference follow-ups remain open.
   `bad_array_new_length` through libcxxrt's ABI helper; nonthrowing allocation
   returns null. Null results skip cookie stores and initialization.
   `compiler-array-length.pass.cpp` covers these paths and ordinary `bad_alloc`.
+- [x] (Codex) **String-literal array bounds (psclang).** A braced
+  string initializer requires room for every code unit and the terminator.
+  Invalid runtime bounds skip allocation. Valid bounds copy the literal and
+  zero-fill any excess elements. The array-length regression covers narrow
+  strings with embedded NULs and wide strings in C++11 and C++14 at O0 and O2.
 
 - [x] (Codex) **Loop/switch body jump cleanup (psclang).** `break` and
   `continue` destroy live automatic objects in the scopes they leave, in

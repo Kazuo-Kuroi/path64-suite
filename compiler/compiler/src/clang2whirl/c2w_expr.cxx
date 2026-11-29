@@ -2567,6 +2567,10 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   WN *size_wn = NULL;
   TYPE_ID machine_uint_ty = _builder->TB().GetUIntPtrMType();
   const INT64 element_size = context.getTypeSizeInChars(type).getQuantity();
+  const InitListExpr *array_init = expr->isArray() && expr->hasInitializer()
+    ? dyn_cast<InitListExpr>(expr->getInitializer()) : NULL;
+  const StringLiteral *string_init = array_init && array_init->isStringLiteralInit()
+    ? dyn_cast<StringLiteral>(array_init->getInit(0)->IgnoreParens()) : NULL;
   if (!expr->isArray()) {
     size_wn = WN_Intconst(machine_uint_ty, element_size ? element_size : 1);
   } else {
@@ -2590,13 +2594,14 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
                               - cookie_prefix) / stride;
       invalid = WN_GT(check_ty, WN_Type_Conversion(WN_COPY_Tree(raw), check_ty),
                        WN_Intconst(check_ty, maximum));
-      if (expr->hasInitializer()) {
-        if (const InitListExpr *list = dyn_cast<InitListExpr>(expr->getInitializer())) {
-          WN *too_short = WN_LT(check_ty,
-            WN_Type_Conversion(WN_COPY_Tree(raw), check_ty),
-            WN_Intconst(check_ty, list->getNumInits()));
-          invalid = WN_Binary(OPR_LIOR, MTYPE_I4, invalid, too_short);
-        }
+      if (array_init) {
+        // A string initializes one array element per code unit, including NUL.
+        const UINT64 minimum = string_init ? UINT64(string_init->getLength()) + 1
+                                           : array_init->getNumInits();
+        WN *too_short = WN_LT(check_ty,
+          WN_Type_Conversion(WN_COPY_Tree(raw), check_ty),
+          WN_Intconst(check_ty, minimum));
+        invalid = WN_Binary(OPR_LIOR, MTYPE_I4, invalid, too_short);
       }
     }
     elem_count = WN_Type_Conversion(raw, machine_uint_ty);
@@ -2757,14 +2762,27 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   else {
     Is_True(elem_count != NULL && size_wn != NULL,
             ("elem count or size is null"));
-    if (isa<InitListExpr>(init)) {
+    if (string_init) {
+      const UINT64 bytes = UINT64(string_init->getByteLength()) + element_size;
+      TY_IDX literal_ty = _builder->TB().ConvertType(string_init->getType());
+      WN *dest = WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx);
+      GenMstoreForString(dest, ConvertToNode(string_init), literal_ty,
+                         string_init->getByteLength(), 0, spos);
+      WN *tail_size = WN_Sub(machine_uint_ty, WN_COPY_Tree(size_wn),
+                             WN_Intconst(machine_uint_ty, bytes));
+      WN *tail = WN_CreateMstore(bytes, ty_idx, WN_Intconst(MTYPE_I4, 0),
+                                WN_COPY_Tree(dest), tail_size);
+      WN_Set_Linenum(tail, spos);
+      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), tail);
+      return Result::nwSym(ST_st_idx(tmp_st), ty_idx);
+    }
+    if (array_init) {
       Result dest = Result::nwSym(ST_st_idx(tmp_st), ty_idx);
       dest.SetRef();
       // if num inits of InitListExpr is zero, just return st
-      const InitListExpr *init_expr = dyn_cast<InitListExpr>(init);
-      if (!init_expr->getNumInits())
+      if (!array_init->getNumInits())
         return Result::nwSym(ST_st_idx(tmp_st), ty_idx);
-      Result ret = ConvertInitListExpr(cast<InitListExpr>(init), dest);
+      Result ret = ConvertInitListExpr(array_init, dest);
       Is_True(ret.isNone(), ("result is not none"));
       return Result::nwNode(dest.GetLValue(), ty_idx);
     }
