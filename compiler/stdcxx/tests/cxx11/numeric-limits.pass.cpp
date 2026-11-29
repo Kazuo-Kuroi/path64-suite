@@ -64,6 +64,7 @@ int main() {
     static_assert((std::numeric_limits<int>::min)()==INT_MIN && (std::numeric_limits<unsigned>::max)()==UINT_MAX,"integer C constants");
     static_assert((std::numeric_limits<float>::min)()==FLT_MIN && (std::numeric_limits<double>::max)()==DBL_MAX,"floating C constants");
     static_assert(std::numeric_limits<long double>::digits==LDBL_MANT_DIG,"target long double");
+    static_assert(DECIMAL_DIG>=std::numeric_limits<long double>::max_digits10,"long double round trips");
     static_assert(!std::numeric_limits<NotNumeric>::is_specialized && std::numeric_limits<NotNumeric>::max_digits10==0,"primary template");
     static_assert(std::numeric_limits<NotNumeric>::lowest().value==0,"primary functions");
 #ifdef __SIZEOF_INT128__

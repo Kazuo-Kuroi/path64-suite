@@ -2762,29 +2762,38 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   else {
     Is_True(elem_count != NULL && size_wn != NULL,
             ("elem count or size is null"));
-    if (string_init) {
-      const UINT64 bytes = UINT64(string_init->getByteLength()) + element_size;
-      TY_IDX literal_ty = _builder->TB().ConvertType(string_init->getType());
-      WN *dest = WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx);
-      GenMstoreForString(dest, ConvertToNode(string_init), literal_ty,
-                         string_init->getByteLength(), 0, spos);
+    if (array_init) {
+      Result result = Result::nwSym(ST_st_idx(tmp_st), ty_idx);
+      UINT64 bytes;
+      if (string_init) {
+        bytes = UINT64(string_init->getByteLength()) + element_size;
+        TY_IDX literal_ty = _builder->TB().ConvertType(string_init->getType());
+        WN *dest = WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx);
+        GenMstoreForString(dest, ConvertToNode(string_init), literal_ty,
+                           string_init->getByteLength(), 0, spos);
+      } else {
+        if (array_init->getNumInits()) {
+          Result dest = result;
+          dest.SetRef();
+          Result ret = ConvertInitListExpr(array_init, dest);
+          Is_True(ret.isNone(), ("result is not none"));
+          result = Result::nwNode(dest.GetLValue(), ty_idx);
+        }
+        // These value-initialized elements have an all-zero representation.
+        const Expr *filler = array_init->getArrayFiller();
+        if (!filler || !isa<ImplicitValueInitExpr>(filler) ||
+            !(base_element->isArithmeticType() || base_element->isEnumeralType() ||
+              base_element->isPointerType() || base_element->isNullPtrType()))
+          return result;
+        bytes = UINT64(array_init->getNumInits()) * element_size;
+      }
       WN *tail_size = WN_Sub(machine_uint_ty, WN_COPY_Tree(size_wn),
                              WN_Intconst(machine_uint_ty, bytes));
       WN *tail = WN_CreateMstore(bytes, ty_idx, WN_Intconst(MTYPE_I4, 0),
-                                WN_COPY_Tree(dest), tail_size);
+                                WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx), tail_size);
       WN_Set_Linenum(tail, spos);
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), tail);
-      return Result::nwSym(ST_st_idx(tmp_st), ty_idx);
-    }
-    if (array_init) {
-      Result dest = Result::nwSym(ST_st_idx(tmp_st), ty_idx);
-      dest.SetRef();
-      // if num inits of InitListExpr is zero, just return st
-      if (!array_init->getNumInits())
-        return Result::nwSym(ST_st_idx(tmp_st), ty_idx);
-      Result ret = ConvertInitListExpr(array_init, dest);
-      Is_True(ret.isNone(), ("result is not none"));
-      return Result::nwNode(dest.GetLValue(), ty_idx);
+      return result;
     }
     else if (isa<ImplicitValueInitExpr>(init)) {
       WN *mstore = WN_CreateMstore(0, ty_idx, WN_Intconst(MTYPE_I4, 0),

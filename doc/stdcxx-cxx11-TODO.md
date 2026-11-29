@@ -1670,8 +1670,17 @@ Phase 4 and the earlier statistical reference follow-ups remain open.
   process-group timeouts; runner self-checks verify failure reporting.
 - [x] **Linux x86-64 C++14 `-O2` verification.** Run the complete regular
   checkpoint and a broader pass-file sweep, and record remaining discrepancies.
-- [ ] **C++14 `<cfloat>`.** Investigate why `DECIMAL_DIG` is absent from the
-  staged headers in the reference check.
+- [x] **C++11/14 `<cfloat>` and `<float.h>`.** Expose the compiler's
+  target `DECIMAL_DIG` when the underlying header omits it in strict C++.
+  The `<cfloat>` reference now passes.
+- [x] **Scalar array list initialization (psclang).** Value-initialize the
+  remaining elements of a dynamically sized scalar array after explicit
+  braced initializers. The array regression uses allocator storage filled
+  with nonzero bytes and checks empty and partial lists.
+- [ ] **Class array list initialization (psclang).** With four elements,
+  `new Element[n]{7}` calls only the converting constructor at O0 and O2.
+  The remaining elements need their default constructors, with cleanup if
+  construction fails.
 - [ ] **IRIX (n32, big-endian).** The C++11 headers are untested there.
   The local n32 build has `PATH64_ENABLE_CLANG_FE=OFF` and no staged psclang.
   A C++11-capable IRIX stage and target runtime validation are still needed.

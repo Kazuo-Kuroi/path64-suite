@@ -44,3 +44,5 @@
 #  endif   // __EDG__ && __linux__ && !__INTEL_COMPILER
 
 #endif   // _RWSTD_NO_DEPRECATED_C_HEADERS
+
+#include <rw/_c11_cfloat.h>

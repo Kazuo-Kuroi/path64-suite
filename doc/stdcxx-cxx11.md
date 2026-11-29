@@ -1165,3 +1165,23 @@ Per-file results for this build are in
 `build-x86-audit/libstdcxx/cxx14-verification/reference-O2.json`. The same
 directory has the regular-checkpoint results, in-tree results and raw
 logs, including the initial timeout and retry.
+
+### Floating-point header and scalar array initialization fixes
+
+The staged compiler's floating-point header can omit `DECIMAL_DIG` in
+strict C++ mode. In C++11 and later, both `<cfloat>` and `<float.h>`
+use the compiler's target value when the underlying header omits the
+macro. The original numeric-limits regression checks the precision
+needed to round-trip a `long double`. The approved `<cfloat>` reference
+passes in C++11 and C++14 at `-O0` and `-O2`.
+
+psclang now value-initializes the unlisted elements of a dynamically
+sized scalar array with a braced initializer. The regression starts
+with nonzero storage and checks empty integer lists, partial floating
+lists and null pointer tails for successful nonthrowing allocation.
+
+All 94 C++11 and 95 C++14 in-tree checks pass at both optimization
+levels on Linux x86-64. The C++14 allocation reference selection also
+passes all 22 applicable tests at both levels with sized deallocation.
+The class-array probe still reproduces skipped default construction
+for elements omitted from a braced initializer.

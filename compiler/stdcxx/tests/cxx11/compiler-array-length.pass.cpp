@@ -18,7 +18,9 @@ void* operator new[](std::size_t n) {
 }
 void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
     ++allocations;
-    return fail_allocation ? 0 : std::malloc(n ? n : 1);
+    void* p = fail_allocation ? 0 : std::malloc(n ? n : 1);
+    if (p) std::memset(p, 0xa5, n);
+    return p;
 }
 void operator delete[](void* p) noexcept { std::free(p); }
 struct Element {
@@ -47,6 +49,24 @@ static void check_string_array_bounds() {
     assert(padded[0] == L'a' && padded[1] == L'b' && padded[2] == L'c');
     for (int i = 3; i < padded_count; ++i) assert(padded[i] == 0);
     delete[] padded;
+}
+
+static void check_scalar_array_initializers() {
+    volatile int count = 4;
+    int* empty = new int[count]{};
+    for (int i = 0; i < count; ++i) assert(empty[i] == 0);
+    delete[] empty;
+
+    double* partial = new double[count]{1.25, -2.5};
+    assert(partial[0] == 1.25 && partial[1] == -2.5);
+    assert(partial[2] == 0 && partial[3] == 0);
+    delete[] partial;
+
+    int value = 42;
+    int** pointers = new (std::nothrow) int*[count]{&value};
+    assert(pointers && pointers[0] == &value);
+    for (int i = 1; i < count; ++i) assert(pointers[i] == nullptr);
+    delete[] pointers;
 }
 
 int main() {
@@ -83,4 +103,5 @@ int main() {
     int* empty = new int[0];
     delete[] empty;
     check_string_array_bounds();
+    check_scalar_array_initializers();
 }
