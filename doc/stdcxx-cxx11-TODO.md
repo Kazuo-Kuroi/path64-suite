@@ -309,6 +309,12 @@ it into range. Deterministic tests cover both directions for each real type
 and verify that the fallback uses the original engine draw.
 [C++11 Weibull density](https://timsong-cpp.github.io/cppwp/n3337/rand.dist.pois.weibull)
 
+Cauchy sampling evaluates the tails from their distance to the uniform
+endpoint, preserving tiny offsets that would round away when centered.
+An exact zero draw is retried. Extreme-value sampling uses fused
+multiply-add when the scaled quantile risks overflow and the location
+can cancel it. Deterministic tests cover both tails for all three real types.
+
 ## Getting set up
 
 1. **Build the suite** as usual. The build's stage directory,
@@ -1175,6 +1181,8 @@ in C++14 at both optimization levels.
 - [x] (Codex) Recover Fisher F and Student t ratios when a gamma
   intermediate underflows.
 - [x] (Codex) Recover scaled Weibull results after power underflow or overflow.
+- [x] (Codex) Preserve Cauchy tail quantiles and finite extreme-value samples
+  when cancellation can recover an overflowing intermediate.
 - [ ] Random reference differences: the 16 fixed-seed higher-moment
   assertions still fail. Retain the comparison with the approved reference
   suite as samplers or tests evolve.
@@ -1216,6 +1224,8 @@ in C++14 at both optimization levels.
 - [x] (Codex) Route numeric regex syntax through `RegexTraits::value`.
 - [x] (Codex) Preserve captures across rejected empty ECMAScript repeats
   and exit bounded repetitions on the first skipped iteration.
+- [x] (Codex) Parse ECMAScript escape syntax and standard bracket class names
+  independently of case translation for input matching.
 - [ ] Continue regex grammar and resource-limit coverage. The reference
   exact-message check still differs because diagnostic wording is
   implementation-defined. The locale-gated ECMAScript search test also

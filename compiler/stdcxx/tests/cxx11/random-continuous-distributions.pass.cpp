@@ -96,6 +96,39 @@ template<class R> void weibull_scaling() {
     }
 }
 
+template<class R> void location_scale_tails() {
+    const uint64_t half=UINT64_C(1)<<63;
+    const uint64_t tail[]={4}, right_tail[]={UINT64_MAX-3}, endpoint[]={0,half};
+    const R tolerance=16*std::numeric_limits<R>::epsilon();
+    const long double pi=std::acos(-1.0L);
+    FixedDraws<R> left(tail), right(right_tail), right_control(right_tail);
+    const R left_value=std::cauchy_distribution<R>()(left);
+    const R right_u=std::generate_canonical<R,std::numeric_limits<R>::digits>(right_control);
+    const R right_value=std::cauchy_distribution<R>()(right);
+    assert(std::abs(left_value/(-1/std::tan(std::ldexp(pi,-62)))-1)<tolerance);
+    assert(std::abs(right_value*std::tan(pi*(1-static_cast<long double>(right_u)))-1)<
+           tolerance);
+    assert(left.consumed==left.width() && right.consumed==right.width());
+
+    FixedDraws<R> midpoint(endpoint);
+    assert(std::cauchy_distribution<R>(3,2)(midpoint)==3);
+    assert(midpoint.consumed==2*midpoint.width());
+
+    const R maximum=(std::numeric_limits<R>::max)();
+    const uint64_t draws[]={3*(half/2),half/32};
+    const R uniforms[]={R(0.75),R(1)/64};
+    const R locations[]={-maximum,maximum};
+    for (unsigned i=0;i<2;++i) {
+        const R quantile=std::log(-std::log(uniforms[i]));
+        const R expected=maximum*(locations[i]/maximum-quantile);
+        const uint64_t sequence[]={draws[i]};
+        FixedDraws<R> engine(sequence);
+        const R value=std::extreme_value_distribution<R>(locations[i],maximum)(engine);
+        assert(std::isfinite(value) && std::abs(value/expected-1)<tolerance);
+        assert(engine.consumed==engine.width());
+    }
+}
+
 template<class R> void small_degrees() {
     const uint64_t quarter=UINT64_C(1)<<62;
     const uint64_t half=2*quarter, three_quarters=3*quarter;
@@ -146,6 +179,9 @@ int main() {
     weibull_scaling<float>();
     weibull_scaling<double>();
     weibull_scaling<long double>();
+    location_scale_tails<float>();
+    location_scale_tails<double>();
+    location_scale_tails<long double>();
     small_degrees<float>();
     small_degrees<double>();
     small_degrees<long double>();

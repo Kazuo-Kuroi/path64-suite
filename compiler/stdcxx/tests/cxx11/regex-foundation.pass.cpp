@@ -5,7 +5,16 @@
 #include <cstring>
 struct Fold : std::ctype<char> {
     Fold() : std::ctype<char>() {}
-    char do_tolower(char c) const { return c=='@'?'a':std::ctype<char>::do_tolower(c); }
+    char do_tolower(char c) const {
+        if (c=='@') return 'a';
+        if (c=='I') return '!';
+        return std::ctype<char>::do_tolower(c);
+    }
+};
+struct UppercaseTraits : std::regex_traits<char> {
+    char translate_nocase(char c) const {
+        return c>='a' && c<='z' ? char(c-'a'+'A') : c;
+    }
 };
 struct CountingTraits : std::regex_traits<char> {
     static unsigned decimal, octal, hex;
@@ -55,6 +64,15 @@ int main() {
     assert(t.translate_nocase('@')=='a' && t.translate('@')=='@' && t.getloc()==custom);
     assert(t.imbue(old)==custom);
     using namespace std::regex_constants;
+    std::regex localized;
+    localized.imbue(custom);
+    localized.assign("\\@[[:DIGIT:]]\\cI",icase);
+    assert(std::regex_match("a7\t",localized));
+    try { localized.assign("\\c@"); assert(false); }
+    catch (const std::regex_error& e) { assert(e.code()==error_escape); }
+    std::basic_regex<char,UppercaseTraits> escapes("\\d[\\D]\\s[\\S]\\w[\\W]x",icase);
+    assert(std::regex_match("5a !_-X",escapes));
+    assert(!std::regex_match("53 !_-X",escapes));
     std::basic_regex<char,CountingTraits> numbers("(x){2}\\1\\x61");
     assert(std::regex_match("xxxa",numbers));
     assert(CountingTraits::decimal==2 && CountingTraits::hex==2);

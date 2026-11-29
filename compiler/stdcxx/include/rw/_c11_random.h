@@ -928,7 +928,14 @@ public:
     template<class _G> result_type operator()(_G& __g,const param_type& __p) {
         _Real __u;
         do { __u=generate_canonical<_Real,numeric_limits<_Real>::digits>(__g); } while (__u==0);
-        return __p.a()-__p.b()*std::log(-std::log(__u));
+        const _Real __q=std::log(-std::log(__u));
+        const _Real __a=__p.a(), __b=__p.b();
+        const _Real __magnitude=std::abs(__q);
+        // Cancellation can leave a finite sample even when b*q would overflow.
+        if (__magnitude>1 && ((__a>0 && __q>0) || (__a<0 && __q<0)) &&
+            std::isfinite(__a) && __b>=(numeric_limits<_Real>::max)()/__magnitude)
+            return std::fma(-__b,__q,__a);
+        return __a-__b*__q;
     }
     friend bool operator==(const extreme_value_distribution& __x,const extreme_value_distribution& __y) { return __x.__param==__y.__param; }
     friend bool operator!=(const extreme_value_distribution& __x,const extreme_value_distribution& __y) { return !(__x==__y); }
@@ -1008,7 +1015,13 @@ public:
     template<class _G> result_type operator()(_G& __g) { return (*this)(__g,__param); }
     template<class _G> result_type operator()(_G& __g,const param_type& __p) {
         const _Real __pi=std::acos(_Real(-1));
-        _Real __u=generate_canonical<_Real,numeric_limits<_Real>::digits>(__g);
+        _Real __u;
+        do { __u=generate_canonical<_Real,numeric_limits<_Real>::digits>(__g); } while (__u==0);
+        // Evaluate the tails using their distance from the tangent pole.
+        if (__u<_Real(0.25))
+            return __p.a()-__p.b()/std::tan(__pi*__u);
+        if (__u>_Real(0.75))
+            return __p.a()+__p.b()/std::tan(__pi*(_Real(1)-__u));
         return __p.a()+__p.b()*std::tan(__pi*(__u-_Real(0.5)));
     }
     friend bool operator==(const cauchy_distribution& __x,const cauchy_distribution& __y) { return __x.__param==__y.__param; }

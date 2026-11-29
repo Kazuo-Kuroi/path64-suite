@@ -69,6 +69,12 @@ public:
         : runtime_error(__message(__value)),__code(__value) {}
     regex_constants::error_type code() const { return __code; }
 };
+namespace __rw_regex {
+// Grammar letters and standardized character class names use the basic letters.
+template<class _C> _C __syntax_lower(_C __c) {
+    return __c>=_C('A') && __c<=_C('Z') ? _C(__c-_C('A')+_C('a')) : __c;
+}
+}
 template<class _C> class regex_traits {
     locale __locale;
     const ctype<_C>& __ctype() const { return use_facet<ctype<_C> >(__locale); }
@@ -136,7 +142,10 @@ public:
         return string_type();
     }
     template<class _I> char_class_type lookup_classname(_I __first,_I __last,bool __icase=false) const {
-        string __key=__name(__first,__last); char_class_type __mask=0;
+        string __key;
+        for (;__first!=__last;++__first)
+            __key+=__rw_regex::__syntax_lower(__ctype().narrow(*__first,'\0'));
+        char_class_type __mask=0;
         if (__key=="alnum") __mask=ctype_base::alnum;
         else if (__key=="alpha") __mask=ctype_base::alpha;
         else if (__key=="blank") __mask=ctype_base::blank;
@@ -443,11 +452,11 @@ template<class _C,class _T> struct __program {
         }
         if (c==_C('c')) {
             if (at==pattern.size()) fail(regex_constants::error_escape);
-            _C letter=traits.translate_nocase(pattern[at++]);
+            _C letter=__syntax_lower(pattern[at++]);
             if (letter<_C('a') || letter>_C('z')) fail(regex_constants::error_escape);
             return _C(letter-_C('a')+1);
         }
-        _C lower=traits.translate_nocase(c);
+        _C lower=__syntax_lower(c);
         if ((lower>=_C('a') && lower<=_C('z')) || (c>=_C('0') && c<=_C('9'))) fail(regex_constants::error_escape);
         return c;
     }
@@ -475,7 +484,7 @@ template<class _C,class _T> struct __program {
         return c;
     }
     bool shorthand(_C c,__term& term) {
-        _C lower=traits.translate_nocase(c);
+        _C lower=__syntax_lower(c);
         if (lower!=_C('d') && lower!=_C('w') && lower!=_C('s')) return false;
         term.kind=__term::__class; term.negate=c!=lower;
         term.mask=traits.lookup_classname(&lower,&lower+1,(flags&regex_constants::icase)!=0); return true;

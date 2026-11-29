@@ -1093,3 +1093,25 @@ the result. The original draw still supplies the sample.
 The Linux x86-64 in-tree suites pass all 94 C++11 and 95 C++14 tests at
 O0 and O2. The regular C++14 random and regex reference runs retain the
 same per-file results at both optimization levels.
+
+### Random tail quantiles and ECMAScript escape syntax
+
+Cauchy sampling computes the tail quantiles using the distance to the
+uniform endpoint. This preserves tiny offsets near the tangent poles.
+The sampler retries an exact zero draw. Extreme-value sampling uses
+fused multiply-add when the scaled quantile risks overflow and the
+location can cancel it. Fixed engine draws cover both tails and check
+draw counts for float, double and long double.
+
+ECMAScript shorthand and control escapes use the spelling defined by the
+grammar. The default regex traits recognize standard bracket class names
+regardless of the locale facet's case mapping. Case-insensitive matching
+still uses the supplied traits to compare input characters.
+[C++11 regex grammar](https://timsong-cpp.github.io/cppwp/n3337/re.grammar)
+
+On Linux x86-64, all 94 C++11 and 95 C++14 in-tree tests pass at
+`-O0` and `-O2`. A C++98 include and link probe passes with the legacy
+front end. At both optimization levels the C++14 libc++ 8 reference
+results match the previous per-file results, with 477 of 493 random
+tests and 150 of 151 applicable regex tests passing. Direct execution
+passes 14 of 15 locale-gated regex tests at both levels.
