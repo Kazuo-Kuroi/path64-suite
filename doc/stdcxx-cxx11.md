@@ -1056,3 +1056,20 @@ On Linux x86-64, the C++14 reference runs passed 477 of 493 random tests
 and 150 of 151 applicable regex tests at O0 and O2. The random failures
 are the same fixed-seed moment assertions. The regex failure checks exact
 diagnostic wording. All 15 locale-gated regex tests passed directly.
+
+### Small-degree ratio sampling and regex traits
+
+Fisher F and Student t reuse the gamma sampler's retained factors to
+recover their ratios when a gamma intermediate rounds to zero or infinity.
+Both preserve the order and count of engine draws. The regression covers
+finite ratios even when the individual factors underflow, including
+subnormal degrees of freedom for Fisher F.
+
+The regex parser uses the supplied traits object's `value` function for
+decimal bounds and backreferences and for octal and hexadecimal escapes.
+The traits regression checks which radices the parser requests.
+
+The Linux x86-64 in-tree suites pass all 94 C++11 and 95 C++14 tests
+at O0 and O2. The C++14 random and regex reference sweeps retain all
+prior per-file results at both optimization levels. The 15 locale-gated
+regex cases pass directly.

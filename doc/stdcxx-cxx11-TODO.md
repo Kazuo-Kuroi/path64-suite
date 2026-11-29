@@ -256,6 +256,10 @@ Basic and grep backreferences require the captured group to participate.
 A group that matches an empty string supplies a valid empty backreference.
 [POSIX regular expressions](https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap09.html)
 
+The parser calls `RegexTraits::value` for interval bounds, backreference
+numbers, and octal and hexadecimal escapes. An instrumented traits class
+checks the decimal, octal, and hexadecimal calls. [C++11 regex grammar](https://timsong-cpp.github.io/cppwp/n3337/re.grammar)
+
 ### Random numerical follow-up
 
 For shapes below one, gamma sampling now recombines its factors in the
@@ -274,6 +278,15 @@ The draw count now uses the engine's actual range. Repeated division of
 `2^bits - 1` finds the first sufficient power without constructing that
 power. A six-value engine draws twice for five bits and three times for six
 bits. [C++11 generate_canonical requirements](https://timsong-cpp.github.io/cppwp/n3337/rand.util.canonical)
+
+Fisher F and Student t retain the gamma proposal and the small-shape
+uniform factor. Normal intermediates use the ordinary ratio. When an
+intermediate rounds outside the normal range, the ratio is formed with
+logarithms. Fisher F subtracts the tail terms before dividing by the
+common degree so equal terms can cancel even for subnormal parameters.
+The fallback uses the smallest positive normal value for an exact-zero
+uniform draw. Deterministic tests check surviving finite results, overflows
+and underflows, and draw counts for all three real types.
 
 ## Getting set up
 
@@ -1138,6 +1151,8 @@ in C++14 at both optimization levels.
   minimum is too large to be represented exactly by the result type.
 - [x] (Codex) Use the specified `generate_canonical` draw count for engine
   ranges that are not powers of two.
+- [x] (Codex) Recover Fisher F and Student t ratios when a gamma
+  intermediate underflows.
 - [ ] Random reference differences: the 16 fixed-seed higher-moment
   assertions still fail. Retain the comparison with the approved reference
   suite as samplers or tests evolve.
@@ -1176,6 +1191,7 @@ in C++14 at both optimization levels.
   ECMAScript NUL escapes followed by decimal digits.
 - [x] (Codex) Index random-access regex input directly and distinguish
   unmatched groups from empty captures in basic and grep backreferences.
+- [x] (Codex) Route numeric regex syntax through `RegexTraits::value`.
 - [ ] Continue regex grammar and resource-limit coverage. The reference
   exact-message check still differs because diagnostic wording is
   implementation-defined.

@@ -4,6 +4,7 @@
 #include <sstream>
 #include <cmath>
 #include <cassert>
+#include <stdint.h>
 
 template<class D,class CDF> void cdf_bins(D d,CDF cdf) {
     const unsigned seeds[]={37,401,2029};
@@ -55,7 +56,75 @@ struct ZeroThenMidpoint {
     static constexpr unsigned max() { return 0xffffffffU; }
     unsigned operator()() { return calls++?0x80000000U:0; }
 };
+
+template<class R> struct FixedDraws {
+    typedef uint64_t result_type;
+    const result_type* values;
+    std::size_t count, consumed;
+    template<std::size_t N> explicit FixedDraws(const result_type (&draws)[N])
+        : values(draws), count(N), consumed(0) {}
+    static constexpr result_type min() { return 0; }
+    static constexpr result_type max() { return UINT64_MAX; }
+    static constexpr std::size_t width() {
+        return (std::numeric_limits<R>::digits+63)/64;
+    }
+    result_type operator()() {
+        const std::size_t index=consumed++;
+        assert(index/width()<count);
+        return index%width()+1==width() ? values[index/width()] : 0;
+    }
+};
+
+template<class R> void small_degrees() {
+    const uint64_t quarter=UINT64_C(1)<<62;
+    const uint64_t half=2*quarter, three_quarters=3*quarter;
+    const uint64_t first[]={three_quarters,half,quarter};
+    const uint64_t second[]={quarter,half,quarter};
+    const uint64_t fisher_draws[]={three_quarters,half,quarter,half,
+                                   quarter,half,quarter,half};
+    const uint64_t zero_draws[]={three_quarters,half,quarter,0,quarter,half,quarter,0};
+    const R tiny=(std::numeric_limits<R>::denorm_min)();
+    const R parameters[]={R(1)/(4*std::numeric_limits<R>::max_exponent),tiny};
+    for (R n:parameters) {
+        if (n==0) continue;
+        FixedDraws<R> first_control(first), second_control(second);
+        const R expected=std::gamma_distribution<R>(1+n/2)(first_control)/
+                         std::gamma_distribution<R>(1+n/2)(second_control);
+        FixedDraws<R> samples(fisher_draws);
+        const R value=std::fisher_f_distribution<R>(n,n)(samples);
+        assert(std::isfinite(value) && samples.consumed==8*samples.width());
+        assert(std::abs(value/expected-1)<64*std::numeric_limits<R>::epsilon());
+        FixedDraws<R> zeros(zero_draws);
+        assert(std::abs(std::fisher_f_distribution<R>(n,n)(zeros)/expected-1)<
+               64*std::numeric_limits<R>::epsilon());
+        FixedDraws<R> left(fisher_draws), right(fisher_draws);
+        assert(std::fisher_f_distribution<R>(n,2*n)(left)==0);
+        assert(std::isinf(std::fisher_f_distribution<R>(2*n,n)(right)));
+    }
+
+    const long double limit=std::log(static_cast<long double>((std::numeric_limits<R>::max)()));
+    const R n=static_cast<R>(std::log(2.0L)/(0.75L*limit));
+    const uint64_t student_draws[]={three_quarters,half,quarter,half,quarter,half};
+    FixedDraws<R> normal_draws(first), gamma_draws(second), samples(student_draws);
+    const R normal=std::normal_distribution<R>()(normal_draws);
+    const R gamma=std::gamma_distribution<R>(1+n/2)(gamma_draws);
+    const long double log_expected=std::log(static_cast<long double>(normal))-
+        (std::log(static_cast<long double>(gamma))+std::log(2.0L/n))/2+
+        std::log(2.0L)/n;
+    const R value=std::student_t_distribution<R>(n)(samples);
+    assert(std::isfinite(value) && value>0 && samples.consumed==6*samples.width());
+    assert(std::abs(std::log(static_cast<long double>(value))-log_expected)<
+           32*std::numeric_limits<R>::epsilon()*limit);
+    const uint64_t zero_normal[]={half,three_quarters,quarter,half,quarter,half};
+    FixedDraws<R> zero_sample(zero_normal);
+    assert(std::student_t_distribution<R>(n)(zero_sample)==0);
+    assert(zero_sample.consumed==6*zero_sample.width());
+}
+
 int main() {
+    small_degrees<float>();
+    small_degrees<double>();
+    small_degrees<long double>();
     ZeroThenMidpoint endpoint;
     float value=std::extreme_value_distribution<float>()(endpoint);
     assert(std::isfinite(value) && endpoint.calls==2);

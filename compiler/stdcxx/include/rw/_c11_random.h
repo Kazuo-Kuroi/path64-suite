@@ -772,6 +772,45 @@ template<class _Real,class _G> _Real __gamma_shape(_Real __shape,_G& __g) {
         if (std::log(__u)<_Real(0.5)*__z*__z+__d*(1-__v+std::log(__v))) return __d*__v;
     }
 }
+
+template<class _Real> struct __gamma_sample {
+    _Real __proposal, __uniform;
+
+    _Real __scaled(_Real __shape,_Real __scale) const {
+        if (__shape>=1) return __proposal*__scale;
+        if (__uniform==0) return 0;
+        const _Real __power=std::pow(__uniform,1/__shape);
+        const _Real __adjusted=__proposal*__power;
+        // A large scale can recover a subnormal intermediate.
+        if (__scale>1 && (__power<(numeric_limits<_Real>::min)() ||
+                          __adjusted<(numeric_limits<_Real>::min)()))
+            return std::exp(std::log(__proposal)+std::log(__scale)+
+                            std::log(__uniform)/__shape);
+        return __adjusted*__scale;
+    }
+
+    _Real __normalized(_Real __degrees) const {
+        // A subnormal degree can overflow 2/degrees. The ratio samplers
+        // use the retained factors in this case.
+        if (__degrees<(numeric_limits<_Real>::min)()) return 0;
+        return __scaled(__degrees/2,2/__degrees);
+    }
+
+    long double __log_uniform() const {
+        // An engine can draw exactly zero. A positive tail surrogate keeps
+        // the logarithms defined when both sampled factors are zero.
+        const long double __tail = __uniform ? __uniform : (numeric_limits<_Real>::min)();
+        return std::log(__tail);
+    }
+};
+
+template<class _Real,class _G> __gamma_sample<_Real> __draw_gamma(_Real __shape,_G& __g) {
+    // Raising a uniform sample extends the shape >= 1 proposal to (0,1).
+    const _Real __proposal=__gamma_shape(__shape<1?__shape+1:__shape,__g);
+    const _Real __uniform=__shape<1 ?
+        generate_canonical<_Real,numeric_limits<_Real>::digits>(__g) : _Real(1);
+    return __gamma_sample<_Real>{__proposal,__uniform};
+}
 }
 template<class _Real=double> class gamma_distribution {
     static_assert(is_floating_point<_Real>::value,"gamma distribution requires a floating-point result type");
@@ -797,23 +836,7 @@ public:
     param_type param() const { return __param; } void param(const param_type& __p) { __param=__p; }
     template<class _G> result_type operator()(_G& __g) { return (*this)(__g,__param); }
     template<class _G> result_type operator()(_G& __g,const param_type& __p) {
-        // Raising a uniform sample extends the shape >= 1 proposal to (0,1).
-        _Real __shape=__p.alpha();
-        _Real __value=__rw_random::__gamma_shape(__shape<1?__shape+1:__shape,__g);
-        if (__shape<1) {
-            const _Real __u=generate_canonical<_Real,numeric_limits<_Real>::digits>(__g);
-            if (__u==0) return 0;
-            const _Real __power=std::pow(__u,1/__shape);
-            const _Real __adjusted=__value*__power;
-            // A large scale can bring an underflowed intermediate back
-            // into range. Recombine the factors in the logarithmic domain.
-            if (__p.beta()>1 && (__power<(numeric_limits<_Real>::min)() ||
-                               __adjusted<(numeric_limits<_Real>::min)()))
-                return std::exp(std::log(__value)+std::log(__p.beta())+
-                                std::log(__u)/__shape);
-            __value=__adjusted;
-        }
-        return __value*__p.beta();
+        return __rw_random::__draw_gamma(__p.alpha(),__g).__scaled(__p.alpha(),__p.beta());
     }
     friend bool operator==(const gamma_distribution& __x,const gamma_distribution& __y) { return __x.__param==__y.__param; }
     friend bool operator!=(const gamma_distribution& __x,const gamma_distribution& __y) { return !(__x==__y); }
@@ -1015,9 +1038,22 @@ public:
     template<class _G> result_type operator()(_G& __g) { return (*this)(__g,__param); }
     template<class _G> result_type operator()(_G& __g,const param_type& __p) {
         // Ratio of independent chi-squared variates divided by their degrees.
-        _Real __x=gamma_distribution<_Real>(__p.m()/2,2/__p.m())(__g);
-        _Real __y=gamma_distribution<_Real>(__p.n()/2,2/__p.n())(__g);
-        return __x/__y;
+        const auto __numerator=__rw_random::__draw_gamma(__p.m()/2,__g);
+        const auto __denominator=__rw_random::__draw_gamma(__p.n()/2,__g);
+        const _Real __x=__numerator.__normalized(__p.m());
+        const _Real __y=__denominator.__normalized(__p.n());
+        if (std::isnormal(__x) && std::isnormal(__y)) return __x/__y;
+
+        const long double __m=__p.m(), __n=__p.n(), __common=(std::min)(__m,__n);
+        // Subtract the small-shape terms before dividing by a tiny degree.
+        // Each of those terms can overflow on its own.
+        const long double __tail=__numerator.__log_uniform()*(__common/__m)-
+                                 __denominator.__log_uniform()*(__common/__n);
+        const long double __log_ratio=
+            std::log(static_cast<long double>(__numerator.__proposal))-
+            std::log(static_cast<long double>(__denominator.__proposal))+
+            (std::log(__n)-std::log(__m))+2*__tail/__common;
+        return static_cast<_Real>(std::exp(__log_ratio));
     }
     friend bool operator==(const fisher_f_distribution& __x,const fisher_f_distribution& __y) { return __x.__param==__y.__param; }
     friend bool operator!=(const fisher_f_distribution& __x,const fisher_f_distribution& __y) { return !(__x==__y); }
@@ -1059,8 +1095,18 @@ public:
         // Independent normal divided by sqrt(chi-squared/n).
         normal_distribution<_Real> __normal;
         _Real __z=__normal(__g);
-        _Real __v=gamma_distribution<_Real>(__p.n()/2,2/__p.n())(__g);
-        return __z/std::sqrt(__v);
+        const auto __sample=__rw_random::__draw_gamma(__p.n()/2,__g);
+        const _Real __v=__sample.__normalized(__p.n());
+        if (std::isnormal(__v)) return __z/std::sqrt(__v);
+        if (__z==0) return __z;
+
+        const long double __n=__p.n();
+        const long double __log_divisor=
+            (std::log(static_cast<long double>(__sample.__proposal))+std::log(2.0L)-
+             std::log(__n))/2+__sample.__log_uniform()/__n;
+        const _Real __magnitude=static_cast<_Real>(
+            std::exp(std::log(std::abs(static_cast<long double>(__z)))-__log_divisor));
+        return std::copysign(__magnitude,__z);
     }
     friend bool operator==(const student_t_distribution& __x,const student_t_distribution& __y) { return __x.__param==__y.__param; }
     friend bool operator!=(const student_t_distribution& __x,const student_t_distribution& __y) { return !(__x==__y); }

@@ -418,6 +418,11 @@ template<class _C,class _T> struct __program {
         out.push_back(n); return int(out.size()-1);
     }
     int join(__kind k,int a,int b) { __node n(k); n.left=a; n.right=b; return put(n); }
+    unsigned digit_value(_C c,int radix,regex_constants::error_type error) const {
+        const int digit=traits.value(c,radix);
+        if (digit<0 || digit>=radix) fail(error);
+        return unsigned(digit);
+    }
     _C escaped_char(_C c) {
         if (c==_C('n')) return _C('\n'); if (c==_C('r')) return _C('\r');
         if (c==_C('t')) return _C('\t'); if (c==_C('v')) return _C('\v'); if (c==_C('f')) return _C('\f');
@@ -430,8 +435,7 @@ template<class _C,class _T> struct __program {
             unsigned count=c==_C('x')?2:4, value=0;
             for (unsigned i=0;i<count;++i) {
                 if (at==pattern.size()) fail(regex_constants::error_escape);
-                int digit=traits.value(pattern[at++],16); if (digit<0) fail(regex_constants::error_escape);
-                value=value*16+unsigned(digit);
+                value=value*16+digit_value(pattern[at++],16,regex_constants::error_escape);
             }
             if (c==_C('u') && value>static_cast<unsigned long>((numeric_limits<_C>::max)()))
                 fail(regex_constants::error_escape);
@@ -449,10 +453,10 @@ template<class _C,class _T> struct __program {
     }
     _C awk_escape(_C c) {
         if (c>=_C('0') && c<=_C('7')) {
-            unsigned value=unsigned(c-_C('0'));
+            unsigned value=digit_value(c,8,regex_constants::error_escape);
             for (unsigned count=1;count<3 && at<pattern.size();++count) {
                 if (pattern[at]<_C('0') || pattern[at]>_C('7')) break;
-                value=value*8+unsigned(pattern[at++]-_C('0'));
+                value=value*8+digit_value(pattern[at++],8,regex_constants::error_escape);
             }
             return _C(value);
         }
@@ -623,14 +627,15 @@ template<class _C,class _T> struct __program {
                 n.negate=escaped==_C('B');
             } else if ((!grammar() || basic_grammar()) && escaped>=_C('1') && escaped<=_C('9')) {
                 n.kind=__backref;
-                n.group=size_t(escaped-_C('0'));
+                n.group=digit_value(escaped,10,regex_constants::error_backref);
+                if (!n.group) fail(regex_constants::error_backref);
                 if (basic_grammar() && (n.group>marks ||
                     std::find(open_groups.begin(),open_groups.end(),n.group)!=open_groups.end()))
                     fail(regex_constants::error_backref);
                 while (!grammar() && at<pattern.size() &&
                        pattern[at]>=_C('0') && pattern[at]<=_C('9')) {
                     if (n.group>10000) fail(regex_constants::error_backref);
-                    n.group=n.group*10+size_t(pattern[at++]-_C('0'));
+                    n.group=n.group*10+digit_value(pattern[at++],10,regex_constants::error_backref);
                 }
                 if (n.group>max_ref) max_ref=n.group;
             } else n.value=grammar()?posix_escape(escaped):escaped_char(escaped);
@@ -642,7 +647,7 @@ template<class _C,class _T> struct __program {
         size_t value=0;
         const size_t limit=(numeric_limits<int>::max)();
         while (at<pattern.size() && pattern[at]>=_C('0') && pattern[at]<=_C('9')) {
-            const size_t digit=size_t(pattern[at++]-_C('0'));
+            const size_t digit=digit_value(pattern[at++],10,regex_constants::error_badbrace);
             if (value>(limit-digit)/10) fail(regex_constants::error_badbrace);
             value=value*10+digit;
         }

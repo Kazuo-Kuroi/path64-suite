@@ -7,6 +7,18 @@ struct Fold : std::ctype<char> {
     Fold() : std::ctype<char>() {}
     char do_tolower(char c) const { return c=='@'?'a':std::ctype<char>::do_tolower(c); }
 };
+struct CountingTraits : std::regex_traits<char> {
+    static unsigned decimal, octal, hex;
+    int value(char c, int radix) const {
+        if (radix==10) ++decimal;
+        if (radix==8) ++octal;
+        if (radix==16) ++hex;
+        return std::regex_traits<char>::value(c,radix);
+    }
+};
+unsigned CountingTraits::decimal=0;
+unsigned CountingTraits::octal=0;
+unsigned CountingTraits::hex=0;
 template<class C> void traits() {
     std::regex_traits<C> t;
     const C word[]={C('w')},blank[]={C('b'),C('l'),C('a'),C('n'),C('k')};
@@ -43,6 +55,13 @@ int main() {
     assert(t.translate_nocase('@')=='a' && t.translate('@')=='@' && t.getloc()==custom);
     assert(t.imbue(old)==custom);
     using namespace std::regex_constants;
+    std::basic_regex<char,CountingTraits> numbers("(x){2}\\1\\x61");
+    assert(std::regex_match("xxxa",numbers));
+    assert(CountingTraits::decimal==2 && CountingTraits::hex==2);
+    numbers.assign("\\(a\\)\\{2\\}\\1",basic);
+    assert(std::regex_match("aaa",numbers) && CountingTraits::decimal==4);
+    numbers.assign("\\141",awk);
+    assert(std::regex_match("a",numbers) && CountingTraits::octal==3);
     syntax_option_type flags=icase|nosubs; flags^=nosubs; assert(flags==icase);
     match_flag_type match=match_not_bol|format_no_copy; match&=~match_not_bol; assert(match==format_no_copy);
     try { throw std::regex_error(error_range); }
