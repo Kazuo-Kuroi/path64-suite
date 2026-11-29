@@ -18,8 +18,16 @@ behavior beyond the tested cases. Validation of libc locale integration on
 FreeBSD and NetBSD is pending. The algorithm
 follow-up below closes the six failures from the November 25 audit. Random
 sampling still differs from the fixed-seed reference assertions. The compiler
-follow-ups cover native atomic ordering on other platforms and host-Clang
-array-bound lowering. Hosted i386 and IRIX validation remain open.
+follow-ups cover native atomic ordering on other platforms and an external
+host-Clang array-bound discrepancy. Hosted i386 and IRIX validation remain open.
+
+### November 29 C++14 verification
+
+The Linux x86-64 sweep covers the entire regular reference checkpoint and
+additional core library, container, algorithm, stream, random and regex
+tests. The [verification results](stdcxx-cxx11.md#linux-x86-64-c14-verification)
+record the broader sweep and its remaining failures. The `<cfloat>` check
+exposed a missing `DECIMAL_DIG` macro in the staged C++14 headers.
 
 The other tracked TODO files are component backlogs for the assembler,
 libunwind and PathDB. This checkpoint covers the active PathScale C++11/14
@@ -1660,8 +1668,10 @@ Phase 4 and the earlier statistical reference follow-ups remain open.
   Missing selections and empty suites are errors. Original tests can run
   without a reference checkout. Compilation and execution have bounded
   process-group timeouts; runner self-checks verify failure reporting.
-- [ ] **`-std=c++14` and `-O2` across the board.** Completed batches record
-  their C++11/C++14 optimization matrix above; extend it to the remaining work.
+- [x] **Linux x86-64 C++14 `-O2` verification.** Run the complete regular
+  checkpoint and a broader pass-file sweep, and record remaining discrepancies.
+- [ ] **C++14 `<cfloat>`.** Investigate why `DECIMAL_DIG` is absent from the
+  staged headers in the reference check.
 - [ ] **IRIX (n32, big-endian).** The C++11 headers are untested there.
   The local n32 build has `PATH64_ENABLE_CLANG_FE=OFF` and no staged psclang.
   A C++11-capable IRIX stage and target runtime validation are still needed.

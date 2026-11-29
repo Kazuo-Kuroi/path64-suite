@@ -1129,3 +1129,39 @@ A standalone C++14 probe with a class-specific allocator reproduces
 host Clang 21.1.8's `SIZE_MAX` request at `-O0` and `-O2` with the
 system runtime. The allocator throws `bad_alloc`. psclang throws
 `bad_array_new_length` before the allocator runs.
+
+### Linux x86-64 C++14 verification
+
+The November 29 sweep used psclang with the approved libc++ 8.0.1
+reference. The regular checkpoint passed all 1,990 applicable reference
+files at `-O2`, with 280 excluded by the runner. All 95 in-tree tests
+passed at both `-O0` and `-O2`.
+
+| Extended `-O2` reference selection | Pass / applicable | Excluded | XFAIL |
+| --- | ---: | ---: | ---: |
+| Language support, limits and utilities | 589 / 614 | 51 | 1 |
+| Containers | 921 / 930 | 68 | 0 |
+| Algorithms, iterators, numeric operations, C headers, strings and Unicode conversions | 409 / 409 | 39 | 2 |
+| Streams and stream buffers | 100 / 100 | 12 | 0 |
+| Atomics, threading, scoped allocators, ratio, chrono and type indexing | 392 / 392 | 201 | 0 |
+| Random and regex | 627 / 644 | 16 | 0 |
+| Dynamic allocation with sized deallocation enabled | 22 / 22 | 14 | 0 |
+| Total | 3,060 / 3,111 | 401 | 3 |
+
+The 27 compile failures include missing `DECIMAL_DIG` in `<cfloat>`,
+23 feature-test files that check macros or expect later-standard headers,
+and the three previously recorded vector reference incompatibilities.
+The 24 runtime failures are the tuple-extension check, six list
+allocation tests, 16 fixed-seed random moment assertions and one regex
+diagnostic string check.
+
+The stream run used the two data files required by the input-stream
+tests. The deque range-insertion test timed out at the default 30-second
+limit during the parallel run and passed on an isolated retry with a
+90-second limit. That retry is included above. The allocation reference
+selection also passed 22 of 22 applicable files at `-O0`.
+
+Per-file results for this build are in
+`build-x86-audit/libstdcxx/cxx14-verification/reference-O2.json`. The same
+directory has the regular-checkpoint results, in-tree results and raw
+logs, including the initial timeout and retry.
