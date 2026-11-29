@@ -302,7 +302,8 @@ private:
 
   Result ConvertAddrLabelExpr(const clang::AddrLabelExpr*);
 
-  WN    *ConvertConstantArray(TY_IDX ty_ele, WN *bound, WN* body, WN **parm, INT cnt);
+  WN    *ConvertConstantArray(TY_IDX ty_ele, WN *bound, WN* body, WN **parm, INT cnt,
+                              INT64 stride = 0);
 
   SRCPOS SetSrcPos(clang::SourceLocation sl) { return _builder->SetSrcPos(sl); }
   SRCPOS GetSrcPos(void)                     { return _builder->GetSrcPos(); }

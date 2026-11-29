@@ -18,9 +18,8 @@ behavior beyond the tested cases. Validation of libc locale integration on
 FreeBSD and NetBSD is pending. The algorithm
 follow-up below closes the six failures from the November 25 audit. Random
 sampling still differs from the fixed-seed reference assertions. The compiler
-follow-ups cover native atomic ordering on other platforms, host-Clang
-array-bound lowering, and C++14 sized-delete selection. Hosted i386 and
-IRIX validation remain open.
+follow-ups cover native atomic ordering on other platforms and host-Clang
+array-bound lowering. Hosted i386 and IRIX validation remain open.
 
 The other tracked TODO files are component backlogs for the assembler,
 libunwind and PathDB. This checkpoint covers the active PathScale C++11/14
@@ -523,19 +522,25 @@ test without the library before fixing it in clang2whirl.
   throwing overload and return null if it throws. The dedicated
   `new-array-replacement.pass.cpp` test exercises both paths with psclang
   and host Clang.
-  The Linux x86-64 C++14 allocation reference sweep passes 20/22
-  applicable tests at both O0 and O2. The two sized-delete tests remain
-  open. [C++ allocation and deallocation requirements](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2013/n3690.pdf)
+  The Linux x86-64 C++14 allocation reference sweep passes 22/22
+  applicable tests at both O0 and O2 with sized deallocation enabled.
+  [C++ allocation and deallocation requirements](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2013/n3690.pdf)
 - [ ] **Host-Clang array-bound lowering.** `compiler-array-length.pass.cpp`
   now links with host Clang at O0. Host Clang passes an invalid bound as
   `SIZE_MAX` to the replacement allocator, which throws `bad_alloc`, and
   can elide the allocation at O2. psclang rejects the bound before the
   allocator runs and passes the original test at both levels.
-- [ ] **C++14 sized-delete selection.** The staged psclang selects
-  unsized global delete for the scalar and array libc++ 8 C++14 tests.
-  Both tests carry a Clang exclusion because the legacy Clang driver
-  requires an opt-in. Path64's driver currently rejects
-  `-fsized-deallocation`.
+- [x] **C++14 sized-delete selection.** Path64 forwards
+  `-fsized-deallocation` and `-fno-sized-deallocation` to psclang's
+  preprocessor and frontend. Sized global delete is opt-in. The compiler
+  passes the target's size type for scalar delete, delete through a virtual
+  destructor, and array delete. Array cookies preserve element alignment
+  and count innermost elements for multidimensional arrays.
+  `compiler-sized-delete.pass.cpp` checks the size, allocation pointer,
+  and reverse destruction order. Mixed psclang/host-Clang array allocation
+  and deletion passed in both directions on Linux x86-64. An i386
+  freestanding probe compiled and linked at O0 and O2. The test sandbox
+  rejected its 32-bit exit syscall, so i386 runtime validation remains open.
 - [x] **Call result read across a branchy conversion (back end).** At -O2,
   a call's result register could be read after a float-to-unsigned-64
   conversion that CG expands with branches; localization only followed

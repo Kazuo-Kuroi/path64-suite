@@ -2440,13 +2440,10 @@ WhirlExprBuilder::ConvertCXXBindTemporaryExpr(const CXXBindTemporaryExpr *expr, 
 //  stmt is the stmt inserted into loop body
 //  parms are STIDs for pointers referenced in loop, which will be increased/decreased
 //  inside the loop
-// idx = bound
-// while (idx > -1) {
-//  stmt;
-//  parms += sizeof(ty_ele);
-// }
+// A negative stride walks backward from one past the end for destruction.
 WN *
-WhirlExprBuilder::ConvertConstantArray(TY_IDX ty_ele, WN *bound, WN* stmt, WN **parm, INT cnt) {
+WhirlExprBuilder::ConvertConstantArray(TY_IDX ty_ele, WN *bound, WN* stmt, WN **parm, INT cnt,
+                                      INT64 stride) {
   Is_True(bound && MTYPE_is_integral(WN_rtype(bound)), ("bad bound"));
   Is_True(stmt && !OPERATOR_is_expression(WN_operator(stmt)), ("bad body stmt"));
   INT i;
@@ -2470,19 +2467,23 @@ WhirlExprBuilder::ConvertConstantArray(TY_IDX ty_ele, WN *bound, WN* stmt, WN **
 
   // create loop body
   WN *body = WN_CreateBlock();
-  WN_INSERT_BlockLast(body, stmt);
+  if (stride >= 0)
+    WN_INSERT_BlockLast(body, stmt);
 
   // increase parm
   TY_IDX ptr_ty = Make_Pointer_Type(ty_ele);
-  UINT64 ty_size = TY_size(ty_ele) ? TY_size(ty_ele) : 1;
+  if (!stride)
+    stride = TY_size(ty_ele) ? TY_size(ty_ele) : 1;
   for (i = 0; i < cnt; ++i) {
     WN *ld_wn = WN_Ldid(Pointer_Mtype, WN_offset(parm[i]), WN_st(parm[i]), ptr_ty);
     WN *add_wn = WN_Add(Pointer_Mtype, ld_wn,
-                        WN_Intconst(Pointer_Mtype, ty_size));
+                        WN_Intconst(Pointer_Mtype, stride));
     st_wn = WN_Stid(Pointer_Mtype, WN_offset(parm[i]), WN_st(parm[i]), ptr_ty, add_wn);
     WN_INSERT_BlockLast(body, st_wn);
     WN_Set_Linenum(st_wn, GetSrcPos());
   }
+  if (stride < 0)
+    WN_INSERT_BlockLast(body, stmt);
   WN *sub_wn = WN_Sub(mtyp,
                       WN_Ldid(mtyp, idx_ofst, idx_st, idx_ty),
                       WN_Intconst(mtyp, 1));
@@ -2534,9 +2535,19 @@ private:
   NewExprBranch& operator=(const NewExprBranch&);
 };
 
+// Itanium ABI array cookies put the count just before the first element.
+// Any additional padding precedes the count and preserves element alignment.
+static INT64 ArrayCookiePrefix(ASTContext &context, QualType element) {
+  const INT64 count_size = context.getTypeSizeInChars(context.getSizeType()).getQuantity();
+  const INT64 element_align = context.getTypeAlignInChars(element).getQuantity();
+  return element_align > count_size ? element_align : count_size;
+}
+
 Result
 WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
+  ASTContext &context = *_builder->Context();
   QualType type = expr->getAllocatedType();
+  QualType base_element = expr->isArray() ? context.getBaseElementType(type) : type;
   TY_IDX arr_ty = _builder->TB().ConvertType(type);
   SRCPOS spos = SetSrcPos(getLocation(expr));
 
@@ -2544,10 +2555,10 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   const bool nonthrowing = _builder->DeclBuilder().Call_nothrow(nw_func);
   bool need_cookie = false;
   if (expr->isArray() && !nw_func->isReservedGlobalPlacementOperator()) {
-    QualType elem = _builder->Context()->getBaseElementType(type);
     need_cookie = expr->doesUsualArrayDeleteWantSize() ||
-                  elem.isDestructedType() == QualType::DK_cxx_destructor;
+                  base_element.isDestructedType() == QualType::DK_cxx_destructor;
   }
+  const INT64 cookie_prefix = need_cookie ? ArrayCookiePrefix(context, base_element) : 0;
   TY_IDX ty_idx = _builder->TB().ConvertType(expr->getType());
   Is_True(TY_kind(ty_idx) == KIND_POINTER, ("not ptr type"));
   ST *tmp_st = Create_tmp_sym(Make_Pointer_Type(arr_ty), ".nwm.mptr", spos);
@@ -2555,9 +2566,9 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   WN *elem_count = NULL;
   WN *size_wn = NULL;
   TYPE_ID machine_uint_ty = _builder->TB().GetUIntPtrMType();
+  const INT64 element_size = context.getTypeSizeInChars(type).getQuantity();
   if (!expr->isArray()) {
-    INT64 type_size = _builder->Context()->getTypeSizeInChars(type).getQuantity();
-    size_wn = WN_Intconst(machine_uint_ty, type_size ? type_size : 1);
+    size_wn = WN_Intconst(machine_uint_ty, element_size ? element_size : 1);
   } else {
     const Expr *bound = getArraySize(expr);
     // Preserve the original signedness and width before conversion to size_t.
@@ -2571,12 +2582,12 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
     WN_Set_Linenum(saved, spos);
     WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), saved);
     raw = WN_Ldid(raw_ty, WN_offset(saved), WN_st(saved), MTYPE_To_TY(raw_ty));
-    const INT64 element_size = TY_size(arr_ty) ? TY_size(arr_ty) : 1;
+    const INT64 stride = element_size ? element_size : 1;
     if (_builder->Context()->getLangOpts().CPlusPlus11) {
       TYPE_ID check_ty = MTYPE_byte_size(raw_ty) > MTYPE_byte_size(machine_uint_ty)
                            ? MTYPE_U8 : machine_uint_ty;
       const UINT64 maximum = (((UINT64)1 << (MTYPE_byte_size(machine_uint_ty) * 8 - 1)) - 1
-                              - (need_cookie ? MTYPE_byte_size(Pointer_Mtype) : 0)) / element_size;
+                              - cookie_prefix) / stride;
       invalid = WN_GT(check_ty, WN_Type_Conversion(WN_COPY_Tree(raw), check_ty),
                        WN_Intconst(check_ty, maximum));
       if (expr->hasInitializer()) {
@@ -2590,7 +2601,12 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
     }
     elem_count = WN_Type_Conversion(raw, machine_uint_ty);
     size_wn = WN_Mpy(machine_uint_ty, WN_COPY_Tree(elem_count),
-                      WN_Intconst(machine_uint_ty, element_size));
+                      WN_Intconst(machine_uint_ty, stride));
+    // A multidimensional allocation is sized by rows, but its cookie and
+    // constructor loop count the innermost elements.
+    if (const ConstantArrayType *row = context.getAsConstantArrayType(type))
+      elem_count = WN_Mpy(machine_uint_ty, elem_count,
+          WN_Intconst(machine_uint_ty, context.getConstantArrayElementCount(row)));
     WN *saved_size = WGEN_StidTemp(MTYPE_To_TY(machine_uint_ty), size_wn, ".new.bytes");
     WN_Set_Linenum(saved_size, spos);
     WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), saved_size);
@@ -2660,20 +2676,20 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   NewExprBranch initialization_branch(is_null, WN_CreateBlock(), spos);
   if (need_cookie) {
     WN *blk = WhirlBlockUtil::getCurrentBlock();
-    INT offset = MTYPE_byte_size(Pointer_Mtype);
     TYPE_ID rtype = WN_rtype(size_wn);
-    size_wn = WN_Add(rtype, size_wn, WN_Intconst(rtype, offset));
-    WN_kid(call_wn, 0) = WGEN_CreateParm(machine_uint_ty, size_wn,
+    WN *allocation_size = WN_Add(rtype, WN_COPY_Tree(size_wn),
+                                 WN_Intconst(rtype, cookie_prefix));
+    WN_kid(call_wn, 0) = WGEN_CreateParm(machine_uint_ty, allocation_size,
                                          MTYPE_To_TY(machine_uint_ty));
     WN *ldid = WN_Ldid(TY_mtype(ret_ty_idx), 0, tmp_st, ret_ty_idx);
     WN *add_wn = WN_Add(Pointer_Mtype, ldid,
-                        WN_Intconst(Pointer_Mtype, offset));
+                        WN_Intconst(Pointer_Mtype, cookie_prefix));
     WN *adj = WN_Stid(TY_mtype(ret_ty_idx), 0, tmp_st, ret_ty_idx, add_wn);
     WN_INSERT_BlockLast(blk, adj);
     WN_Set_Linenum(adj, spos);
-    TY_IDX ptr_ty = Make_Pointer_Type(MTYPE_To_TY(Pointer_Mtype));
+    TY_IDX ptr_ty = Make_Pointer_Type(MTYPE_To_TY(machine_uint_ty));
     ldid = WN_Ldid(TY_mtype(ret_ty_idx), 0, tmp_st, ret_ty_idx);
-    WN *istr_wn = WN_Istore(Pointer_Mtype, -offset, ptr_ty, ldid,
+    WN *istr_wn = WN_Istore(machine_uint_ty, -MTYPE_byte_size(machine_uint_ty), ptr_ty, ldid,
                             WN_COPY_Tree(elem_count), 0);
     WN_INSERT_BlockLast(blk, istr_wn);
     WN_Set_Linenum(istr_wn, spos);
@@ -2779,17 +2795,20 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
       if (!_builder->DeclBuilder().Call_nothrow(ctor_decl))
         Mark_call_region(ctor_call);
 
-      WN *stid = WGEN_StidTemp(ty_idx,
+      TY_IDX elem_ty = _builder->TB().ConvertType(base_element);
+      TY_IDX elem_ptr_ty = Make_Pointer_Type(elem_ty);
+      WN *stid = WGEN_StidTemp(elem_ptr_ty,
                                WN_Ldid(TY_mtype(ty_idx), 0, tmp_st, ty_idx),
                                "nam.iter");
       WN_INSERT_BlockLast(blk, stid);
       WN_Set_Linenum(stid, spos);
       // each element in turn: the loop advances nam.iter
-      WN *ldid = WN_Ldid(Pointer_Mtype, WN_offset(stid), WN_st(stid), ty_idx);
+      WN *ldid = WN_Ldid(Pointer_Mtype, WN_offset(stid), WN_st(stid), elem_ptr_ty);
       WN_kid(ctor_call, 0) = WGEN_CreateParm(Pointer_Mtype,
-                                             ldid, ty_idx);
+                                             ldid, elem_ptr_ty);
       WN *parm[1] = { stid };
-      WN *loop = ConvertConstantArray(TY_pointed(ty_idx), elem_count, ctor_call, parm, 1);
+      WN *loop = ConvertConstantArray(elem_ty, elem_count, ctor_call, parm, 1,
+                                      context.getTypeSizeInChars(base_element).getQuantity());
       WN_INSERT_BlockLast(blk, loop);
     }
     else if (ctor_expr->requiresZeroInitialization()) {
@@ -2954,12 +2973,14 @@ WhirlExprBuilder::ConvertCXXDeleteExpr(const clang::CXXDeleteExpr *expr) {
   Is_True(OPERATOR_is_expression(WN_operator(ldid_wn)),
           ("not expr"));
 
-  INT offset = MTYPE_byte_size(Pointer_Mtype);
   ldid_wn = Handle_expr_for_copy(WhirlBlockUtil::getCurrentBlock(),
                                  ldid_wn, ptr_ty, spos, ".dl.ptr");
 
-  const Type *type = expr->getDestroyedType().getTypePtr();
-  const CXXRecordDecl *record_decl = type->getAsCXXRecordDecl();
+  ASTContext &context = *_builder->Context();
+  QualType element = expr->getDestroyedType();
+  if (expr->isArrayForm())
+    element = context.getBaseElementType(element);
+  const CXXRecordDecl *record_decl = element->getAsCXXRecordDecl();
 
   // Nothing happens for a null pointer (no destructor, no operator
   // delete): the work below goes in an IF on the pointer.
@@ -3004,9 +3025,19 @@ WhirlExprBuilder::ConvertCXXDeleteExpr(const clang::CXXDeleteExpr *expr) {
   bool dtor_loop = record_decl && !record_decl->hasTrivialDestructor();
   bool cookie = expr->isArrayForm() &&
                 (dtor_loop || expr->doesUsualArrayDeleteWantSize());
-  if (cookie && !dtor_loop)
-    ldid_wn = WN_Sub(Pointer_Mtype, ldid_wn,
-                     WN_Intconst(Pointer_Mtype, offset));
+  const bool sized = del_decl->getNumParams() >= 2;
+  const INT64 cookie_prefix = cookie ? ArrayCookiePrefix(context, element) : 0;
+  const TYPE_ID count_mtype = _builder->TB().GetUIntPtrMType();
+  const TY_IDX count_ty = MTYPE_To_TY(count_mtype);
+  WN *count = NULL;
+  if (cookie && (dtor_loop || sized)) {
+    WN *load = WN_Iload(count_mtype, -MTYPE_byte_size(count_mtype), count_ty,
+                        WN_COPY_Tree(ldid_wn));
+    WN *save = WGEN_StidTemp(count_ty, load, ".da.size");
+    WN_Set_Linenum(save, spos);
+    WN_INSERT_BlockLast(body, save);
+    count = WN_Ldid(count_mtype, WN_offset(save), WN_st(save), count_ty);
+  }
 
   // call destructor before convert delete expr
   if (dtor_loop) {
@@ -3029,28 +3060,18 @@ WhirlExprBuilder::ConvertCXXDeleteExpr(const clang::CXXDeleteExpr *expr) {
     TY_IDX obj_ptr_ty = Make_Pointer_Type(obj_ty);
 
     if (expr->isArrayForm()) {
-      // store first obj to tmp
-      WN *st_wn = WGEN_StidTemp(ptr_ty, ldid_wn, ".da.iter");
+      const INT64 stride = context.getTypeSizeInChars(element).getQuantity();
+      WN *bytes = WN_Mpy(count_mtype, WN_COPY_Tree(count), WN_Intconst(count_mtype, stride));
+      WN *end = WN_Add(Pointer_Mtype, WN_COPY_Tree(ldid_wn), bytes);
+      WN *st_wn = WGEN_StidTemp(obj_ptr_ty, end, ".da.iter");
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), st_wn);
       WN_Set_Linenum(st_wn, spos);
 
-      // get element count if it is delete[]
-      WN* ilod_wn = WN_Iload(Pointer_Mtype, -offset, ptr_ty,
-                             WN_COPY_Tree(ldid_wn));
-      WN *sz_wn = WGEN_StidTemp(ptr_ty, ilod_wn, ".da.size");
-      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), sz_wn);
-      WN_Set_Linenum(sz_wn, spos);
-      WN *elem = WN_Ldid(Pointer_Mtype, WN_offset(sz_wn), WN_st(sz_wn), ptr_ty);
-
-      // adjust ldid wn for call to operator delete
-      ldid_wn = WN_Sub(Pointer_Mtype, WN_COPY_Tree(ldid_wn),
-                       WN_Intconst(Pointer_Mtype, offset));
-
       // generate a loop to destruct all elements
-      WN *obj_wn = WN_Ldid(Pointer_Mtype, WN_offset(st_wn), WN_st(st_wn), ptr_ty);
+      WN *obj_wn = WN_Ldid(Pointer_Mtype, WN_offset(st_wn), WN_st(st_wn), obj_ptr_ty);
       WN_kid(dtor_call, 0) = WGEN_CreateParm(Pointer_Mtype, obj_wn, obj_ptr_ty);
       WN *parm[1] = { st_wn };
-      WN *loop = ConvertConstantArray(obj_ty, elem, dtor_call, parm, 1);
+      WN *loop = ConvertConstantArray(obj_ty, WN_COPY_Tree(count), dtor_call, parm, 1, -stride);
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), loop);
     }
     else {
@@ -3064,29 +3085,29 @@ WhirlExprBuilder::ConvertCXXDeleteExpr(const clang::CXXDeleteExpr *expr) {
   // call operator delete (with the size, for operator delete(void *,
   // size_t): the object's, or for an array the cookie's count times the
   // element's plus the cookie)
-  UINT nparm = del_decl->getNumParams() >= 2 ? 2 : 1;
+  UINT nparm = sized ? 2 : 1;
   WN *call_wn = WN_Create(OPR_CALL, TY_mtype(ret_ty_idx), MTYPE_V, nparm);
   WN_Set_Linenum(call_wn, SetSrcPos(getLocation(del_decl)));
   WN_st_idx(call_wn) = del_func_sym_idx;
   if (!_builder->DeclBuilder().Call_nothrow(del_decl))
     Mark_call_region(call_wn);
 
-  if (nparm == 2) {
-    INT64 esz = _builder->Context()->getTypeSizeInChars(
-                  expr->getDestroyedType()).getQuantity();
+  if (sized) {
+    TY_IDX size_ty = _builder->TB().ConvertType(del_decl->getParamDecl(1)->getType());
+    TYPE_ID size_mtype = TY_mtype(size_ty);
+    INT64 esz = context.getTypeSizeInChars(element).getQuantity();
     WN *sz;
-    if (cookie) {
-      TY_IDX cp_ty = Make_Pointer_Type(MTYPE_To_TY(MTYPE_U8));
-      sz = WN_Add(MTYPE_U8,
-                  WN_Mpy(MTYPE_U8,
-                         WN_Iload(MTYPE_U8, 0, cp_ty, WN_COPY_Tree(ldid_wn)),
-                         WN_Intconst(MTYPE_U8, esz)),
-                  WN_Intconst(MTYPE_U8, offset));
-    }
+    if (cookie)
+      sz = WN_Add(size_mtype,
+                  WN_Mpy(size_mtype, WN_Type_Conversion(count, size_mtype),
+                         WN_Intconst(size_mtype, esz)),
+                  WN_Intconst(size_mtype, cookie_prefix));
     else
-      sz = WN_Intconst(MTYPE_U8, esz);
-    WN_kid(call_wn, 1) = WGEN_CreateParm(MTYPE_U8, sz, MTYPE_To_TY(MTYPE_U8));
+      sz = WN_Intconst(size_mtype, esz);
+    WN_kid(call_wn, 1) = WGEN_CreateParm(size_mtype, sz, size_ty);
   }
+  if (cookie)
+    ldid_wn = WN_Sub(Pointer_Mtype, ldid_wn, WN_Intconst(Pointer_Mtype, cookie_prefix));
   WN_kid(call_wn, 0) = WGEN_CreateParm(TY_mtype(parm_ty), ldid_wn, parm_ty);
   WN_INSERT_BlockLast(body, call_wn);
   WhirlBlockUtil::popCurrentBlock();

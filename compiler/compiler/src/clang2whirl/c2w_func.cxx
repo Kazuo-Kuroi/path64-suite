@@ -1210,8 +1210,9 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
         INT64 size = _builder->Context()->getTypeSizeInChars(
                        _builder->Context()->getRecordType(record_decl))
                        .getQuantity();
-        WN_kid(call, 1) = WGEN_CreateParm(MTYPE_U8,
-                            WN_Intconst(MTYPE_U8, size), MTYPE_To_TY(MTYPE_U8));
+        TY_IDX size_ty = _builder->TB().ConvertType(od->getParamDecl(1)->getType());
+        TYPE_ID size_mtype = TY_mtype(size_ty);
+        WN_kid(call, 1) = WGEN_CreateParm(size_mtype, WN_Intconst(size_mtype, size), size_ty);
       }
       WN_INSERT_BlockLast(body, call);
     }

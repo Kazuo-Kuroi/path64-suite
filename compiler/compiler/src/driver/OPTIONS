@@ -1886,6 +1886,10 @@ I-u%s		;		Cc	ld	"-u %s"
 	"Disable exception handling"
 -fno-handle-exceptions	;	Cc	cfe	self
 	"Disable exception handling"
+-fsized-deallocation	;	CC	cfe	self
+	"Enable sized global delete with the Clang front end"
+-fno-sized-deallocation	;	CC	cfe	self
+	"Disable sized global delete with the Clang front end"
 #ifdef KEY	/* bug 11732 */
 -fgnu-exceptions	toggle(&gnu_exceptions,TRUE);	C	cfe	""
 	"Enable exception handling in the GNU front-end"

@@ -1022,11 +1022,17 @@ compiler-rt and ABI checks are unchanged. The full check now passes 1881/1881 (C
 The existing allocation and deallocation fallbacks in ELF libstl builds
 use weak definitions so a program can replace them in a static link. The
 scalar nothrow overload in libcxxrt and the stdcxx nothrow fallbacks call
-their corresponding throwing overloads. Linux x86-64 passed 20 of 22
-applicable C++14 allocation reference tests at O0 and O2. The remaining
-two exercise opt-in sized deallocation in Clang. The array-bound regression
-passes with psclang. Host Clang links it and still lowers invalid bounds
-differently.
+their corresponding throwing overloads. On Linux x86-64, all 22 applicable
+C++14 allocation reference tests pass at O0 and O2 with
+`-fpsclang -fsized-deallocation`. The array-bound regression passes with
+psclang. Host Clang links it and still lowers invalid bounds differently.
+
+The psclang driver forwards both sized-deallocation options through
+preprocessing and compilation. Array deallocation recovers the original
+allocation pointer and byte count from the Itanium ABI cookie. The count
+tracks innermost elements and the prefix preserves their alignment.
+Scalar and virtual deleting-destructor paths use the size type selected
+for the target. [Itanium C++ ABI](https://itanium-cxx-abi.github.io/cxx-abi/abi.html#array-cookies)
 
 The regex matcher allocates one repetition position per unbounded loop
 that requires a progress guard. The saved-state cap counts those positions

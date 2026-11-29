@@ -290,6 +290,7 @@ is_psclang_cfe_option (const char *name)
 	static const char *const names[] = {
 		"-w", "-pedantic", "-fno-common", "-fno-ident",
 		"-fexceptions", "-fno-exceptions", "-frtti", "-fno-rtti",
+		"-fsized-deallocation", "-fno-sized-deallocation",
 		"-felide-constructors", "-fno-elide-constructors",
 		"-fuse-cxa-atexit", "-fno-use-cxa-atexit",
 		"-Wabi", NULL
@@ -309,7 +310,9 @@ is_psclang_cpp_cfe_option (const char *name)
     return strcmp(name, "-fexceptions") == 0 ||
            strcmp(name, "-fno-exceptions") == 0 ||
            strcmp(name, "-frtti") == 0 ||
-           strcmp(name, "-fno-rtti") == 0;
+           strcmp(name, "-fno-rtti") == 0 ||
+           strcmp(name, "-fsized-deallocation") == 0 ||
+           strcmp(name, "-fno-sized-deallocation") == 0;
 }
 
 static void
@@ -2682,19 +2685,20 @@ determine_phase_order (void)
 	phase_order[0] = P_NONE;
 	phase_order_index = 0;
  
-	/* C11 and C++11 and later are Clang-only: GCC 4.2 knows none of them. */
+	/* Reject language modes and flags beyond the GCC 4.2 front end. */
 	if ((source_lang == L_cc || source_lang == L_CC) && !is_psclang_enabled()) {
-		static const int clang_only_std[] = {
+		static const int clang_only_options[] = {
 			O_stdQc11, O_stdQc1x, O_stdQiso9899_2011, O_stdQgnu11,
 			O_stdQgnu1x, O_stdQc__11, O_stdQc__0x, O_stdQgnu__11,
 			O_stdQgnu__0x, O_stdQc__14, O_stdQc__1y, O_stdQgnu__14,
-			O_stdQgnu__1y, O_stdQc__1z, O_stdQgnu__1z
+			O_stdQgnu__1y, O_stdQc__1z, O_stdQgnu__1z,
+			O_fsized_deallocation, O_fno_sized_deallocation
 		};
 		int i;
-		for (i = 0; i < sizeof(clang_only_std) / sizeof(clang_only_std[0]); i++)
-			if (option_was_seen(clang_only_std[i])) {
+		for (i = 0; i < sizeof(clang_only_options) / sizeof(clang_only_options[0]); i++)
+			if (option_was_seen(clang_only_options[i])) {
 				error("%s needs the Clang front end (-fpsclang)",
-				      get_option_name(clang_only_std[i]));
+				      get_option_name(clang_only_options[i]));
 				do_exit(RC_USER_ERROR);
 			}
 	}
