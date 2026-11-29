@@ -875,8 +875,19 @@ public:
     param_type param() const { return __param; } void param(const param_type& __p) { __param=__p; }
     template<class _G> result_type operator()(_G& __g) { return (*this)(__g,__param); }
     template<class _G> result_type operator()(_G& __g,const param_type& __p) {
-        _Real __u=generate_canonical<_Real,numeric_limits<_Real>::digits>(__g);
-        return __p.b()*std::pow(-std::log1p(-__u),1/__p.a());
+        const _Real __u=generate_canonical<_Real,numeric_limits<_Real>::digits>(__g);
+        const _Real __base=-std::log1p(-__u);
+        const _Real __power=std::pow(__base,1/__p.a());
+        const _Real __scale=__p.b();
+        // A scale on the opposite side of one can bring the power back
+        // into range. Combine it before exponentiating in that case.
+        if ((__scale>1 && __base>0 && __power<(numeric_limits<_Real>::min)()) ||
+            (__scale<1 && std::isinf(__power))) {
+            const long double __log_sample=std::log(static_cast<long double>(__scale))+
+                std::log(static_cast<long double>(__base))/__p.a();
+            return static_cast<_Real>(std::exp(__log_sample));
+        }
+        return __scale*__power;
     }
     friend bool operator==(const weibull_distribution& __x,const weibull_distribution& __y) { return __x.__param==__y.__param; }
     friend bool operator!=(const weibull_distribution& __x,const weibull_distribution& __y) { return !(__x==__y); }

@@ -1034,8 +1034,8 @@ tracks innermost elements and the prefix preserves their alignment.
 Scalar and virtual deleting-destructor paths use the size type selected
 for the target. [Itanium C++ ABI](https://itanium-cxx-abi.github.io/cxx-abi/abi.html#array-cookies)
 
-The regex matcher allocates one repetition position per unbounded loop
-that requires a progress guard. The saved-state cap counts those positions
+The regex matcher allocates one position per guarded repetition.
+The saved-state cap counts those positions
 and captures. ECMAScript parsing also rejects decimal digits immediately
 following `\0`. The C++14 regex reference sweep passed 150 of 151
 applicable tests at both O0 and O2. All 15 locale-gated cases passed in a
@@ -1073,3 +1073,23 @@ The Linux x86-64 in-tree suites pass all 94 C++11 and 95 C++14 tests
 at O0 and O2. The C++14 random and regex reference sweeps retain all
 prior per-file results at both optimization levels. The 15 locale-gated
 regex cases pass directly.
+
+### Nullable regex repetition and scaled Weibull samples
+
+After an ECMAScript repetition reaches its minimum count, any further
+iteration must consume input. A failed empty attempt leaves the previous
+captures available. Skipping a bounded iteration resumes the rest of the
+expression immediately.
+
+The direct locale run passes 14 of 15 libc++ 8 files. The remaining test
+expects a capture to participate when the enclosing quantifier runs zero
+times. The C++11 match puts both iterators of the unmatched group at the
+end of the input. [C++11 regex_search postconditions](https://timsong-cpp.github.io/cppwp/n3337/re.alg.search)
+
+The Weibull sampler combines the scale and exponent in logarithms if an
+intermediate power rounds outside the normal range and scaling can recover
+the result. The original draw still supplies the sample.
+
+The Linux x86-64 in-tree suites pass all 94 C++11 and 95 C++14 tests at
+O0 and O2. The regular C++14 random and regex reference runs retain the
+same per-file results at both optimization levels.

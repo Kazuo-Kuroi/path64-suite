@@ -260,6 +260,21 @@ The parser calls `RegexTraits::value` for interval bounds, backreference
 numbers, and octal and hexadecimal escapes. An instrumented traits class
 checks the decimal, octal, and hexadecimal calls. [C++11 regex grammar](https://timsong-cpp.github.io/cppwp/n3337/re.grammar)
 
+An optional ECMAScript repetition must advance the input before it
+commits its captures. Empty iterations can still satisfy the minimum
+count. Skipping a bounded iteration now exits the quantified expression
+directly. The regression covers greedy and lazy captures, required empty
+iterations, and a failing suffix after 40 available repetitions.
+Across 10,416 expression/input pairs, the count of match and capture
+differences against Node.js fell from 1,021 to zero.
+[ECMAScript RepeatMatcher](https://www.ecma-international.org/wp-content/uploads/ECMA-262_3rd_edition_december_1999.pdf)
+
+The direct locale run now passes 14 of 15 reference files. The libc++ 8
+ECMAScript search test expects capture 1 of `(a*)*` on `bc` to start at
+zero. With zero repetitions the group is unmatched and its iterators
+point to the end of the input.
+[C++11 regex_search postconditions](https://timsong-cpp.github.io/cppwp/n3337/re.alg.search)
+
 ### Random numerical follow-up
 
 For shapes below one, gamma sampling now recombines its factors in the
@@ -287,6 +302,12 @@ common degree so equal terms can cancel even for subnormal parameters.
 The fallback uses the smallest positive normal value for an exact-zero
 uniform draw. Deterministic tests check surviving finite results, overflows
 and underflows, and draw counts for all three real types.
+
+Weibull sampling combines the scale and exponent in the logarithmic domain
+when the unscaled power is subnormal or infinite and the scale can bring
+it into range. Deterministic tests cover both directions for each real type
+and verify that the fallback uses the original engine draw.
+[C++11 Weibull density](https://timsong-cpp.github.io/cppwp/n3337/rand.dist.pois.weibull)
 
 ## Getting set up
 
@@ -1153,6 +1174,7 @@ in C++14 at both optimization levels.
   ranges that are not powers of two.
 - [x] (Codex) Recover Fisher F and Student t ratios when a gamma
   intermediate underflows.
+- [x] (Codex) Recover scaled Weibull results after power underflow or overflow.
 - [ ] Random reference differences: the 16 fixed-seed higher-moment
   assertions still fail. Retain the comparison with the approved reference
   suite as samplers or tests evolve.
@@ -1192,9 +1214,12 @@ in C++14 at both optimization levels.
 - [x] (Codex) Index random-access regex input directly and distinguish
   unmatched groups from empty captures in basic and grep backreferences.
 - [x] (Codex) Route numeric regex syntax through `RegexTraits::value`.
+- [x] (Codex) Preserve captures across rejected empty ECMAScript repeats
+  and exit bounded repetitions on the first skipped iteration.
 - [ ] Continue regex grammar and resource-limit coverage. The reference
   exact-message check still differs because diagnostic wording is
-  implementation-defined.
+  implementation-defined. The locale-gated ECMAScript search test also
+  differs on a zero-iteration capture.
 - [ ] Validate system locale discovery for ranges and equivalence classes
   on FreeBSD and NetBSD.
 

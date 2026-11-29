@@ -75,6 +75,27 @@ template<class R> struct FixedDraws {
     }
 };
 
+template<class R> void weibull_scaling() {
+    const R maximum=(std::numeric_limits<R>::max)();
+    const long double limit=std::log(static_cast<long double>(maximum));
+    const R scales[]={maximum,(std::numeric_limits<R>::min)()};
+    const R uniforms[]={R(0.5),R(0.875)};
+    const uint64_t draws[]={UINT64_C(1)<<63,UINT64_C(7)<<61};
+    for (unsigned i=0;i<2;++i) {
+        const R exponential=-std::log1p(-uniforms[i]);
+        const long double log_base=std::log(static_cast<long double>(exponential));
+        const R shape=static_cast<R>(std::abs(log_base)/(1.5L*limit));
+        const long double log_expected=std::log(static_cast<long double>(scales[i]))+
+                                       log_base/shape;
+        const uint64_t sequence[]={draws[i]};
+        FixedDraws<R> engine(sequence);
+        const R result=std::weibull_distribution<R>(shape,scales[i])(engine);
+        assert(result>0 && std::isfinite(result) && engine.consumed==engine.width());
+        assert(std::abs(std::log(static_cast<long double>(result))-log_expected)<
+               32*std::numeric_limits<R>::epsilon()*limit);
+    }
+}
+
 template<class R> void small_degrees() {
     const uint64_t quarter=UINT64_C(1)<<62;
     const uint64_t half=2*quarter, three_quarters=3*quarter;
@@ -122,6 +143,9 @@ template<class R> void small_degrees() {
 }
 
 int main() {
+    weibull_scaling<float>();
+    weibull_scaling<double>();
+    weibull_scaling<long double>();
     small_degrees<float>();
     small_degrees<double>();
     small_degrees<long double>();

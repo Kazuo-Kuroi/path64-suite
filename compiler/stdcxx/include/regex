@@ -363,7 +363,7 @@ public:
 };
 
 template<class _C,class _T> struct __program {
-    enum __kind { __empty,__literal,__any,__set,__set_elements,__cat,__alt,__repeat,__repeat_char,__group,__bol,__eol,__word,__backref,__jump,__split,__loop,__open,__close,__clear,__look,__look_accept,__accept };
+    enum __kind { __empty,__literal,__any,__set,__set_elements,__cat,__alt,__repeat,__repeat_char,__group,__bol,__eol,__word,__backref,__jump,__split,__loop,__progress,__open,__close,__clear,__look,__look_accept,__accept };
     typedef typename _T::string_type __key;
     struct __term {
         enum __kind { __single,__range,__class,__collated_range,__equivalence,__element } kind;
@@ -701,11 +701,15 @@ template<class _C,class _T> struct __program {
         for (size_t i=0;i<list.size();++i) { int slot=list[i]; if (slot&1) code[slot/2].right=target; else code[slot/2].left=target; }
     }
     __fragment concatenate(__fragment a,__fragment b) { patch(a.pending,b.first); a.pending=b.pending; return a; }
-    __fragment repeated(const __node& n,size_t nesting) {
+    __fragment repeated(const __node& n,size_t nesting,size_t guard=__none) {
         __fragment body=compile(n.left,nesting+1);
         if (n.group<=n.last_group) {
             __node clear(__clear); clear.group=n.group; clear.last_group=n.last_group;
             body=concatenate(__fragment(put(clear,true)),body);
+        }
+        if (guard!=__none) {
+            __node progress(__progress); progress.group=guard;
+            body=concatenate(body,__fragment(put(progress,true)));
         }
         return body;
     }
@@ -741,14 +745,27 @@ template<class _C,class _T> struct __program {
             }
             __fragment f(put(__node(__jump),true));
             for (size_t i=0;i<n.low;++i) f=concatenate(f,repeated(n,nesting));
+            // ECMAScript only permits empty iterations needed to meet the
+            // minimum. An optional iteration must advance before it commits.
+            const size_t guard=!grammar() && n.high!=n.low?loop_count++:__none;
             if (n.high==__none) {
-                __node loop(__loop); loop.lazy=n.lazy; loop.group=loop_count++;
+                __node loop(__loop); loop.lazy=n.lazy;
+                loop.group=guard==__none?loop_count++:guard;
                 int pc=put(loop,true);
-                __fragment body=repeated(n,nesting); code[pc].left=body.first;
+                __fragment body=repeated(n,nesting,guard); code[pc].left=body.first;
                 patch(f.pending,pc); patch(body.pending,pc); f.pending.clear(); f.pending.push_back(pc*2+1);
-            } else for (size_t i=n.low;i<n.high;++i) {
-                __fragment body=repeated(n,nesting); __node split(__split); split.lazy=n.lazy; split.left=body.first;
-                int pc=put(split,true); patch(f.pending,pc); f.pending=body.pending; f.pending.push_back(pc*2+1);
+            } else {
+                vector<int> exits;
+                for (size_t i=n.low;i<n.high;++i) {
+                    __fragment body=repeated(n,nesting,guard);
+                    __node split(guard==__none?__split:__loop);
+                    split.lazy=n.lazy; split.left=body.first; split.group=guard;
+                    int pc=put(split,true);
+                    patch(f.pending,pc);
+                    f.pending=std::move(body.pending);
+                    exits.push_back(pc*2+1);
+                }
+                f.pending.insert(f.pending.end(),exits.begin(),exits.end());
             }
             return f;
         }
@@ -1032,7 +1049,7 @@ template<class _C,class _T> struct __program {
                 }
                 if (n.kind==__split || n.kind==__loop) {
                     if (n.kind==__loop) {
-                        if (state.loops[n.group]==pos) { state.pc=n.right; continue; }
+                        if (grammar() && state.loops[n.group]==pos) { state.pc=n.right; continue; }
                         state.loops[n.group]=pos;
                     }
                     // Bound saved VM data rather than input length: a long
@@ -1045,6 +1062,8 @@ template<class _C,class _T> struct __program {
                     ok=repeat_char(n,input,state,stack,budget,state_limit);
                 else if (n.kind==__set_elements)
                     ok=match_collating_set(n,input,state,stack,budget,state_limit);
+                else if (n.kind==__progress)
+                    ok=state.loops[n.group]!=pos;
                 else if (n.kind==__literal || n.kind==__any || n.kind==__set) {
                     ok=pos<input.size() && matches_char(n,input[pos]);
                     if (ok) ++state.pos;

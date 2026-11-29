@@ -24,7 +24,8 @@ int main() {
     assert(std::regex_match("abab",m,std::regex("(ab)\\1")));
     assert(std::regex_match("b",m,std::regex("(a)?b\\1")) && !m[1].matched && m.position(1)==1);
     assert(std::regex_match("ab",m,std::regex("(?:(a)|b)+")) && !m[1].matched);
-    assert(std::regex_match("",m,std::regex("(a?)*")) && m[1].matched && m[1].length()==0);
+    assert(std::regex_match("",m,std::regex("(a?)*")) && !m[1].matched);
+    assert(std::regex_search("bc",m,std::regex("(a*)*")) && !m[1].matched && m.position(1)==2);
     assert(std::regex_match("aaa",std::regex("a{2,4}")) && !std::regex_match("a",std::regex("a{2,4}")));
     assert(std::regex_match("a",std::regex("a|ab")) && std::regex_match("ab",std::regex("a|ab")));
     assert(std::regex_match("x7_",std::regex("[a-z][[:digit:]][\\w]")));
@@ -84,6 +85,12 @@ int main() {
     assert(std::regex_search("aaaaa",m,std::regex("a{2,4}a")) && m.length()==5);
     assert(std::regex_search("aaaaa",m,std::regex("a{2,4}?a")) && m.length()==3);
     assert(!std::regex_match("aaa",std::regex("a{3,4}a")));
+    assert(std::regex_match("a",m,std::regex("(a?)*")) && m[1]=="a");
+    assert(std::regex_match("a",m,std::regex("(a?){1,2}")) && m[1]=="a");
+    assert(std::regex_match("",m,std::regex("(a?){1,2}")) && m[1].matched && m[1].length()==0);
+    assert(std::regex_match("ab",m,std::regex("(|a)*?b")) && m[1]=="a");
+    assert(std::regex_match("z",m,std::regex("(a?){0,40}z")) && !m[1].matched);
+    assert(!std::regex_match("b",std::regex("(a?){0,40}z")));
     assert(std::regex_match("123x",std::regex(".*x")));
     assert(!std::regex_match("123\nx",std::regex(".*x")));
     assert(std::regex_match("ab",std::regex("a[xyz]{0}b")));
