@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <list>
 #include <locale>
 #include <regex>
 #include <unistd.h>
@@ -124,6 +125,8 @@ int main() {
     narrow.assign("[c-d]h", std::regex::collate);
     assert(std::regex_match("ch", narrow)); // Backtrack from ch to c.
     assert(std::regex_match("chh", narrow));
+    const std::list<char> linked = {'c', 'h', 'h'};
+    assert(std::regex_match(linked.begin(), linked.end(), narrow));
     assert(!std::regex_match("cdh", narrow));
     narrow.assign("[[.ch.]-d]");
     assert(std::regex_match("ch", narrow));

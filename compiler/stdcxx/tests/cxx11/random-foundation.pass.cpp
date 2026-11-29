@@ -60,6 +60,15 @@ int main() {
     assert((std::generate_canonical<float,3>(high)==0.375f));
     assert((std::generate_canonical<double,3>(high)==0.375));
     assert((std::generate_canonical<long double,3>(high)==0.375L));
+    Reject six_values;
+    assert((std::generate_canonical<double,5>(six_values)==29./36.));
+    assert(six_values.calls==2);
+    Reject one_draw;
+    assert((std::generate_canonical<double,0>(one_draw)==5./6.));
+    assert(one_draw.calls==1);
+    Reject three_draws;
+    assert((std::generate_canonical<double,6>(three_draws)==101./216.));
+    assert(three_draws.calls==3);
     std::uniform_int_distribution<long long> signed_range(LLONG_MIN,LLONG_MAX);
     assert(signed_range(full)==LLONG_MIN && signed_range(full)==LLONG_MAX);
     std::uniform_int_distribution<int> singleton(17,17); unsigned calls=full.calls;

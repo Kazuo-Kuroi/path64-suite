@@ -1040,3 +1040,19 @@ and captures. ECMAScript parsing also rejects decimal digits immediately
 following `\0`. The C++14 regex reference sweep passed 150 of 151
 applicable tests at both O0 and O2. All 15 locale-gated cases passed in a
 separate run.
+
+### Regex input traversal and random draw counts
+
+Regex iteration and replacement index random-access ranges directly.
+Bidirectional ranges use a table of iterator positions to support
+backtracking. Basic and grep backreferences require a participating
+subexpression and accept a participating empty capture.
+
+`generate_canonical` computes its draw count from the actual generator
+range, including ranges between powers of two. Direct tests verify the
+returned value and the number of generator calls.
+
+On Linux x86-64, the C++14 reference runs passed 477 of 493 random tests
+and 150 of 151 applicable regex tests at O0 and O2. The random failures
+are the same fixed-seed moment assertions. The regex failure checks exact
+diagnostic wording. All 15 locale-gated regex tests passed directly.

@@ -19,6 +19,11 @@ int main() {
     assert(regex_search("axxxxx",match,regex("a|x+",extended)) && match.str()=="a");
     assert(regex_match("(a)+?|",regex("(a)+?|",basic)));
     assert(regex_match("abab",regex("^\\(ab\\)\\1$",basic)));
+    assert(regex_match("aba",regex("\\(\\(a\\)\\{0,1\\}b\\)\\2",basic)));
+    assert(!regex_match("b",regex("\\(\\(a\\)\\{0,1\\}b\\)\\2",basic)));
+    assert(!regex_match(L"b",wregex(L"\\(\\(a\\)\\{0,1\\}b\\)\\2",grep)));
+    assert(regex_match("b",regex("\\(\\(a*\\)b\\)\\2",basic)));
+    assert(regex_match("b",regex("((a)?b)\\2")));
     assert(regex_match("abab",regex("\\(ab\\)\\{2\\}",basic)));
     assert(regex_match("*",regex("^*$",basic)));
     assert(regex_match("a^b",regex("a^b",basic)));

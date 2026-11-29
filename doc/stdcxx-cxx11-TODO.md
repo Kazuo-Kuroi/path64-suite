@@ -248,6 +248,14 @@ regression matches 1,000 optional atoms in sequence. ECMAScript rejects a
 decimal digit immediately following `\0`, both inside and outside a
 bracket expression. [ECMA-262, third edition](https://www.ecma-international.org/wp-content/uploads/ECMA-262_3rd_edition_december_1999.pdf)
 
+The matcher indexes random-access ranges directly, so regex iteration and
+replacement can advance without copying each remaining suffix. For
+bidirectional input it indexes iterator positions. The 4,096-match probe
+uses 8,192 input reads, down from 8,394,752.
+Basic and grep backreferences require the captured group to participate.
+A group that matches an empty string supplies a valid empty backreference.
+[POSIX regular expressions](https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap09.html)
+
 ### Random numerical follow-up
 
 For shapes below one, gamma sampling now recombines its factors in the
@@ -261,6 +269,11 @@ previously recorded failures.
 minimum in integer arithmetic before converting to the result type. The
 regression covers an eight-value engine range near the 64-bit maximum,
 where converting engine values first loses the differences between them.
+
+The draw count now uses the engine's actual range. Repeated division of
+`2^bits - 1` finds the first sufficient power without constructing that
+power. A six-value engine draws twice for five bits and three times for six
+bits. [C++11 generate_canonical requirements](https://timsong-cpp.github.io/cppwp/n3337/rand.util.canonical)
 
 ## Getting set up
 
@@ -1123,6 +1136,8 @@ in C++14 at both optimization levels.
   for float, double, and long double.
 - [x] (Codex) Preserve `generate_canonical` offsets for engines whose
   minimum is too large to be represented exactly by the result type.
+- [x] (Codex) Use the specified `generate_canonical` draw count for engine
+  ranges that are not powers of two.
 - [ ] Random reference differences: the 16 fixed-seed higher-moment
   assertions still fail. Retain the comparison with the approved reference
   suite as samplers or tests evolve.
@@ -1159,6 +1174,8 @@ in C++14 at both optimization levels.
   existing pattern and program size bounds.
 - [x] (Codex) Account for actual storage in saved regex states and reject
   ECMAScript NUL escapes followed by decimal digits.
+- [x] (Codex) Index random-access regex input directly and distinguish
+  unmatched groups from empty captures in basic and grep backreferences.
 - [ ] Continue regex grammar and resource-limit coverage. The reference
   exact-message check still differs because diagnostic wording is
   implementation-defined.

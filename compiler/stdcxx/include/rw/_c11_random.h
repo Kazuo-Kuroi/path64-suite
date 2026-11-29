@@ -426,18 +426,51 @@ typedef discard_block_engine<ranlux24_base,223,23> ranlux24;
 typedef discard_block_engine<ranlux48_base,389,11> ranlux48;
 typedef shuffle_order_engine<minstd_rand0,256> knuth_b;
 typedef minstd_rand default_random_engine;
+
+namespace __rw_random {
+template<class _UInt> unsigned __canonical_draws(_UInt __span,unsigned __bits) {
+    if (!__bits) return 1;
+    if (!__span) {
+        const unsigned __width=numeric_limits<_UInt>::digits;
+        return (__bits+__width-1)/__width;
+    }
+
+    // The minimum draw count is the first k with span^k >= 2^bits.
+    // Divide 2^bits-1 by the span repeatedly to avoid an overflowing power.
+    const unsigned __word_bits=numeric_limits<unsigned long long>::digits;
+    unsigned __draws=1;
+    if (__bits<=__word_bits &&
+        __span<=(numeric_limits<unsigned long long>::max)()) {
+        const unsigned long long __range=static_cast<unsigned long long>(__span);
+        unsigned long long __remaining=(numeric_limits<unsigned long long>::max)()
+                                        >>(__word_bits-__bits);
+        while (__remaining>=__range) {
+            __remaining/=__range;
+            ++__draws;
+        }
+    } else {
+        // long double has enough precision for the requested bit count.
+        // Keep the quotient integral at each step, as above.
+        const long double __range=static_cast<long double>(__span);
+        long double __remaining=std::ldexp(1.0L,__bits)-1;
+        while (__remaining>=__range) {
+            __remaining=std::floor(__remaining/__range);
+            ++__draws;
+        }
+    }
+    return __draws;
+}
+}
+
 template<class _Real,size_t __bits,class _G> _Real generate_canonical(_G& __g) {
     const unsigned __wanted=__bits<unsigned(numeric_limits<_Real>::digits)?unsigned(__bits):unsigned(numeric_limits<_Real>::digits);
     typedef typename _G::result_type _UInt;
     const _UInt __min=(_G::min)();
     const _UInt __range_max=(_G::max)()-__min;
-    _UInt __span=_UInt(__range_max+1);
+    const _UInt __span=_UInt(__range_max+1);
     const _Real __range=__span?_Real(__span):_Real(__range_max)+_Real(1);
     _Real __total=0,__factor=1;
-    unsigned __width=0;
-    if (!__span) __width=numeric_limits<_UInt>::digits;
-    else while (__span>1) { ++__width; __span>>=1; }
-    unsigned __draws=__wanted?(__wanted+__width-1)/__width:1;
+    const unsigned __draws=__rw_random::__canonical_draws(__span,__wanted);
     for (unsigned __i=0;__i<__draws;++__i) {
         const _UInt __offset=__g()-__min;
         __total+=_Real(__offset)*__factor;

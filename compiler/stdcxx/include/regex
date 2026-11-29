@@ -333,6 +333,35 @@ typedef match_results<string::const_iterator> smatch;
 typedef match_results<wstring::const_iterator> wsmatch;
 namespace __rw_regex {
 static const size_t __none=size_t(-1);
+
+// Random-access ranges already provide the indexing the VM needs. Keeping
+// their iterators avoids copying the entire suffix on each iterator step.
+template<class _I,class _C,bool = is_base_of<random_access_iterator_tag,
+    typename iterator_traits<_I>::iterator_category>::value>
+class __input_range {
+    vector<_I> __positions;
+public:
+    __input_range(_I first,_I last) {
+        for (;first!=last;++first) __positions.push_back(first);
+        __positions.push_back(last);
+    }
+    size_t size() const { return __positions.size()-1; }
+    _I position(size_t index) const { return __positions[index]; }
+    _C operator[](size_t index) const { return *__positions[index]; }
+};
+
+template<class _I,class _C> class __input_range<_I,_C,true> {
+    _I __first;
+    size_t __size;
+public:
+    __input_range(_I first,_I last) : __first(first),__size(first==last?0:size_t(last-first)) {}
+    size_t size() const { return __size; }
+    _I position(size_t index) const {
+        return index?__first+typename iterator_traits<_I>::difference_type(index):__first;
+    }
+    _C operator[](size_t index) const { return *position(index); }
+};
+
 template<class _C,class _T> struct __program {
     enum __kind { __empty,__literal,__any,__set,__set_elements,__cat,__alt,__repeat,__repeat_char,__group,__bol,__eol,__word,__backref,__jump,__split,__loop,__open,__close,__clear,__look,__look_accept,__accept };
     typedef typename _T::string_type __key;
@@ -883,7 +912,8 @@ template<class _C,class _T> struct __program {
         spend(budget,text.size());
         return traits.lookup_collatename(text.begin(),text.end())==text;
     }
-    bool match_collating_set(const __node& n,const vector<_C>& input,__state& state,
+    template<class _Input>
+    bool match_collating_set(const __node& n,const _Input& input,__state& state,
                              vector<__state>& stack,size_t& budget,size_t state_limit) const {
         const size_t available=input.size()-state.pos;
         if (!available) return false;
@@ -891,7 +921,7 @@ template<class _C,class _T> struct __program {
         if (n.negate && length) return false;
 
         const size_t limit=(std::min)(available,n.element_limit);
-        const auto first=input.begin()+state.pos;
+        const auto first=input.position(state.pos);
         auto named=n.named_elements.begin();
         size_t width=2;
         while (width<=limit || named!=n.named_elements.end()) {
@@ -900,7 +930,7 @@ template<class _C,class _T> struct __program {
             while (named!=n.named_elements.end() && named->size()==width) ++named;
             spend(budget,width);
             const size_t candidate=width++;
-            if (!contains_element(n,__key(first,first+candidate),budget)) continue;
+            if (!contains_element(n,__key(first,input.position(state.pos+candidate)),budget)) continue;
             if (n.negate) return false;
             // Prefer the longer element but keep shorter matches available
             // for backtracking. Each possible width is queued only once.
@@ -920,7 +950,8 @@ template<class _C,class _T> struct __program {
     // One pending continuation stands for the remaining lengths of this run.
     // A greedy retry steps down within the scanned run. A lazy retry tests
     // one more character only after the shorter match has failed.
-    bool repeat_char(const __node& n,const vector<_C>& input,__state& state,
+    template<class _Input>
+    bool repeat_char(const __node& n,const _Input& input,__state& state,
                      vector<__state>& stack,size_t& budget,size_t state_limit) const {
         const __node& atom=code[n.right];
         size_t boundary=state.repeat_boundary;
@@ -955,7 +986,8 @@ template<class _C,class _T> struct __program {
         state.repeat_boundary=__none;
         return true;
     }
-    bool run(const vector<_C>& input,size_t start,regex_constants::match_flag_type f,bool whole,bool previous_word,vector<capture>& result,size_t& budget) const {
+    template<class _Input>
+    bool run(const _Input& input,size_t start,regex_constants::match_flag_type f,bool whole,bool previous_word,vector<capture>& result,size_t& budget) const {
         if (entry<0) return false;
         // Each saved state owns captures and positions for repetition guards.
         // The compiled instructions are shared by all states.
@@ -964,7 +996,8 @@ template<class _C,class _T> struct __program {
         return run_from(input,__state(entry,start,marks,loop_count),f,whole,
                         previous_word,result,budget,state_limit);
     }
-    bool run_from(const vector<_C>& input,__state initial,regex_constants::match_flag_type f,
+    template<class _Input>
+    bool run_from(const _Input& input,__state initial,regex_constants::match_flag_type f,
                   bool whole,bool previous_word,vector<capture>& result,
                   size_t& budget,size_t state_limit) const {
         const size_t start=initial.pos;
@@ -1037,7 +1070,9 @@ template<class _C,class _T> struct __program {
                     if (ok && matched) state.captures.swap(captures);
                 } else if (n.kind==__backref) {
                     capture c=state.captures[n.group];
-                    if (c.second!=__none) {
+                    if (c.second==__none) {
+                        ok=!basic_grammar();
+                    } else {
                         size_t count=c.second-c.first; ok=count<=input.size()-pos;
                         for (size_t i=0;ok && i<count;++i) {
                             spend(budget);
@@ -1061,22 +1096,20 @@ struct __access {
     template<class _I,class _A> static void rebase(match_results<_I,_A>& __m,_I __origin,_I __prefix) {
         __m.__origin=__origin; __m.__prefix.first=__prefix; __m.__prefix.matched=__prefix!=__m.__prefix.second;
     }
-    template<class _I,class _A,class _Captures> static void store(match_results<_I,_A>& m,const vector<_I>& positions,const _Captures& captures,bool matched,bool nosubs) {
-        m.__ready=true; m.__origin=positions.front(); m.__matches.clear();
-        m.__unmatched.first=m.__unmatched.second=positions.back(); m.__unmatched.matched=false;
+    template<class _I,class _A,class _Input,class _Captures> static void store(match_results<_I,_A>& m,const _Input& input,const _Captures& captures,bool matched,bool nosubs) {
+        m.__ready=true; m.__origin=input.position(0); m.__matches.clear();
+        m.__unmatched.first=m.__unmatched.second=input.position(input.size()); m.__unmatched.matched=false;
         m.__prefix=m.__suffix=m.__unmatched;
         if (!matched) return;
         size_t count=nosubs?1:captures.size(); m.__matches.resize(count,m.__unmatched);
         for (size_t i=0;i<count;++i) if (captures[i].second!=__none) {
-            m.__matches[i].first=positions[captures[i].first]; m.__matches[i].second=positions[captures[i].second]; m.__matches[i].matched=true;
+            m.__matches[i].first=input.position(captures[i].first); m.__matches[i].second=input.position(captures[i].second); m.__matches[i].matched=true;
         }
-        m.__prefix.first=positions.front(); m.__prefix.second=m.__matches[0].first; m.__prefix.matched=m.__prefix.first!=m.__prefix.second;
-        m.__suffix.first=m.__matches[0].second; m.__suffix.second=positions.back(); m.__suffix.matched=m.__suffix.first!=m.__suffix.second;
+        m.__prefix.first=m.__origin; m.__prefix.second=m.__matches[0].first; m.__prefix.matched=m.__prefix.first!=m.__prefix.second;
+        m.__suffix.first=m.__matches[0].second; m.__suffix.second=m.__unmatched.second; m.__suffix.matched=m.__suffix.first!=m.__suffix.second;
     }
     template<class _I,class _A,class _C,class _T> static bool search(_I first,_I last,match_results<_I,_A>& m,const __program<_C,_T>& p,regex_constants::match_flag_type flags,bool whole) {
-        vector<_C> input; vector<_I> positions;
-        for (_I i=first;i!=last;++i) { positions.push_back(i); input.push_back(*i); }
-        positions.push_back(last);
+        const __input_range<_I,_C> input(first,last);
         vector<typename __program<_C,_T>::capture> captures;
         bool previous=false;
         if (flags&regex_constants::match_prev_avail) {
@@ -1093,7 +1126,7 @@ struct __access {
             if (p.run(input,start,flags,whole,previous,captures,budget)) { matched=true; break; }
             if (whole || (flags&regex_constants::match_continuous)) break;
         }
-        store(m,positions,captures,matched,(p.flags&regex_constants::nosubs)!=0); return matched;
+        store(m,input,captures,matched,(p.flags&regex_constants::nosubs)!=0); return matched;
     }
 };
 }
