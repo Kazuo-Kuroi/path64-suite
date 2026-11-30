@@ -82,6 +82,7 @@ private:
   Result EmitArrayInitialization(const clang::InitListExpr *expr, Result dest, UINT current_offset = 0);
 
   void EmitNewArrayInitializer(const clang::Expr *init, ST *next, SRCPOS spos);
+  void EmitNewArrayFill(const clang::Expr *init, WN *count, ST *next, SRCPOS spos);
   void EmitNewArrayList(const clang::InitListExpr *list, WN *count, ST *next, SRCPOS spos);
   WN *NewClassArrayCleanup(const clang::CXXNewExpr *expr, clang::QualType element,
                           ST *array, ST *next, WN *allocation, INT64 cookie, SRCPOS spos);
@@ -324,7 +325,8 @@ public:
 
   Result ConvertBaseToDerivedMemberPointer(const clang::CastExpr *expr);
 
-  Result ConvertCXXConstructExpr(const clang::CXXConstructExpr *expr, Result dest, clang::CXXCtorType ctor);
+  Result ConvertCXXConstructExpr(const clang::CXXConstructExpr *expr, Result dest,
+                                 clang::CXXCtorType ctor, bool array_element = false);
 
 };
 

@@ -2547,8 +2547,7 @@ static INT64 ArrayCookiePrefix(ASTContext &context, QualType element) {
 // initializer throws halfway through a multidimensional row.
 void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPOS spos) {
   ASTContext &context = *_builder->Context();
-  const QualType type = init->getType();
-  if (const ConstantArrayType *row = context.getAsConstantArrayType(type)) {
+  if (const ConstantArrayType *row = context.getAsConstantArrayType(init->getType())) {
     if (const InitListExpr *list = dyn_cast<InitListExpr>(init)) {
       const TYPE_ID count_type = _builder->TB().GetUIntPtrMType();
       EmitNewArrayList(list, WN_Intconst(count_type, row->getSize().getZExtValue()), next, spos);
@@ -2556,6 +2555,12 @@ void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPO
     }
   }
 
+  // The AST gives an unbraced constructor the array type. This loop body
+  // initializes one innermost element.
+  const CXXConstructExpr *array_ctor = init->getType()->isArrayType()
+    ? dyn_cast<CXXConstructExpr>(init) : NULL;
+  const QualType type = array_ctor ? context.getBaseElementType(init->getType())
+                                   : init->getType();
   const size_t depth = Temporary_cleanup_depth();
   WN *part = WhirlBlockUtil::nwBlock();
   TY_IDX ty = _builder->TB().ConvertType(type);
@@ -2564,7 +2569,9 @@ void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPO
   const bool defer = _defer_constructor_regions;
   // Snapshot the regions in evaluation order, including constructor arguments.
   _defer_constructor_regions = true;
-  Result value = ConvertExpr(init, dest);
+  Result value = array_ctor
+    ? ConvertCXXConstructExpr(array_ctor, dest, Ctor_Complete, true)
+    : ConvertExpr(init, dest);
   _defer_constructor_regions = defer;
   // In-place initialization may have marked the address node as used.
   if (!value.isNone() && !(value.isNode() && value.Node() == dest.Node())) {
@@ -2589,6 +2596,15 @@ void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPO
   stmt_builder.pop_dtor_for_copy_ctor_stack(block, QualType(), depth);
 }
 
+void WhirlExprBuilder::EmitNewArrayFill(const Expr *init, WN *count, ST *next,
+                                       SRCPOS spos) {
+  WN *body = WhirlBlockUtil::nwBlock();
+  EmitNewArrayInitializer(init, next, spos);
+  WhirlBlockUtil::popCurrentBlock();
+  WN *loop = ConvertConstantArray(TY_pointed(ST_type(next)), count, body, NULL, 0);
+  WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), loop);
+}
+
 void WhirlExprBuilder::EmitNewArrayList(const InitListExpr *list, WN *count, ST *next,
                                        SRCPOS spos) {
   const unsigned explicit_count = list->getNumInits();
@@ -2597,11 +2613,7 @@ void WhirlExprBuilder::EmitNewArrayList(const InitListExpr *list, WN *count, ST 
   if (const Expr *filler = list->getArrayFiller()) {
     const TYPE_ID count_type = WN_rtype(count);
     WN *remaining = WN_Sub(count_type, count, WN_Intconst(count_type, explicit_count));
-    WN *body = WhirlBlockUtil::nwBlock();
-    EmitNewArrayInitializer(filler, next, spos);
-    WhirlBlockUtil::popCurrentBlock();
-    WN *loop = ConvertConstantArray(TY_pointed(ST_type(next)), remaining, body, NULL, 0);
-    WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), loop);
+    EmitNewArrayFill(filler, remaining, next, spos);
   }
 }
 
@@ -2696,9 +2708,11 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   WN *size_wn = NULL;
   TYPE_ID machine_uint_ty = _builder->TB().GetUIntPtrMType();
   const INT64 element_size = context.getTypeSizeInChars(type).getQuantity();
-  const InitListExpr *array_init = expr->isArray() && expr->hasInitializer()
-    ? dyn_cast<InitListExpr>(expr->getInitializer()) : NULL;
-  const bool class_list = array_init && base_element->isRecordType();
+  const Expr *init = expr->hasInitializer() ? expr->getInitializer() : NULL;
+  const InitListExpr *array_init = expr->isArray() ? dyn_cast_or_null<InitListExpr>(init) : NULL;
+  const CXXConstructExpr *array_ctor = expr->isArray() ? dyn_cast_or_null<CXXConstructExpr>(init) : NULL;
+  const bool class_init = base_element->isRecordType() &&
+    (array_init || (array_ctor && !array_ctor->getConstructor()->isTrivial()));
   const StringLiteral *string_init = array_init && array_init->isStringLiteralInit()
     ? dyn_cast<StringLiteral>(array_init->getInit(0)->IgnoreParens()) : NULL;
   if (!expr->isArray()) {
@@ -2735,7 +2749,7 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
       }
     }
     elem_count = WN_Type_Conversion(raw, machine_uint_ty);
-    if (class_list)
+    if (class_init && array_init)
       outer_count = WN_COPY_Tree(elem_count);
     size_wn = WN_Mpy(machine_uint_ty, WN_COPY_Tree(elem_count),
                       WN_Intconst(machine_uint_ty, stride));
@@ -2793,7 +2807,7 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
     WN *parg_wn = ConvertToNode(parg);
     if (parg->isGLValue())
       parg_ty = Make_Pointer_Type(parg_ty);
-    if (class_list && emit_exceptions && expr->getOperatorDelete()) {
+    if (class_init && emit_exceptions && expr->getOperatorDelete()) {
       // Landing pads can run after arbitrary constructor code. Keep the
       // original placement arguments available independently of registers.
       TY_IDX saved_ty = parg_ty;
@@ -2849,7 +2863,6 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
     return Result::nwSym(ST_st_idx(tmp_st), ty_idx);
   }
 
-  const Expr *init = expr->getInitializer();
   if (!expr->isArray()) {
     if (!isa<CXXConstructExpr>(init)) {
       TY_IDX init_ty = _builder->TB().ConvertType(init->getType());
@@ -2906,7 +2919,7 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   else {
     Is_True(elem_count != NULL && size_wn != NULL,
             ("elem count or size is null"));
-    if (class_list) {
+    if (class_init) {
       const TY_IDX ptr_ty = Make_Pointer_Type(_builder->TB().ConvertType(base_element));
       ST *next = Create_tmp_sym(ptr_ty, ".new.next", spos);
       WN *start = WN_Stid(Pointer_Mtype, 0, next, ptr_ty,
@@ -2917,7 +2930,10 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
         ? NewClassArrayCleanup(expr, base_element, tmp_st, next, call_wn, cookie_prefix, spos)
         : NULL;
       ExpressionCleanupScope cleanup_scope(cleanup ? ST_st_idx(next) : ST_IDX_ZERO, cleanup);
-      EmitNewArrayList(array_init, outer_count, next, spos);
+      if (array_init)
+        EmitNewArrayList(array_init, outer_count, next, spos);
+      else
+        EmitNewArrayFill(array_ctor, elem_count, next, spos);
       return Result::nwSym(ST_st_idx(tmp_st), ty_idx);
     }
     if (array_init) {
@@ -2961,42 +2977,9 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
       WN_Set_Linenum(mstore, spos);
       return Result::nwSym(ST_st_idx(tmp_st), ty_idx);
     }
-    Is_True(isa<CXXConstructExpr>(init), ("init is not CXXConstructExpr"));
-    const CXXConstructExpr *ctor_expr = cast<CXXConstructExpr>(init);
-    const CXXConstructorDecl *ctor_decl = ctor_expr->getConstructor();
-    if (!ctor_decl->isTrivial()) {
-      WN *blk = WhirlBlockUtil::getCurrentBlock();
-      // (the array cookie, if any, is already in place)
-      // call ctor one-by-one
-      GlobalDecl gd(ctor_decl, CXXCtorType::Ctor_Complete);
-      ST_IDX st_idx = _builder->Get_func_st(gd);
-      Is_True(st_idx, ("bad func st"));
-
-      // generate call to ctor
-      WN *ctor_call = WN_Create(OPR_CALL, MTYPE_V, MTYPE_V, 1);
-      WN_Set_Linenum(ctor_call, spos);
-      WN_st_idx(ctor_call) = st_idx;
-      WN_Set_Call_Default_Flags(ctor_call);
-      if (!_builder->DeclBuilder().Call_nothrow(ctor_decl))
-        Mark_call_region(ctor_call);
-
-      TY_IDX elem_ty = _builder->TB().ConvertType(base_element);
-      TY_IDX elem_ptr_ty = Make_Pointer_Type(elem_ty);
-      WN *stid = WGEN_StidTemp(elem_ptr_ty,
-                               WN_Ldid(TY_mtype(ty_idx), 0, tmp_st, ty_idx),
-                               "nam.iter");
-      WN_INSERT_BlockLast(blk, stid);
-      WN_Set_Linenum(stid, spos);
-      // each element in turn: the loop advances nam.iter
-      WN *ldid = WN_Ldid(Pointer_Mtype, WN_offset(stid), WN_st(stid), elem_ptr_ty);
-      WN_kid(ctor_call, 0) = WGEN_CreateParm(Pointer_Mtype,
-                                             ldid, elem_ptr_ty);
-      WN *parm[1] = { stid };
-      WN *loop = ConvertConstantArray(elem_ty, elem_count, ctor_call, parm, 1,
-                                      context.getTypeSizeInChars(base_element).getQuantity());
-      WN_INSERT_BlockLast(blk, loop);
-    }
-    else if (ctor_expr->requiresZeroInitialization()) {
+    Is_True(array_ctor && array_ctor->getConstructor()->isTrivial(),
+            ("unhandled array initializer"));
+    if (array_ctor->requiresZeroInitialization()) {
       WN *mstore = WN_CreateMstore(0, ty_idx, WN_Intconst(MTYPE_I4, 0),
                                    WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx),
                                    WN_COPY_Tree(size_wn));
@@ -3059,7 +3042,8 @@ WhirlExprBuilder::ConvertCXXConstCastExpr(const CXXConstCastExpr *expr) {
 
 Result
 WhirlExprBuilder::ConvertCXXConstructExpr(const CXXConstructExpr *expr,
-                                          Result dest, CXXCtorType ctor) {
+                                          Result dest, CXXCtorType ctor,
+                                          bool array_element) {
   TRACE_FUNC();
   SRCPOS spos = SetSrcPos(getLocation(expr));
   const clang::CXXConstructorDecl *ctor_decl = expr->getConstructor();
@@ -3070,7 +3054,10 @@ WhirlExprBuilder::ConvertCXXConstructExpr(const CXXConstructExpr *expr,
     }
   }
 
-  TY_IDX ty_idx = _builder->TB().ConvertType(expr->getType());
+  ASTContext &context = *_builder->Context();
+  const QualType type = array_element ? context.getBaseElementType(expr->getType())
+                                     : expr->getType();
+  TY_IDX ty_idx = _builder->TB().ConvertType(type);
   Is_True(TY_kind(ty_idx) == KIND_STRUCT ||
           TY_kind(ty_idx) == KIND_ARRAY, ("shoule be struct or struct array"));
   TY_IDX ty_ptr_idx = Make_Pointer_Type(ty_idx);
@@ -3099,8 +3086,7 @@ WhirlExprBuilder::ConvertCXXConstructExpr(const CXXConstructExpr *expr,
           OPERATOR_is_stmt(WN_operator(call_wn)), ("bad call"));
   WN_Set_Linenum(call_wn, SetSrcPos(getLocation(expr)));
 
-  const ConstantArrayType *cat =
-    _builder->Context()->getAsConstantArrayType(expr->getType());
+  const ConstantArrayType *cat = context.getAsConstantArrayType(type);
   if (cat && OPERATOR_is_call(WN_operator(call_wn))) {
     Is_True(TY_kind(ty_idx) == KIND_ARRAY, ("invalid ty"));
     unsigned num_elem = cat->getSize().getZExtValue();

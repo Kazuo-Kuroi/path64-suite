@@ -1683,6 +1683,16 @@ Phase 4 and the earlier statistical reference follow-ups remain open.
   deallocator with the original pointer and any size or placement arguments.
   `compiler-class-array-init.pass.cpp` covers default arguments, nested rows,
   null placement allocation and a destructor throwing during unwind.
+- [x] **Unbraced class array initialization (psclang).** Use the same
+  per-element constructor argument evaluation and partial-array cleanup
+  for `new T[n]` and `new T[n]()`. The regression covers default-argument
+  temporaries, throwing constructors, multidimensional arrays and
+  matching placement deallocation.
+- [ ] **Zero-initialization before a nontrivial default constructor.**
+  For a class with an explicitly defaulted constructor and a nontrivial
+  member, `new T[n]()` can leave an otherwise uninitialized scalar member
+  containing the allocator's old bytes. A poisoned-allocation probe
+  reproduces this on Linux x86-64 with psclang.
 - [ ] **IRIX (n32, big-endian).** The C++11 headers are untested there.
   The local n32 build has `PATH64_ENABLE_CLANG_FE=OFF` and no staged psclang.
   A C++11-capable IRIX stage and target runtime validation are still needed.

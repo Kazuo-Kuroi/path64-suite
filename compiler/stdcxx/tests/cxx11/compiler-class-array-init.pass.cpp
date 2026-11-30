@@ -1,4 +1,4 @@
-// Original regression for braced class-array construction and unwind.
+// Original regression for class-array construction and unwind.
 // UNSUPPORTED: c++98, c++03
 #include <cassert>
 #include <cstdlib>
@@ -90,6 +90,40 @@ static void expect_events(const int (&expected)[N]) {
 // when the handler is in the caller.
 static Element* make_elements(int n) {
     return new Element[n]{{7}, {8}};
+}
+
+static Element* make_default_elements(int n) { return new Element[n]; }
+
+static void check_unbraced_arrays() {
+    reset();
+    volatile int count = 2;
+    Element* values = make_default_elements(count);
+    assert(values[0].value == 42 && values[1].value == 42);
+    delete[] values;
+    const int success[] = {200, 100, 1, -100, 100, 2, -100, -2, -1, -200};
+    expect_events(success);
+
+    reset();
+    fail_element = 2;
+    try { make_default_elements(count); assert(false); }
+    catch (int n) { assert(n == 2); }
+    const int failed_default[] = {200, 100, 1, -100, 100, 2, -100, -1, -200};
+    expect_events(failed_default);
+
+    reset();
+    fail_element = 3;
+    try { new Element[count][2](); assert(false); }
+    catch (int n) { assert(n == 3); }
+    const int failed_matrix[] = {200, 100, 1, -100, 100, 2, -100, 100, 3, -100, -2, -1, -200};
+    expect_events(failed_matrix);
+
+    reset();
+    fail_argument = 2;
+    try { new (placement_tag()) Element[count](); assert(false); }
+    catch (int n) { assert(n == 2); }
+    assert(placement_evaluations == 1);
+    const int failed_placement[] = {201, 100, 1, -100, 100, -1, -201};
+    expect_events(failed_placement);
 }
 
 struct Aggregate { int value; };
@@ -192,4 +226,5 @@ int main() {
     assert(aggregates[0].value == 7 && aggregates[1].value == 0 && aggregates[3].value == 0);
     delete[] aggregates;
     check_unwinding_destructor();
+    check_unbraced_arrays();
 }

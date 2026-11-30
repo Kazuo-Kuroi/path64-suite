@@ -1207,3 +1207,18 @@ On Linux x86-64, all 95 C++11 and 96 C++14 in-tree tests pass at both
 `-O0` and `-O2`. All 22 applicable C++14 allocation reference tests
 pass with sized deallocation enabled at both levels. The class-array
 regression also passes when linked with the static C++ ABI runtime.
+
+### Unbraced class-array construction and cleanup
+
+The `new T[n]` and `new T[n]()` paths now share the class-array loop
+and unwind logic used for braced initializers. The constructor's arguments
+are evaluated for each element, and their temporaries are destroyed before
+the next element is constructed. A constructor or argument failure releases
+the completed prefix and calls the matching deallocator. The regression
+exercises flat and multidimensional allocations and verifies that placement
+arguments are evaluated once. [C++14 constructor unwinding](https://timsong-cpp.github.io/cppwp/n4140/except.ctor)
+
+On Linux x86-64, all 95 C++11 and 96 C++14 in-tree tests and all 22
+applicable C++14 allocation references pass at `-O0` and `-O2`. A
+C++98 probe exercises the unbraced paths at both levels. The expanded
+regression also passes with the static C++ ABI runtime.
