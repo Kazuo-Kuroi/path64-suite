@@ -6618,52 +6618,50 @@ I4COMMA // only this kind of pattern will be processed
 static void
 Eliminate_Temp_In_While(WN *test_wn)
 {
-  WN *stmt, *inc_const;
-  WN *preg_ldid;
+  if (WN_operator(test_wn) != OPR_COMMA ||
+      !WN_operator_is(WN_kid0(test_wn), OPR_BLOCK))
+    return;
+
+  WN *cmp_wn = WN_kid1(test_wn);
+  WN *st_tmp = WN_first(WN_kid0(test_wn));
+  if (!st_tmp || !WN_operator_is(st_tmp, OPR_STID) ||
+      ST_class(WN_st(st_tmp)) != CLASS_PREG ||
+      !OPERATOR_is_compare(WN_operator(cmp_wn)) ||
+      !WN_operator_is(WN_kid0(cmp_wn), OPR_LDID) ||
+      !WN_operator_is(WN_kid1(cmp_wn), OPR_INTCONST))
+    return;
+
+  // The post-increment pattern requires a second statement that adds a
+  // constant to the saved value and stores it back to the original variable.
+  WN *stmt = WN_next(st_tmp);
+  WN *org_var = WN_kid0(st_tmp);
+  if (!stmt || WN_next(stmt) || !WN_operator_is(stmt, OPR_STID) ||
+      !WN_operator_is(org_var, OPR_LDID) ||
+      WN_st(stmt) != WN_st(org_var) || WN_offset(stmt) != WN_offset(org_var))
+    return;
+
+  WN *add = WN_kid0(stmt);
+  if (!WN_operator_is(add, OPR_ADD) ||
+      !WN_operator_is(WN_kid1(add), OPR_INTCONST))
+    return;
+
+  WN *preg_ldid = WN_kid0(add);
+  if (!WN_operator_is(preg_ldid, OPR_LDID) ||
+      WN_st(preg_ldid) != WN_st(st_tmp) ||
+      WN_offset(preg_ldid) != WN_offset(st_tmp))
+    return;
+
   BOOL replaced = FALSE;
-
-  if (WN_operator(test_wn)== OPR_COMMA && WN_operator(WN_kid0(test_wn)) == OPR_BLOCK) {
-      WN *cmp_wn = WN_kid1(test_wn);   //comparison 
-      WN *block_wn = WN_kid0(test_wn); //BLOCK
-      WN *st_tmp = WN_first(block_wn); //1st statement in BLOCK
-      WN *org_var = WN_kid0(st_tmp);
-
-      if (WN_operator_is(st_tmp, OPR_STID) && ST_class(WN_st(st_tmp)) == CLASS_PREG &&
-          OPERATOR_is_compare(WN_operator(cmp_wn)) && WN_operator_is(WN_kid0(cmp_wn), OPR_LDID) &&
-          WN_operator_is(WN_kid1(cmp_wn), OPR_INTCONST) ) {
-
-          INT count = 0; //count the number of other statments in BLOCK
-          for (stmt = WN_next(st_tmp); stmt; stmt = WN_next(stmt)) 
-               count++;
-
-          stmt = WN_next(st_tmp);
-          preg_ldid = WN_kid0(WN_kid0(stmt));
-
-          // Find the pattern that "original varialbe" is "post-incremented" by constant
-          // by loading the value from the tmp register
-          if (count == 1 &&  WN_operator(stmt) == OPR_STID && 
-	      WN_operator_is(org_var, OPR_LDID) &&
-              WN_st(stmt)== WN_st(org_var) && WN_offset(stmt)== WN_offset(org_var) &&  
-              WN_operator_is(WN_kid0(stmt),OPR_ADD) &&
-              WN_operator_is(WN_kid1(WN_kid0(stmt)), OPR_INTCONST) &&
-              WN_st(preg_ldid) == WN_st(st_tmp) && WN_offset(preg_ldid) == WN_offset(st_tmp)) {
-
-             replaced=FALSE;
-             stmt = Substitute_LDID(stmt, st_tmp, org_var, replaced);
-
-             if (replaced) {
-                 inc_const = WN_kid1(WN_kid0(stmt));
-
-                 //Deal with the test condition -- need to subtract the post-increment
-                 OPCODE mpyopcode = OPCODE_make_op(OPR_SUB, WN_rtype(org_var),MTYPE_V);
-                 WN *sub_wn = WN_CreateExp2(mpyopcode, WN_COPY_Tree(org_var), WN_COPY_Tree(inc_const));
-                 replaced = FALSE;
-                 cmp_wn = Substitute_LDID(cmp_wn, st_tmp, sub_wn, replaced);
-                 Is_True(replaced, ("there should be one to be replaced"));
-              } //if replaced
-          }
-     }  
-  } //COMMA & BLOCk
+  Substitute_LDID(stmt, st_tmp, org_var, replaced);
+  if (replaced) {
+    // Recover the value used by the comparison after the post-increment.
+    OPCODE sub_opcode = OPCODE_make_op(OPR_SUB, WN_rtype(org_var), MTYPE_V);
+    WN *sub_wn = WN_CreateExp2(sub_opcode, WN_COPY_Tree(org_var),
+                             WN_COPY_Tree(WN_kid1(add)));
+    replaced = FALSE;
+    Substitute_LDID(cmp_wn, st_tmp, sub_wn, replaced);
+    Is_True(replaced, ("there should be one to be replaced"));
+  }
 } //Eliminate_Temp_In_While
 // LLC (A) 
 

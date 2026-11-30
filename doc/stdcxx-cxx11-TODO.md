@@ -15,11 +15,26 @@ table records the supported library versions and reference coverage.
 
 The remaining Phase 4 regex work covers grammar edge cases and resource
 behavior beyond the tested cases. Validation of libc locale integration on
-FreeBSD and NetBSD is pending. The algorithm
+FreeBSD is pending. NetBSD 11.1's system locale fallback was verified with
+host GCC and psclang. The algorithm
 follow-up below closes the six failures from the November 25 audit. Random
 sampling still differs from the fixed-seed reference assertions. The compiler
 follow-ups cover native atomic ordering on other platforms and an external
 host-Clang array-bound discrepancy. Hosted i386 and IRIX validation remain open.
+
+### November 30 verification
+
+On Linux x86-64, the in-tree psclang tests passed 97/97 in C++11 and
+98/98 in C++14 at both `-O0` and `-O2`. The regular libc++ 8.0.1 checkpoint
+passed 1,934/1,934 applicable C++11 references and 1,990/1,990 C++14
+references at each optimization level. The extended C++14 `-O2` selection
+passed 3,061/3,111 after the existing `<cfloat>` fix. The remaining 50
+outcomes match the November 29 sweep. The locale-gated ECMAScript search
+discrepancy and external host-Clang array-bound discrepancy reproduced at
+both optimization levels.
+
+The NetBSD locale checks and Linux reference details are recorded in the
+[November 30 verification](stdcxx-cxx11.md#november-30-verification).
 
 ### November 29 C++14 verification
 
@@ -1096,7 +1111,13 @@ remains a WIP port.
   objects, small integers, floating point and aggregate loads and stores.
   x86-64 GNU and C11 atomic builtins and implicit operators can pass full-width
   `__int128` operands by value.
-- [ ] Verify native atomic ordering on other supported platforms.
+- [x] Verify native atomic ordering on NetBSD 11.1 amd64. The in-tree
+  native atomic access test and the C11 test's 10,000 release/acquire
+  handoffs pass at `-O0` and `-O2`. The publication test exposed a VHO
+  crash on both Linux and NetBSD when a while-condition block had only
+  one statement. VHO now checks the complete post-increment pattern
+  before inspecting the assignment's operands.
+- [ ] Verify native atomic ordering on additional supported platforms.
 
 `compiler-native-atomic-access.pass.cpp` covers each width, signed and unsigned
 values, pointer operations, discarded results, runtime-order side effects,
@@ -1239,8 +1260,10 @@ in C++14 at both optimization levels.
   exact-message check still differs because diagnostic wording is
   implementation-defined. The locale-gated ECMAScript search test also
   differs on a zero-iteration capture.
+- [x] (Codex) Validate narrow and wide ranges and equivalence classes with
+  NetBSD 11.1's system collation fallback using host GCC and psclang.
 - [ ] Validate system locale discovery for ranges and equivalence classes
-  on FreeBSD and NetBSD.
+  on FreeBSD.
 
 The selected new references pass **106/110** in C++14 at both levels with
 psclang: 98 random and eight regex passes, three compile failures and one

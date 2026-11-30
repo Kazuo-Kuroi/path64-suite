@@ -1,11 +1,14 @@
 #include <assert.h>
 #include <pthread.h>
+#include <stdatomic.h>
 struct Tiny { unsigned char a[3]; };
 static _Atomic(struct Tiny) tiny;
 static volatile _Atomic(unsigned short) counter;
 static _Atomic(float) fp;
 static _Atomic(unsigned char) ready;
 static unsigned payload;
+static atomic_int explicit_ready;
+enum { explicit_handoffs = 10000 };
 static _Atomic(_Bool) flag;
 static unsigned int calls;
 #ifdef __SIZEOF_INT128__
@@ -36,6 +39,15 @@ static void *publish(void *arg) {
     while (ready) {}
     payload = i;
     ready = 1;
+  }
+  return arg;
+}
+
+static void *publish_explicit(void *arg) {
+  for (unsigned i = 1; i <= explicit_handoffs; ++i) {
+    while (atomic_load_explicit(&explicit_ready, memory_order_acquire)) {}
+    payload = i;
+    atomic_store_explicit(&explicit_ready, 1, memory_order_release);
   }
   return arg;
 }
@@ -101,6 +113,14 @@ int main(void) {
     while (!ready) {}
     assert(payload == i);
     ready = 0;
+  }
+  assert(pthread_join(writer, 0) == 0);
+
+  assert(pthread_create(&writer, 0, publish_explicit, 0) == 0);
+  for (unsigned i = 1; i <= explicit_handoffs; ++i) {
+    while (!atomic_load_explicit(&explicit_ready, memory_order_acquire)) {}
+    assert(payload == i);
+    atomic_store_explicit(&explicit_ready, 0, memory_order_release);
   }
   assert(pthread_join(writer, 0) == 0);
   return 0;

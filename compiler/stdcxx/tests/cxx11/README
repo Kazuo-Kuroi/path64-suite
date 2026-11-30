@@ -342,8 +342,10 @@ runtime int128 min, max and lowest. compiler-int128.pass.cpp also covers
 arithmetic, conversions, layout, switch and variadic stack arguments.
 
 compiler-implicit-atomic.c covers C11 scalar and aggregate lvalue operations,
-packed storage, 128-bit fallbacks on x86-64, contention and publication. Run it
-with the staged C driver from this directory at both optimization levels.
+packed storage, 128-bit fallbacks on x86-64, contention and publication. It
+tests both implicit atomic accesses and 10,000 explicit release/acquire
+handoffs, including while conditions with atomic loads. Run it with the
+staged C driver from this directory at both optimization levels.
 
   "$PATH64_STAGE/bin/pathcc" -fpsclang -std=c11 -O2 \
       compiler-implicit-atomic.c -pthread -o /tmp/path64-implicit-atomic
