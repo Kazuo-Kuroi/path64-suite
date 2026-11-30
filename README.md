@@ -250,6 +250,34 @@ emission; it does not use LLVM's machine-code generator.
 For library regression testing, see
 [the C++ test instructions](compiler/stdcxx/tests/cxx11/README).
 
+### x86-64 NetBSD
+
+Configure the native compiler in a Debug build. The base GCC and binutils
+on NetBSD 11.1 provide the host compiler and linker. Set `PYTHON_EXECUTABLE`
+to the installed Python 3 binary for PathAS.
+
+```sh
+cmake -S . -B build-netbsd -G Ninja \
+    -DCMAKE_BUILD_TYPE=Debug -DPATH64_ENABLE_TARGETS=x86_64 \
+    -DPYTHON_EXECUTABLE=/usr/pkg/bin/python3.13 \
+    -DPATH64_BUILD_STDCXX=OFF \
+    -DPATH64_ENABLE_FORTRAN=OFF -DPATH64_ENABLE_MATHLIBS=OFF \
+    -DPATH64_ENABLE_OPENMP=OFF -DPATH64_ENABLE_PROFILING=OFF \
+    -DPATH64_ENABLE_TESTING=OFF
+cmake --build build-netbsd --target compiler-stage-CXX --parallel 4
+
+build-netbsd/Xcompiler/bin/pathcc -std=c99 -O2 -c hello.c -o hello.o
+cc hello.o -o hello
+```
+
+The Clang front end uses the same LLVM/Clang 4.0.1 layout as on Linux.
+Prepare the Clang resource headers along with the static archives and
+`llvm-config`, then add `PATH64_ENABLE_CLANG_FE` and the two LLVM tree
+paths described above. Build `clangfe-x8664` and use `pathCC -fpsclang`
+to compile C++11/14 objects. Use the system linker driver for C++ programs
+linked against the NetBSD runtime. Staging the bundled stdcxx and unwinder
+through the suite's CMake build remains open on NetBSD.
+
 ### IRIX n32 cross compiler
 
 First supply an IRIX 6.5 sysroot. The port has used the 6.5.30 headers and

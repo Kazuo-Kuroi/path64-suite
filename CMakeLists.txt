@@ -81,7 +81,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 
-if(("${CMAKE_BUILD_TYPE}" STREQUAL "Release" or "${CMAKE_BUILD_TYPE}" STREQUAL "RelWithDebInfo") AND (NOT "${CMAKE_C_COMPILER_ID}" STREQUAL "PathScale"))
+if(("${CMAKE_BUILD_TYPE}" STREQUAL "Release" OR "${CMAKE_BUILD_TYPE}" STREQUAL "RelWithDebInfo") AND (NOT "${CMAKE_C_COMPILER_ID}" STREQUAL "PathScale"))
 	message(FATAL_ERROR "Building in Release mode with a non-PathScale
 	compiler like (${CMAKE_C_COMPILER_ID}) is not supported and probably won't
 	work! Comment out this Error to try anyway, but no bug reports will
@@ -117,8 +117,8 @@ if("${CMAKE_C_COMPILER_ID}" STREQUAL "PathScale" AND "${CMAKE_BUILD_TYPE}" STREQ
     set(c_flags "-nodefaultlibs -Wl,-Bstatic -lmv -lmpath -leh -lgcc -lpscrt -Wl,-Bdynamic")
     set(cxx_flags "-nodefaultlibs -Wl,-Bstatic -lmv -lmpath -lstl -lcxxrt -leh -lgcc -lpscrt -Wl,-Bdynamic -lpthread -lm")
 
-    if(NOT "${CMAKE_SYSTEM_NAME}" STREQUAL "FreeBSD")
-        # there is no libdl on freebsd
+    if(NOT CMAKE_SYSTEM_NAME MATCHES "^(FreeBSD|NetBSD)$")
+        # FreeBSD and NetBSD provide dynamic loading in libc.
         set(cxx_flags "${cxx_flags} -ldl")
     endif()
 

@@ -38,11 +38,13 @@ function(generate_targ_info config_name output)
             message(FATAL_ERROR "Include path for target '${targ}' must be absolute. Specified value: '${include_path}'")
         endif()
 
+        path64_crt_start(crt_start ${targ})
+
         # check files only for native config
         if("${config_name}" STREQUAL "")
 
-            if(NOT EXISTS "${crt_path}/crt1.o")
-                message(FATAL_ERROR "file '${crt_path}/crt1.o' does not exist. Please check CRT path for target '${targ}'")
+            if(NOT EXISTS "${crt_path}/${crt_start}")
+                message(FATAL_ERROR "file '${crt_path}/${crt_start}' does not exist. Please check CRT path for target '${targ}'")
             endif()
 
             # IRIX has no crti.o: crt1.o and crtn.o bracket the program.
@@ -195,8 +197,7 @@ set(PATHSCALE_COMMON_DRIVER_SRCS "errors.c"
 
 set(PATHSCALE_DRIVER_GENERATED_SRCS
     ${CMAKE_CURRENT_BINARY_DIR}/check_combos.c
-    ${CMAKE_CURRENT_BINARY_DIR}/implicits.c
-    ${CMAKE_CURRENT_BINARY_DIR}/version_hg.c)
+    ${CMAKE_CURRENT_BINARY_DIR}/implicits.c)
 
 set(PATHSCALE_DRIVER_SRCS ${PATHSCALE_COMMON_DRIVER_SRCS}
                           "main.c"
@@ -211,6 +212,7 @@ set(PATHSCALE_DRIVER_SRCS ${PATHSCALE_COMMON_DRIVER_SRCS}
                           "special_options.c"
                           "targets.c"
                           "license.c"
+                          ${CMAKE_CURRENT_BINARY_DIR}/version_hg.c
                           ${PATHSCALE_DRIVER_GENERATED_SRCS}
    )
 
@@ -358,7 +360,8 @@ foreach(targ ${PATH64_ENABLE_TARGETS})
     set(crt_path "${${crt_path_name}}")
 
     if("${crt_path}" STREQUAL "")
-        execute_process(COMMAND "${CMAKE_C_COMPILER}" "${_PATH64_TARGET_FLAG_${targ}}" "-print-file-name=crt1.o"
+        path64_crt_start(crt_start ${targ})
+        execute_process(COMMAND "${CMAKE_C_COMPILER}" "${_PATH64_TARGET_FLAG_${targ}}" "-print-file-name=${crt_start}"
                         RESULT_VARIABLE res
                         OUTPUT_VARIABLE crt_path)
         string(REPLACE "\n" "" crt_path "${crt_path}")

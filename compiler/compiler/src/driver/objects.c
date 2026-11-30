@@ -819,9 +819,9 @@ string_list_t *get_runtime_libraries_ld_flags()
         // other dependencies
         add_library(flags, "pthread");
 
-#ifndef  __FreeBSD__
+#if !defined(__FreeBSD__) && !defined(__NetBSD__)
         add_library(flags, "dl");
-#endif // !__FreeBSD__
+#endif
     }
 
     // static libc should be grouped with libgcc and libeh

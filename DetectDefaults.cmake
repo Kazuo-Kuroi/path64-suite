@@ -54,6 +54,14 @@ function(get_machine_gcc_to_detect VARNAME)
 		find_program(PATH64_MACHINE_GCC_EXECUTABLE
 			${PSC_MACHINE}-gcc
 			PATHS ${_gcc_dir})
+		if(NOT PATH64_MACHINE_GCC_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING AND PATH64_GCC_EXECUTABLE)
+			execute_process(COMMAND ${PATH64_GCC_EXECUTABLE} -dumpmachine
+				OUTPUT_VARIABLE _native_machine OUTPUT_STRIP_TRAILING_WHITESPACE)
+			if("${_native_machine}" STREQUAL "${PSC_MACHINE}")
+				set(PATH64_MACHINE_GCC_EXECUTABLE "${PATH64_GCC_EXECUTABLE}" CACHE FILEPATH
+					"GCC for the target machine" FORCE)
+			endif()
+		endif()
 		if(PATH64_MACHINE_GCC_EXECUTABLE)
 			mark_as_advanced(PATH64_MACHINE_GCC_EXECUTABLE)
 		else()
@@ -106,6 +114,19 @@ if(PSC_TARGET AND NOT PATH64_ENABLE_TARGETS)
 	message(STATUS "Detected PATH64_ENABLE_TARGETS as '${PATH64_ENABLE_TARGETS}'")
 endif()
 
+# NetBSD names its executable startup object crt0.o.
+function(path64_crt_start output target)
+	set(target_os "${PSC_TARGET_OS_${target}}")
+	if(target_os STREQUAL "")
+		string(TOLOWER "${CMAKE_SYSTEM_NAME}" target_os)
+	endif()
+	if(target_os STREQUAL "netbsd")
+		set(${output} crt0.o PARENT_SCOPE)
+	else()
+		set(${output} crt1.o PARENT_SCOPE)
+	endif()
+endfunction()
+
 # Table of flags to use for targets
 set(TARGET_FLAGS_mips_32 "-mabi=n32")
 set(TARGET_FLAGS_mips_64 "-mabi=32")
@@ -141,10 +162,11 @@ if(PATH64_ENABLE_TARGETS)
 
 		# Determine a default value for PSC_CRT_PATH_${TARGET_NAME}
 		if(NOT PSC_CRT_PATH_${TARGET_NAME})
+			path64_crt_start(_crt_start ${TARGET_NAME})
 			get_machine_gcc_to_detect(PSC_CRT_PATH_${TARGET_NAME})
 			if(PATH64_MACHINE_GCC_EXECUTABLE)
 				message(STATUS "Detecting PSC_CRT_PATH_${TARGET_NAME}...")
-				execute_process(COMMAND ${PATH64_MACHINE_GCC_EXECUTABLE} ${TARGET_FLAGS} -print-file-name=crt1.o
+				execute_process(COMMAND ${PATH64_MACHINE_GCC_EXECUTABLE} ${TARGET_FLAGS} -print-file-name=${_crt_start}
 					OUTPUT_VARIABLE _crt_fn
 					ERROR_QUIET
 					OUTPUT_STRIP_TRAILING_WHITESPACE)

@@ -253,7 +253,7 @@ else(WIN32)
 endif(WIN32)
 
 ADD_DEFINITIONS(-DHAVE_CONFIG_H)
-INCLUDE(FindPythonInterp)
+find_package(PythonInterp REQUIRED)
 #INCLUDE(FindPythonLibs)
 
 #IF (PYTHONINTERP_FOUND)
@@ -410,19 +410,11 @@ if (CMAKE_COMPILER_IS_GNUCXX)
    check_cxx_compiler_flag(-fvisibility=hidden YASM_HAVE_GCC_VISIBILITY)
    set(YASM_HAVE_GCC_VISIBILITY ${YASM_HAVE_GCC_VISIBILITY} CACHE BOOL "GCC support for hidden visibility")
 
-   # get the gcc version
-   exec_program(${CMAKE_C_COMPILER} ARGS --version OUTPUT_VARIABLE _gcc_version_info)
-
-   string (REGEX MATCH "clang version [012]" _clang_version "${_gcc_version_info}")
-   if (_clang_version)
-      set(_gcc_version_info "4.4.1")
-   endif (_clang_version)
-
-   string (REGEX MATCH "[345]\\.[0-9]\\.[0-9]" _gcc_version "${_gcc_version_info}")
-   # gcc on mac just reports: "gcc (GCC) 3.3 20030304 ..." without the patch level, handle this here:
-   if (NOT _gcc_version)
-      string (REGEX REPLACE ".*\\(GCC\\).* ([34]\\.[0-9]) .*" "\\1.0" _gcc_version "${_gcc_version_info}")
-   endif (NOT _gcc_version)
+   if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+      set(_gcc_version "4.4.1")
+   else()
+      set(_gcc_version "${CMAKE_C_COMPILER_VERSION}")
+   endif()
 
    macro_ensure_version("4.1.0" "${_gcc_version}" GCC_IS_NEWER_THAN_4_1)
    macro_ensure_version("4.2.0" "${_gcc_version}" GCC_IS_NEWER_THAN_4_2)
@@ -455,7 +447,6 @@ if (CMAKE_COMPILER_IS_GNUCXX)
 
     CHECK_CXX_COMPILER_FLAG(-pipe CXX_ACCEPTS_PIPE)
     IF (NOT MINGW)
-        CHECK_CXX_COMPILER_FLAG(-ansi CXX_ACCEPTS_ANSI)
         CHECK_CXX_COMPILER_FLAG(-pedantic CXX_ACCEPTS_PEDANTIC)
     ENDIF (NOT MINGW)
     CHECK_CXX_COMPILER_FLAG(-Wall CXX_ACCEPTS_WALL)
@@ -478,10 +469,6 @@ if (CMAKE_COMPILER_IS_GNUCXX)
     IF (CXX_ACCEPTS_PIPE)
         SET (YASM_CXX_FLAGS "${YASM_CXX_FLAGS} -pipe")
     ENDIF (CXX_ACCEPTS_PIPE)
-
-    IF (CXX_ACCEPTS_ANSI)
-        SET (YASM_CXX_FLAGS "${YASM_CXX_FLAGS} -ansi")
-    ENDIF (CXX_ACCEPTS_ANSI)
 
     IF (CXX_ACCEPTS_PEDANTIC)
         SET (YASM_CXX_FLAGS "${YASM_CXX_FLAGS} -pedantic")
