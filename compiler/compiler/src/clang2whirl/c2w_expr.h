@@ -84,6 +84,12 @@ private:
   void EmitNewArrayInitializer(const clang::Expr *init, ST *next, SRCPOS spos);
   void EmitNewArrayFill(const clang::Expr *init, WN *count, ST *next, SRCPOS spos);
   void EmitNewArrayList(const clang::InitListExpr *list, WN *count, ST *next, SRCPOS spos);
+  void EmitNullDataMembers(WN *block, clang::QualType type, WN *address,
+                           bool complete, SRCPOS spos);
+  void EmitNullDataMemberArray(WN *block, clang::QualType element, WN *address,
+                               WN *count, SRCPOS spos);
+  void EmitNewZeroInitialization(clang::QualType element, WN *address,
+                                  TY_IDX ptr_ty, WN *bytes, WN *count, SRCPOS spos);
   WN *NewClassArrayCleanup(const clang::CXXNewExpr *expr, clang::QualType element,
                           ST *array, ST *next, WN *allocation, INT64 cookie, SRCPOS spos);
 

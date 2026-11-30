@@ -2543,6 +2543,84 @@ static INT64 ArrayCookiePrefix(ASTContext &context, QualType element) {
   return element_align > count_size ? element_align : count_size;
 }
 
+void WhirlExprBuilder::EmitNullDataMemberArray(WN *block, QualType element,
+                                              WN *address, WN *count, SRCPOS spos) {
+  TY_IDX ty = _builder->TB().ConvertType(element);
+  TY_IDX ptr_ty = Make_Pointer_Type(ty);
+  ST *iter = Create_tmp_sym(ptr_ty, ".zero.iter", spos);
+  WN *body = WN_CreateBlock();
+  EmitNullDataMembers(body, element, WN_Ldid(Pointer_Mtype, 0, iter, ptr_ty), true, spos);
+  if (WN_block_empty(body)) return;
+
+  WN *start = WN_Stid(Pointer_Mtype, 0, iter, ptr_ty, address);
+  WN_Set_Linenum(start, spos);
+  WN_INSERT_BlockLast(block, start);
+  WN *parms[] = {start};
+  WN *loop = ConvertConstantArray(ty, count, body, parms, 1,
+    _builder->Context()->getTypeSizeInChars(element).getQuantity());
+  WN_INSERT_BlockLast(block, loop);
+}
+
+// Most null values are all-bits-zero on our targets. The Itanium C++ ABI
+// represents a null pointer to a data member as a ptrdiff_t with value -1.
+void WhirlExprBuilder::EmitNullDataMembers(WN *block, QualType type, WN *address,
+                                          bool complete, SRCPOS spos) {
+  ASTContext &context = *_builder->Context();
+  if (const MemberPointerType *member = type->getAs<MemberPointerType>()) {
+    if (member->isMemberDataPointer()) {
+      const TYPE_ID word = _builder->TB().GetUIntPtrMType();
+      WN *store = WN_Istore(word, 0, Make_Pointer_Type(MTYPE_To_TY(word)),
+                            address, WN_Intconst(word, -1));
+      WN_Set_Linenum(store, spos);
+      WN_INSERT_BlockLast(block, store);
+    }
+  } else if (const ConstantArrayType *array = context.getAsConstantArrayType(type)) {
+    const TYPE_ID count_type = _builder->TB().GetUIntPtrMType();
+    EmitNullDataMemberArray(block, array->getElementType(), address,
+                          WN_Intconst(count_type, array->getSize().getZExtValue()), spos);
+  } else if (const CXXRecordDecl *record = type->getAsCXXRecordDecl()) {
+    record = record->getDefinition();
+    if (!record) return;
+    const ASTRecordLayout &layout = context.getASTRecordLayout(record);
+    for (const CXXBaseSpecifier &base : record->bases()) {
+      if (base.isVirtual()) continue;
+      INT64 offset = layout.getBaseClassOffset(base.getType()->getAsCXXRecordDecl()).getQuantity();
+      WN *subobject = WN_Add(Pointer_Mtype, WN_COPY_Tree(address), WN_Intconst(Pointer_Mtype, offset));
+      EmitNullDataMembers(block, base.getType(), subobject, false, spos);
+    }
+    if (complete) {
+      for (const CXXBaseSpecifier &base : record->vbases()) {
+        INT64 offset = layout.getVBaseClassOffset(base.getType()->getAsCXXRecordDecl()).getQuantity();
+        WN *subobject = WN_Add(Pointer_Mtype, WN_COPY_Tree(address), WN_Intconst(Pointer_Mtype, offset));
+        EmitNullDataMembers(block, base.getType(), subobject, false, spos);
+      }
+    }
+    for (const FieldDecl *field : record->fields()) {
+      if (record->isUnion() && !field->getIdentifier()) continue;
+      if (!field->isBitField()) {
+        INT64 offset = layout.getFieldOffset(field->getFieldIndex()) / context.getCharWidth();
+        WN *subobject = WN_Add(Pointer_Mtype, WN_COPY_Tree(address), WN_Intconst(Pointer_Mtype, offset));
+        EmitNullDataMembers(block, field->getType(), subobject, true, spos);
+      }
+      if (record->isUnion()) break;
+    }
+  }
+}
+
+void WhirlExprBuilder::EmitNewZeroInitialization(QualType element, WN *address,
+                                                TY_IDX ptr_ty, WN *bytes, WN *count,
+                                                SRCPOS spos) {
+  WN *block = WhirlBlockUtil::getCurrentBlock();
+  WN *clear = WN_CreateMstore(0, ptr_ty, WN_Intconst(MTYPE_I4, 0),
+                             WN_COPY_Tree(address), bytes);
+  WN_Set_Linenum(clear, spos);
+  WN_INSERT_BlockLast(block, clear);
+  if (count)
+    EmitNullDataMemberArray(block, element, address, count, spos);
+  else
+    EmitNullDataMembers(block, element, address, true, spos);
+}
+
 // NEXT always points one past the completed elements, including when an
 // initializer throws halfway through a multidimensional row.
 void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPOS spos) {
@@ -2557,22 +2635,28 @@ void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPO
 
   // The AST gives an unbraced constructor the array type. This loop body
   // initializes one innermost element.
-  const CXXConstructExpr *array_ctor = init->getType()->isArrayType()
-    ? dyn_cast<CXXConstructExpr>(init) : NULL;
+  const CXXConstructExpr *ctor = dyn_cast<CXXConstructExpr>(init);
+  const bool array_ctor = ctor && init->getType()->isArrayType();
   const QualType type = array_ctor ? context.getBaseElementType(init->getType())
                                    : init->getType();
+  const INT64 stride = context.getTypeSizeInChars(type).getQuantity();
   const size_t depth = Temporary_cleanup_depth();
   WN *part = WhirlBlockUtil::nwBlock();
   TY_IDX ty = _builder->TB().ConvertType(type);
   TY_IDX ptr_ty = Make_Pointer_Type(ty);
   Result dest = Result::nwNode(WN_Ldid(Pointer_Mtype, 0, next, ptr_ty), ptr_ty);
-  const bool defer = _defer_constructor_regions;
-  // Snapshot the regions in evaluation order, including constructor arguments.
-  _defer_constructor_regions = true;
-  Result value = array_ctor
-    ? ConvertCXXConstructExpr(array_ctor, dest, Ctor_Complete, true)
-    : ConvertExpr(init, dest);
-  _defer_constructor_regions = defer;
+  if (ctor && ctor->requiresZeroInitialization())
+    EmitNewZeroInitialization(type, dest.GetLValue(), ptr_ty,
+      WN_Intconst(_builder->TB().GetUIntPtrMType(), stride), NULL, spos);
+  Result value = Result::nwNone();
+  if (!ctor || !ctor->requiresZeroInitialization() || !ctor->getConstructor()->isTrivial()) {
+    const bool defer = _defer_constructor_regions;
+    // Snapshot the regions in evaluation order, including constructor arguments.
+    _defer_constructor_regions = true;
+    value = array_ctor ? ConvertCXXConstructExpr(ctor, dest, Ctor_Complete, true)
+                       : ConvertExpr(init, dest);
+    _defer_constructor_regions = defer;
+  }
   // In-place initialization may have marked the address node as used.
   if (!value.isNone() && !(value.isNode() && value.Node() == dest.Node())) {
     if (value.isNode() && OPERATOR_is_stmt(WN_operator(value.Node())))
@@ -2587,7 +2671,6 @@ void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPO
   WhirlStmtBuilder stmt_builder(_builder);
   stmt_builder.Append_eh_statements(block, part);
 
-  const INT64 stride = context.getTypeSizeInChars(type).getQuantity();
   WN *advance = WN_Add(Pointer_Mtype, WN_Ldid(Pointer_Mtype, 0, next, ptr_ty),
                        WN_Intconst(Pointer_Mtype, stride));
   WN *save = WN_Stid(Pointer_Mtype, 0, next, ST_type(next), advance);
@@ -2864,6 +2947,11 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
   }
 
   if (!expr->isArray()) {
+    if (isa<ImplicitValueInitExpr>(init)) {
+      EmitNewZeroInitialization(type, WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx),
+                                ty_idx, WN_COPY_Tree(size_wn), NULL, spos);
+      return Result::nwSym(ST_st_idx(tmp_st), ty_idx);
+    }
     if (!isa<CXXConstructExpr>(init)) {
       TY_IDX init_ty = _builder->TB().ConvertType(init->getType());
       Result dest = Result::nwNode(
@@ -2881,6 +2969,9 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
 
     const CXXConstructExpr *ctor_expr = cast<CXXConstructExpr>(init);
     const CXXConstructorDecl *ctor_decl = ctor_expr->getConstructor();
+    if (ctor_expr->requiresZeroInitialization())
+      EmitNewZeroInitialization(type, WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx),
+                                ty_idx, WN_COPY_Tree(size_wn), NULL, spos);
     // (a trivial copy or move constructor copies: EmitCXXConstructCall)
     if (!ctor_decl->isTrivial() || ctor_decl->isCopyOrMoveConstructor()) {
       WN *ldid = WN_Ldid(TY_mtype(ty_idx), 0, tmp_st, ty_idx);
@@ -2907,13 +2998,6 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
       else {
         Is_True(FALSE, ("invalid return wn for construct expr"));
       }
-    }
-    else if (ctor_expr->requiresZeroInitialization()) {
-      WN *mstore = WN_CreateMstore(0, ty_idx, WN_Intconst(MTYPE_I4, 0),
-                                   WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx),
-                                   WN_COPY_Tree(size_wn));
-      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), mstore);
-      WN_Set_Linenum(mstore, spos);
     }
   }
   else {
@@ -2969,23 +3053,12 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), tail);
       return result;
     }
-    else if (isa<ImplicitValueInitExpr>(init)) {
-      WN *mstore = WN_CreateMstore(0, ty_idx, WN_Intconst(MTYPE_I4, 0),
-                                   WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx),
-                                   WN_COPY_Tree(size_wn));
-      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), mstore);
-      WN_Set_Linenum(mstore, spos);
-      return Result::nwSym(ST_st_idx(tmp_st), ty_idx);
-    }
-    Is_True(array_ctor && array_ctor->getConstructor()->isTrivial(),
+    Is_True(isa<ImplicitValueInitExpr>(init) ||
+            (array_ctor && array_ctor->getConstructor()->isTrivial()),
             ("unhandled array initializer"));
-    if (array_ctor->requiresZeroInitialization()) {
-      WN *mstore = WN_CreateMstore(0, ty_idx, WN_Intconst(MTYPE_I4, 0),
-                                   WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx),
-                                   WN_COPY_Tree(size_wn));
-      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), mstore);
-      WN_Set_Linenum(mstore, spos);
-    }
+    if (!array_ctor || array_ctor->requiresZeroInitialization())
+      EmitNewZeroInitialization(base_element, WN_Ldid(Pointer_Mtype, 0, tmp_st, ty_idx),
+                                ty_idx, WN_COPY_Tree(size_wn), WN_COPY_Tree(elem_count), spos);
   }
 
   return Result::nwSym(ST_st_idx(tmp_st), ty_idx);

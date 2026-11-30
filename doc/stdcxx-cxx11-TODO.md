@@ -1688,11 +1688,16 @@ Phase 4 and the earlier statistical reference follow-ups remain open.
   for `new T[n]` and `new T[n]()`. The regression covers default-argument
   temporaries, throwing constructors, multidimensional arrays and
   matching placement deallocation.
-- [ ] **Zero-initialization before a nontrivial default constructor.**
-  For a class with an explicitly defaulted constructor and a nontrivial
-  member, `new T[n]()` can leave an otherwise uninitialized scalar member
-  containing the allocator's old bytes. A poisoned-allocation probe
-  reproduces this on Linux x86-64 with psclang.
+- [x] **Zero-initialization before a nontrivial default constructor.**
+  psclang zero-initializes the storage when the semantic new-expression
+  requires it. Pointers to data members receive the ABI null value,
+  including those in nested arrays and base subobjects. Trivial base
+  default constructors preserve existing member initialization.
+- [ ] **Scalar allocation cleanup (psclang).** If a constructor called by
+  `new T()` throws, the matching class deallocator is skipped at O0 and O2.
+- [ ] **Throwing array destructors (psclang).** If an element destructor
+  throws during `delete[]`, the remaining earlier elements are skipped
+  and the allocation is left live at O0 and O2.
 - [ ] **IRIX (n32, big-endian).** The C++11 headers are untested there.
   The local n32 build has `PATH64_ENABLE_CLANG_FE=OFF` and no staged psclang.
   A C++11-capable IRIX stage and target runtime validation are still needed.

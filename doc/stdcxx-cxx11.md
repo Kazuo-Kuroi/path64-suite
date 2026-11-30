@@ -1222,3 +1222,24 @@ On Linux x86-64, all 95 C++11 and 96 C++14 in-tree tests and all 22
 applicable C++14 allocation references pass at `-O0` and `-O2`. A
 C++98 probe exercises the unbraced paths at both levels. The expanded
 regression also passes with the static C++ ABI runtime.
+
+### Zero-initialization in new-expressions
+
+psclang clears the storage before calling a constructor when the AST
+requires zero-initialization. It then sets the ABI null representation
+for pointers to data members. This includes nested arrays, the first
+named member of a union, and members of direct and virtual bases.
+Trivial default constructors of base subobjects preserve the
+initialization performed for the complete object.
+[C++14 initialization](https://timsong-cpp.github.io/cppwp/n4140/dcl.init)
+[Itanium C++ ABI data member pointers](https://itanium-cxx-abi.github.io/cxx-abi/abi.html#data-member-pointers)
+
+The regression uses storage filled with nonzero bytes and checks scalar,
+placement, and array new-expressions. It also covers braced arrays,
+trivial classes, direct and virtual inheritance, and standalone
+pointers to data members.
+
+On Linux x86-64, all 96 C++11 and 97 C++14 in-tree tests and all 22
+applicable C++14 allocation references pass at `-O0` and `-O2`. The
+new regression also passes with host Clang and in a psclang build
+with exceptions disabled.

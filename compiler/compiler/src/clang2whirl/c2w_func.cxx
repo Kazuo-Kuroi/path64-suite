@@ -1034,7 +1034,7 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
         // move constructor still copies (EmitCXXConstructCall)
         if (ctor_expr->getConstructor()->isTrivial() &&
             ctor_expr->getConstructor()->isDefaultConstructor() &&
-            !need_zero_init && !base_spec)
+            !need_zero_init)
           continue;
         if (base_spec && base_spec->isVirtual() &&
             gd.getCtorType() == CXXCtorType::Ctor_Base)
