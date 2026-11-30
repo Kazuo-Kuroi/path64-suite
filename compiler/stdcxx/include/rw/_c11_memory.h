@@ -808,7 +808,7 @@ namespace __rw_c11 {
 #endif
 }
 
-// the control block: __shared, the shared_ptrs minus one; __weak, the
+// the control block: __shared, the shared_ptrs minus one; __weak_refs, the
 // weak_ptrs minus one, plus one while there are shared_ptrs
 class __shared_count
 {
@@ -816,16 +816,16 @@ class __shared_count
     __shared_count& operator= (const __shared_count&);
 
     long __shared;
-    long __weak;
+    long __weak_refs;
 
 protected:
     virtual ~__shared_count () { }
 
 public:
-    __shared_count () noexcept : __shared (0), __weak (0) { }
+    __shared_count () noexcept : __shared (0), __weak_refs (0) { }
 
     void __add_shared () noexcept { __sync_add_and_fetch (&__shared, 1L); }
-    void __add_weak () noexcept { __sync_add_and_fetch (&__weak, 1L); }
+    void __add_weak () noexcept { __sync_add_and_fetch (&__weak_refs, 1L); }
 
     void __release_shared () noexcept
     {
@@ -837,7 +837,7 @@ public:
 
     void __release_weak () noexcept
     {
-        if (__sync_sub_and_fetch (&__weak, 1L) == -1)
+        if (__sync_sub_and_fetch (&__weak_refs, 1L) == -1)
             __on_zero_shared_weak ();
     }
 

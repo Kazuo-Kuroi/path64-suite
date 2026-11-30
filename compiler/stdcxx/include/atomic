@@ -209,17 +209,17 @@ struct __atomic_ops
         __atomic_fence ();
 #endif
     }
-    static bool __cas (volatile _Tp* __p, _Tp& __e, _Tp __d, bool __weak,
+    static bool __cas (volatile _Tp* __p, _Tp& __e, _Tp __d, bool __allow_spurious,
                        memory_order __success, memory_order __failure) noexcept
     {
         _Int __ei = __bits (__e);
 #ifdef _RWSTD_NATIVE_ATOMIC_X86_64
         if (__atomic_compare_exchange_n (__addr (__p), &__ei, __bits (__d),
-                                         __weak, __success, __failure))
+                                         __allow_spurious, __success, __failure))
             return true;
         __e = __value (__ei);
 #else
-        (void)__weak;
+        (void)__allow_spurious;
         (void)__success;
         (void)__failure;
         _Int __old = __cas_int (__addr (__p), __ei, __bits (__d));

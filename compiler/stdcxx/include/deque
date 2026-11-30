@@ -712,18 +712,18 @@ public:
     }
     void shrink_to_fit () noexcept {
         if (empty ()) return;
-        size_type __used = size_type (_C_end._C_node - _C_beg._C_node + 1);
-        if (__used == _C_node_size) return;
+        size_type __active_nodes = size_type (_C_end._C_node - _C_beg._C_node + 1);
+        if (__active_nodes == _C_node_size) return;
         _TRY {
             _C_node_alloc_type __alloc (get_allocator ());
-            _C_node_pointer __map = __alloc.allocate (__used + 2);
-            __map[0] = __map[__used + 1] = _C_raw_pointer ();
+            _C_node_pointer __map = __alloc.allocate (__active_nodes + 2);
+            __map[0] = __map[__active_nodes + 1] = _C_raw_pointer ();
             std::copy (_C_beg._C_node, _C_end._C_node + 1, __map + 1);
             __alloc.deallocate (_C_nodes - 1, _C_node_size + 2);
             _C_nodes = __map + 1;
-            _C_node_size = __used;
+            _C_node_size = __active_nodes;
             _C_beg._C_node = _C_nodes;
-            _C_end._C_node = _C_nodes + __used - 1;
+            _C_end._C_node = _C_nodes + __active_nodes - 1;
         } _CATCH (...) { }
     }
 #else

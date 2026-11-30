@@ -261,7 +261,12 @@ __rw_locale::_C_get_facet_type (const __rw_facet &__facet)
 
 // a one-character string to separate LC_XXX categories in locale names
 #ifndef _RWSTD_CAT_SEP
-#  define _RWSTD_CAT_SEP ""
+#  ifdef __NetBSD__
+     // NetBSD separates the categories in an LC_ALL name with slashes.
+#    define _RWSTD_CAT_SEP "/"
+#  else
+#    define _RWSTD_CAT_SEP ""
+#  endif
 #endif
 
 

@@ -260,26 +260,26 @@ _C_get (iter_type __begin, iter_type __end, ios_base &__flags,
         }
 
         if (__pcur == __pbuf + __bufsize - 1) {
-            const _RWSTD_SIZE_T __used = __pcur - __pbuf;
+            const _RWSTD_SIZE_T __length = __pcur - __pbuf;
             const _RWSTD_PTRDIFF_T __begoff = __grpbeg ? __grpbeg-__pbuf : -1;
             const _RWSTD_PTRDIFF_T __endoff = __grpend ? __grpend-__pbuf : -1;
             string __new(__bufsize * 2, '\0');
-            char_traits<char>::copy(&__new[0], __pbuf, __used);
+            char_traits<char>::copy(&__new[0], __pbuf, __length);
             __number_storage.swap(__new);
             __bufsize = __number_storage.size();
             __pbuf = &__number_storage[0];
-            __pcur = __pbuf + __used;
+            __pcur = __pbuf + __length;
             __grpbeg = __begoff < 0 ? 0 : __pbuf + __begoff;
             __grpend = __endoff < 0 ? 0 : __pbuf + __endoff;
         }
         if (__pgrp == __grpbase + __grpcap - 2) {
-            const _RWSTD_SIZE_T __used = __pgrp - __grpbase;
+            const _RWSTD_SIZE_T __length = __pgrp - __grpbase;
             string __new(__grpcap * 2, '\0');
-            char_traits<char>::copy(&__new[0], __grpbase, __used);
+            char_traits<char>::copy(&__new[0], __grpbase, __length);
             __group_storage.swap(__new);
             __grpcap = __group_storage.size();
             __grpbase = &__group_storage[0];
-            __pgrp = __grpbase + __used;
+            __pgrp = __grpbase + __length;
         }
 
         const _CharT __wc = *__begin;

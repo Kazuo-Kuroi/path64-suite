@@ -1262,3 +1262,38 @@ element destructor throws during that cleanup, the runtime terminates.
 On Linux x86-64, all 97 C++11 tests, 98 C++14 tests, and 22 applicable
 C++14 allocation references pass at `-O0` and `-O2`. The unwind
 regression also passes with host Clang and with the static ABI runtime.
+
+
+### November 30 verification
+
+On Linux x86-64, the regular psclang checkpoint against libc++ 8.0.1
+passed all applicable cases at both `-O0` and `-O2`.
+
+| Standard | In-tree passes | Reference passes | Reference exclusions | Reference XFAIL |
+| --- | ---: | ---: | ---: | ---: |
+| C++11 | 97 | 1,934 | 326 | 10 |
+| C++14 | 98 | 1,990 | 280 | 0 |
+
+The extended C++14 `-O2` sweep used the same 3,515 files as November 29.
+It passed 3,061 of 3,111 applicable files, with 26 compile failures, 24
+runtime failures, 401 exclusions and three XFAILs. Per-file comparison
+found one status change, a pass for `support.limits/c.limits/cfloat.pass.cpp`.
+All 22 applicable sized-deallocation references also passed at `-O0`.
+Fourteen of the 15 locale-gated regex references passed at both levels.
+The remaining case checks the start position of a zero-iteration capture
+in ECMAScript search.
+
+NetBSD 11.1 reports the active locale categories as slash-separated names.
+stdcxx now uses that separator when its configuration probes leave it
+unspecified. The stdcxx build also avoids identifiers reserved as
+`__used` and `__weak` macros by NetBSD system headers.
+
+A native GCC 12.5 host build of stdcxx passed a C++14 smoke test at
+`-O0` and `-O2`. The probe used a test-only adapter for Clang's
+`__is_convertible_to` intrinsic. The same test passed with native psclang
+at both optimization levels using the GCC-built stdcxx and NetBSD's
+C++ ABI runtime. It exercised name round-tripping, environment selection,
+Czech ISO-8859-2 wide character classification, and narrow and wide regex
+ranges and equivalence classes. On this installation, the Czech locale has
+C collation and no system definition of the multicharacter collating
+element `ch`.

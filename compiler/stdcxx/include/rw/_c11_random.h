@@ -304,8 +304,8 @@ inline size_t __scaled_index(size_t __k,unsigned long long __v,unsigned long lon
 }
 template<class _E,size_t __p,size_t __r> class discard_block_engine {
     _E __engine;
-    size_t __used;
-    void __initialize() { __used=0; }
+    size_t __draw_count;
+    void __initialize() { __draw_count=0; }
 public:
     typedef typename _E::result_type result_type;
     static_assert(__r>0 && __r<=__p,"invalid discard block");
@@ -324,16 +324,16 @@ public:
     static constexpr result_type min() { return _E::min(); }
     static constexpr result_type max() { return _E::max(); }
     result_type operator()() {
-        if (__used==__r) { __engine.discard(__p-__r); __used=0; }
-        ++__used; return __engine();
+        if (__draw_count==__r) { __engine.discard(__p-__r); __draw_count=0; }
+        ++__draw_count; return __engine();
     }
     void discard(unsigned long long __n) { while (__n--) (*this)(); }
-    friend bool operator==(const discard_block_engine& __x,const discard_block_engine& __y) { return __x.__engine==__y.__engine && __x.__used==__y.__used; }
+    friend bool operator==(const discard_block_engine& __x,const discard_block_engine& __y) { return __x.__engine==__y.__engine && __x.__draw_count==__y.__draw_count; }
     friend bool operator!=(const discard_block_engine& __x,const discard_block_engine& __y) { return !(__x==__y); }
-    template<class _C,class _T> friend basic_ostream<_C,_T>& operator<<(basic_ostream<_C,_T>& __out,const discard_block_engine& __e) { __rw_random::__format_guard<basic_ostream<_C,_T> > __format(__out,ios_base::dec|ios_base::left); __out<<__e.__engine<<__out.widen(' ')<<__e.__used; return __out; }
+    template<class _C,class _T> friend basic_ostream<_C,_T>& operator<<(basic_ostream<_C,_T>& __out,const discard_block_engine& __e) { __rw_random::__format_guard<basic_ostream<_C,_T> > __format(__out,ios_base::dec|ios_base::left); __out<<__e.__engine<<__out.widen(' ')<<__e.__draw_count; return __out; }
     template<class _C,class _T> friend basic_istream<_C,_T>& operator>>(basic_istream<_C,_T>& __in,discard_block_engine& __e) {
         __rw_random::__format_guard<basic_istream<_C,_T> > __format(__in,ios_base::dec|ios_base::skipws);
-        discard_block_engine __copy=__e; if (__in>>__copy.__engine>>__copy.__used) __e=__copy; return __in;
+        discard_block_engine __copy=__e; if (__in>>__copy.__engine>>__copy.__draw_count) __e=__copy; return __in;
     }
 };
 template<class _E,size_t __p,size_t __r> constexpr size_t discard_block_engine<_E,__p,__r>::block_size;

@@ -234,13 +234,13 @@ void deque<_TypeT, _Allocator>::_C_push (bool __at_back, _Args&&... __args)
     if (__empty || (__at_back ? _C_end._C_node == _C_nodes + _C_node_size - 1
                              : _C_beg._C_node == _C_nodes)) {
         _C_node_alloc_type __map_alloc (get_allocator ());
-        size_type __used = __empty ? 0 : size_type (_C_end._C_node - _C_beg._C_node + 1);
-        size_type __capacity = _C_vecsize (__used);
+        size_type __active_nodes = __empty ? 0 : size_type (_C_end._C_node - _C_beg._C_node + 1);
+        size_type __capacity = _C_vecsize (__active_nodes);
         _C_node_pointer __map = __map_alloc.allocate (__capacity + 2);
         _C_allocation<_C_node_alloc_type> __map_owner (__map_alloc, __map, __capacity + 2);
         ++__map; // Keep a sentinel slot before and after the usable map.
         size_type __first = __capacity / (__empty ? 2 : 4);
-        size_type __last = __first + __used;
+        size_type __last = __first + __active_nodes;
         _C_raw_pointer __where = __buffer + (__empty ? __bufsize / 2 - !__at_back
                                                      : __at_back ? 0 : __bufsize - 1);
         __alloc.construct (__where, std::forward<_Args>(__args)...);
