@@ -63,3 +63,57 @@ extern "C" void __cxa_vec_cleanup(void* array, size_t count, size_t size,
         abort();
     }
 }
+
+extern "C" void __cxa_vec_dtor(void* array, size_t count, size_t size,
+                              void (*destroy)(void*))
+{
+    if (!destroy) return;
+    char* first = static_cast<char*>(array);
+    try {
+        while (count) {
+            --count;
+            destroy(first + count * size);
+        }
+    } catch (...) {
+        __cxa_vec_cleanup(array, count, size, destroy);
+        throw;
+    }
+}
+
+namespace {
+struct ArrayDeallocation {
+    void* storage;
+    size_t bytes;
+    void (*unsized)(void*);
+    void (*sized)(void*, size_t);
+
+    ~ArrayDeallocation() {
+        if (sized)
+            sized(storage, bytes);
+        else
+            unsized(storage);
+    }
+};
+
+void delete_array(void* array, size_t size, size_t padding, void (*destroy)(void*),
+                  void (*unsized)(void*), void (*sized)(void*, size_t))
+{
+    if (!array) return;
+    const size_t count = padding ? static_cast<size_t*>(array)[-1] : 0;
+    ArrayDeallocation release = {static_cast<char*>(array) - padding,
+                                 count * size + padding, unsized, sized};
+    __cxa_vec_dtor(array, count, size, destroy);
+}
+}
+
+extern "C" void __cxa_vec_delete2(void* array, size_t size, size_t padding,
+                                  void (*destroy)(void*), void (*release)(void*))
+{
+    delete_array(array, size, padding, destroy, release, 0);
+}
+
+extern "C" void __cxa_vec_delete3(void* array, size_t size, size_t padding,
+                                  void (*destroy)(void*), void (*release)(void*, size_t))
+{
+    delete_array(array, size, padding, destroy, 0, release);
+}

@@ -1243,3 +1243,22 @@ On Linux x86-64, all 96 C++11 and 97 C++14 in-tree tests and all 22
 applicable C++14 allocation references pass at `-O0` and `-O2`. The
 new regression also passes with host Clang and in a psclang build
 with exceptions disabled.
+
+### Deallocation after initialization and destruction throw
+
+Scalar `new` registers cleanup after allocation succeeds. If an
+initializer or constructor argument throws, the landing pad calls the
+matching deallocator with the original pointer and any size or placement
+arguments. The same lowering supplies the deallocation call for arrays.
+[C++14 new-expression rules](https://timsong-cpp.github.io/cppwp/n4140/expr.new)
+
+For potentially throwing array destructors, psclang uses the Itanium ABI
+`__cxa_vec_delete2` and `__cxa_vec_delete3` entry points. The runtime
+finishes destruction in reverse order and calls the selected unsized or
+sized deallocator before propagating the first exception. If another
+element destructor throws during that cleanup, the runtime terminates.
+[Itanium C++ ABI array cleanup](https://itanium-cxx-abi.github.io/cxx-abi/abi.html#array-ctor)
+
+On Linux x86-64, all 97 C++11 tests, 98 C++14 tests, and 22 applicable
+C++14 allocation references pass at `-O0` and `-O2`. The unwind
+regression also passes with host Clang and with the static ABI runtime.

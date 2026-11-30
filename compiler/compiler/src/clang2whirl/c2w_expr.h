@@ -92,6 +92,8 @@ private:
                                   TY_IDX ptr_ty, WN *bytes, WN *count, SRCPOS spos);
   WN *NewClassArrayCleanup(const clang::CXXNewExpr *expr, clang::QualType element,
                           ST *array, ST *next, WN *allocation, INT64 cookie, SRCPOS spos);
+  WN *NewDeallocationCall(const clang::CXXNewExpr *expr, ST *object,
+                          WN *allocation, INT64 cookie, INT64 stride, SRCPOS spos);
 
   Result EmitRecordInitialization(const clang::InitListExpr *expr, Result dest, UINT current_offset = 0);
   

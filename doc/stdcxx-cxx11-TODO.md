@@ -1693,11 +1693,14 @@ Phase 4 and the earlier statistical reference follow-ups remain open.
   requires it. Pointers to data members receive the ABI null value,
   including those in nested arrays and base subobjects. Trivial base
   default constructors preserve existing member initialization.
-- [ ] **Scalar allocation cleanup (psclang).** If a constructor called by
-  `new T()` throws, the matching class deallocator is skipped at O0 and O2.
-- [ ] **Throwing array destructors (psclang).** If an element destructor
-  throws during `delete[]`, the remaining earlier elements are skipped
-  and the allocation is left live at O0 and O2.
+- [x] **Scalar allocation cleanup (psclang).** If initialization throws
+  after scalar allocation succeeds, call the matching deallocator. The
+  regression checks the original size and placement arguments and
+  verifies that allocator failure and null results skip cleanup.
+- [x] **Throwing array destructors (psclang).** `delete[]` destroys the
+  remaining elements in reverse order and releases storage before
+  propagating the first destructor exception. A subsequent destructor
+  exception during cleanup calls `std::terminate`.
 - [ ] **IRIX (n32, big-endian).** The C++11 headers are untested there.
   The local n32 build has `PATH64_ENABLE_CLANG_FE=OFF` and no staged psclang.
   A C++11-capable IRIX stage and target runtime validation are still needed.
