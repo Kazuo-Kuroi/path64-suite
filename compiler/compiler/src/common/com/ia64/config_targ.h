@@ -126,7 +126,7 @@ typedef enum {
 extern TARGET_PROCESSOR Target;		/* -Tc */
 
 /* return the target name for <target> */
-extern char *Targ_Name (TARGET_PROCESSOR target);
+extern const char *Targ_Name (TARGET_PROCESSOR target);
 
 #define Is_Target_Itanium()	(Target==TARGET_ITANIUM || Target == TARGET_ITANIUM2)
 #define Is_Target_32bit() 	(FALSE)
@@ -145,7 +145,7 @@ typedef enum {
 extern TARGET_ISA Target_ISA;	/* -Tc.Rc */
 
 /* return the ISA name corresponding to <target_isa> */
-extern char *Isa_Name (TARGET_ISA target_isa);
+extern const char *Isa_Name (TARGET_ISA target_isa);
 
 #define Is_Target_ISA_I1()	(Target_ISA==TARGET_ISA_I1)
 

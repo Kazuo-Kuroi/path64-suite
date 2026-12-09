@@ -7,12 +7,39 @@
 #include "defs.h"
 #include "errors.h"
 #include "stab.h"
-#include "config_targ.h"
+#include "elf_defines.h"
+#include <sys/elf_whirl.h>
+#include "c_int_model.h"
+#include "config.h"
+#include "config_asm.h"
+#include "config_debug.h"
+#include "config_elf_targ.h"
+#include "config_targ_opt.cxx"
+#include "erglob.h"
 #include "targ_sim.h"
 
 // Supply the compiler globals and allocation hooks used by the layout model.
-TARGET_ABI Target_ABI = ABI_I64;
-CLASS_INDEX Pointer_Mtype = MTYPE_A8;
+BOOL WHIRL_Mtype_A_On = TRUE;
+bool Target_Is_Little_Endian = false;
+BOOL Gen_PIC_Calls;
+BOOL GP_Is_Preserved;
+BOOL Gen_PIC_Call_Shared;
+BOOL Indexed_Loads_Allowed;
+BOOL Kernel_Code;
+BOOL Zeroinit_in_bss;
+BOOL Align_Object;
+INT32 Aggregate_Alignment;
+INT32 OPT_unroll_times;
+BOOL OPT_unroll_times_overridden;
+static DEBUG_FLAGS debug_flags;
+DEBUG_FLAGS* Current_DEBUG = &debug_flags;
+static INT target_errors;
+
+void ErrMsg(INT error, ...)
+{
+    assert(error == EC_Inv_TARG || error == EC_Inv_FPRs);
+    ++target_errors;
+}
 
 TY_TAB Ty_tab;
 TYPE_TABLE Ty_Table;
@@ -60,8 +87,67 @@ static TY_IDX Scalar(TYPE_ID mtype)
     return idx;
 }
 
+static void Check_Target_Config()
+{
+    Preconfigure_Target();
+    assert(Target_Is_Little_Endian);
+    assert(!Set_Target_ABI(FALSE, TARGET_ISA_I1));
+    assert(!Set_Target_ABI(TRUE, TARGET_ISA_UNDEF));
+    assert(Target_ABI == ABI_UNDEF && Target_ISA == TARGET_ISA_UNDEF);
+
+    Configure_Target();
+    Initialize_C_Int_Model();
+    assert(target_errors == 0);
+    assert(Target == TARGET_ITANIUM && Target_ISA == TARGET_ISA_I1);
+    assert(Target_ABI == ABI_I64 && Target_Int_Model == TARGET_INT_LP64);
+    assert(Target_FPRs == 128 && Spill_Int_Mtype == MTYPE_I8);
+    assert(Spill_Float_Mtype == MTYPE_F16 && Boolean_type == MTYPE_I4);
+    assert(Char_Type_Is_Signed && !Use_32_Bit_Pointers && Pointer_Size == 8);
+    assert(Pointer_Mtype == MTYPE_A8 && Pointer_Mtype2 == MTYPE_U8);
+    assert(Comparison_Result_Size == 4 && Comparison_Result_Mtype == MTYPE_I4);
+
+    char abi[] = "i64";
+    char isa_name[] = "intel1";
+    char processor[] = "Itanium";
+    ABI_Name = abi;
+    ISA_Name = isa_name;
+    Processor_Name = processor;
+    Configure_Target();
+    assert(target_errors == 0);
+
+    char abi32[] = "i32";
+    char invalid_isa[] = "unknown";
+    char unsupported_processor[] = "itanium2";
+    ABI_Name = abi32;
+    ISA_Name = invalid_isa;
+    Processor_Name = unsupported_processor;
+    Target_FPRs = 32;
+    Configure_Target();
+    assert(target_errors == 4);
+    assert(Target_ABI == ABI_I64 && Target == TARGET_ITANIUM);
+    assert(Target_FPRs == 128);
+
+    WHIRL_Mtype_A_On = FALSE;
+    IPA_Configure_Target();
+    assert(Pointer_Mtype == MTYPE_U8 && Pointer_type == MTYPE_U8);
+    WHIRL_Mtype_A_On = TRUE;
+    IPA_Configure_Target();
+    assert(Pointer_Mtype == MTYPE_A8);
+
+    assert(Get_Elf_Target_Machine() == EM_IA_64);
+    const Elf32_Word flags = Config_ELF_From_Target(TRUE, FALSE, Target_ISA);
+    assert(flags == 0x10);
+    BOOL is_64bit;
+    INT isa;
+    Config_Target_From_ELF(flags, &is_64bit, &isa);
+    assert(is_64bit && Set_Target_ABI(is_64bit, isa));
+    Config_Target_From_ELF(0, &is_64bit, &isa);
+    assert(!is_64bit && !Set_Target_ABI(is_64bit, isa));
+}
+
 int main()
 {
+    Check_Target_Config();
     Scalar(MTYPE_I4); /* Reserve the null type index. */
     const TY_IDX integer = Scalar(MTYPE_I4);
     const TY_IDX real = Scalar(MTYPE_F8);

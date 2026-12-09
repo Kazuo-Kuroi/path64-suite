@@ -83,8 +83,11 @@ The Open64 IA-64 call-layout model also builds. Run
 `cmake --build build-ia64-tables --target check-ia64-call-layout`
 to check scalar returns, integer argument registers and stack spill,
 mixed integer/floating-point arguments, and formal register boundaries.
-The test uses Path64's machine types and symbol-table structures with
-test-provided compiler globals. The model assumes little-endian Linux IA-64.
+The same check exercises the Linux IA-64 target configuration, including
+the Itanium default, little-endian byte order, LP64 types, unsupported
+target selections, and the IA-64 ELF machine ID and ABI flag. The test
+uses Path64's machine types and symbol-table structures with test-provided
+shared compiler globals.
 
 Compiler support still requires wiring the call-layout model into the
 frontend and backend, reconciling instruction selection and bundle

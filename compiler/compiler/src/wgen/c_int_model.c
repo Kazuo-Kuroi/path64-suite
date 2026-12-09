@@ -46,7 +46,6 @@ c_int_model.c -- c data type models
 
 */
 
-#include "ansidecl.h"	// For definition of PARAMS
 #include "defs.h"
 #include "c_int_model.h"
 #include "config_targ.h"
@@ -143,6 +142,8 @@ void Initialize_C_Int_Model( void ) {
     Target_Is_Little_Endian = strncmp(Endian_Name, "lit", 3) == 0;
   else
     Target_Is_Little_Endian = true;
+#elif defined(TARG_IA64)
+  Target_Int_Model = TARGET_INT_LP64;
 #endif
 }
    
