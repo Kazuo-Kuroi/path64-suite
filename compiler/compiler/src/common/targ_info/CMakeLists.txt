@@ -352,4 +352,20 @@ if(PATH64_BUILD_IA64_TARGINFO)
         COMMAND ia64-bundle-test
         DEPENDS ia64-target-tables ia64-bundle-test
         VERBATIM)
+
+    add_library(ia64-call-layout STATIC EXCLUDE_FROM_ALL ../com/ia64/targ_sim.cxx)
+    add_executable(ia64-call-layout-test EXCLUDE_FROM_ALL
+        tests/ia64_call_layout.cxx ../com/mtypes.cxx)
+    foreach(target ia64-call-layout ia64-call-layout-test)
+        target_compile_definitions(${target} PRIVATE TARG_IA64)
+        target_include_directories(${target} PRIVATE
+            ../com/ia64
+            ../com
+            ../util)
+    endforeach()
+    target_link_libraries(ia64-call-layout-test ia64-call-layout)
+    add_custom_target(check-ia64-call-layout
+        COMMAND ia64-call-layout-test
+        DEPENDS ia64-call-layout-test
+        VERBATIM)
 endif()

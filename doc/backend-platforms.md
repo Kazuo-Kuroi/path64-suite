@@ -79,9 +79,16 @@ checked the Itanium processor and i64 predicate register tables. The
 `check-ia64-target-tables` target also exercises packing, disassembly,
 and relocation of single-slot and split-slot instructions. It covers
 negative immediate sign extension and skips the packing end markers.
-Compiler support still requires reconciling Open64's IA-64 instruction
-selection, bundle emission, calling conventions, and shared backend hooks,
-then wiring the GNU frontend and driver. The first code-generation check
+The Open64 IA-64 call-layout model also builds. Run
+`cmake --build build-ia64-tables --target check-ia64-call-layout`
+to check scalar returns, integer argument registers and stack spill,
+mixed integer/floating-point arguments, and formal register boundaries.
+The test uses Path64's machine types and symbol-table structures with
+test-provided compiler globals. The model assumes little-endian Linux IA-64.
+
+Compiler support still requires wiring the call-layout model into the
+frontend and backend, reconciling instruction selection and bundle
+emission, and adding a driver target. The first code-generation check
 is a freestanding C translation unit assembled into an IA-64 ELF object.
 
 ## Backend inventory

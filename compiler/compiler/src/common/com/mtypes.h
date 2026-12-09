@@ -134,6 +134,8 @@ static char *mtypes_rcs_id = "$Source: common/com/SCCS/s.mtypes.h $ $Revision: 1
 
 #define MTYPE_LAST	29	/* Must be defined */
 
+#elif defined(TARG_IA64)
+#define MTYPE_LAST      MTYPE_U16
 #endif
 
 /* Define the type: */
