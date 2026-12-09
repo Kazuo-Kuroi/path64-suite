@@ -35,6 +35,27 @@ The driver runs the phases (`src/driver/phases.c`):
 GCC 4.2.1 is the last GCC release under GPL v2 or later. GCC 4.2.2 and
 everything after it are GPL v3.
 
+### Experimental IA-64 frontend
+
+Configure a separate build directory for the Linux IA-64 GCC frontend.
+
+```sh
+cmake -S . -B build-ia64-gcc -G Ninja \
+    -DCMAKE_BUILD_TYPE=Debug -DPATH64_BUILD_IA64_GCC_FE=ON \
+    -DPATH64_ENABLE_FORTRAN=OFF
+cmake --build build-ia64-gcc --target check-ia64-gcc-fe
+```
+
+The Linux target descriptions come from
+`osprey-gcc-4.2.0/gcc/config/ia64` in the Open64 5.0 source archive.
+The C and C++ probes check IA-64 Linux predefined macros, LP64 type
+sizes, and gspin output at `-O0` and `-O2`. The compiler binaries are in
+`build-ia64-gcc/Xcompiler/lib/ia64`.
+
+The build stops at the gspin interface. The IA-64 `wgen42` target and
+connection to Path64's call-layout model remain open. Direct invocation
+of `cc142` without `-spinfile` can emit assembly using GCC's own backend.
+
 ## 1. GCC side: what gets translated, and when
 
 The front end keeps GCC's lexer, preprocessor, parser and semantic analysis.

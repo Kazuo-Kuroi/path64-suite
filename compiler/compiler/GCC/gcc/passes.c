@@ -266,7 +266,13 @@ gate_rest_of_compilation (void)
 {
 #ifdef KEY
   if (flag_spin_file)
-    gspin_gxx_emits_decl(current_function_decl);
+    {
+      gspin_gxx_emits_decl(current_function_decl);
+#ifdef TARG_IA64
+      /* Gspin mode leaves the CFG in tree form. */
+      return false;
+#endif
+    }
 #endif
   /* Early return if there were errors.  We can run afoul of our
      consistency checks, and there's not really much point in fixing them.  */

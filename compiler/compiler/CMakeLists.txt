@@ -362,6 +362,27 @@ ADD_DEPENDENCIES(compiler-stage-libs-C compiler-stage-C)
 ADD_DEPENDENCIES(compiler-stage-libs-CXX compiler-stage-CXX compiler-stage-libs-C)
 ADD_DEPENDENCIES(compiler-stage-libs-Fortran compiler-stage-Fortran)
 
+# The experimental frontend has its own build directory and target configuration.
+if(PATH64_BUILD_IA64_GCC_FE)
+    set(PSC_TARGET "ia64-unknown-linux-gnu")
+    set(PATH64_ENABLE_ARCHES ia64)
+    set(_PATH64_ARCH_FLAGS_ia64 "-DTARG_IA64")
+    add_subdirectory(GCC)
+
+    set(ia64_frontends cc142-ia64)
+    set(ia64_cxx_arg)
+    if(PATH64_ENABLE_CXX)
+        list(APPEND ia64_frontends cc1plus42-ia64)
+        set(ia64_cxx_arg "-DCXX_FRONTEND=$<TARGET_FILE:cc1plus42-ia64>")
+    endif()
+    add_custom_target(check-ia64-gcc-fe
+        COMMAND ${CMAKE_COMMAND} "-DC_FRONTEND=$<TARGET_FILE:cc142-ia64>"
+            ${ia64_cxx_arg} -P "${CMAKE_CURRENT_SOURCE_DIR}/GCC/tests/check-ia64-spin.cmake"
+        DEPENDS ${ia64_frontends}
+        VERBATIM)
+    return()
+endif()
+
 # Build GCC and pathscale.
 IF(PATH64_ENABLE_GNU_FRONTEND)
     ADD_SUBDIRECTORY(GCC)

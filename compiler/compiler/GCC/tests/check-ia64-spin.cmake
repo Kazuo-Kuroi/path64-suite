@@ -1,0 +1,26 @@
+foreach(opt O0 O2)
+    foreach(lang c cc)
+        if(lang STREQUAL "c")
+            set(frontend "${C_FRONTEND}")
+            set(symbol "ia64_probe")
+        elseif(CXX_FRONTEND)
+            set(frontend "${CXX_FRONTEND}")
+            set(symbol "ia64_cxx_probe")
+        else()
+            continue()
+        endif()
+
+        set(spin "${CMAKE_CURRENT_BINARY_DIR}/ia64-${opt}-${lang}.spin")
+        execute_process(
+            COMMAND "${frontend}" -quiet "-${opt}" -spinfile "${spin}"
+                "${CMAKE_CURRENT_LIST_DIR}/ia64-spin.${lang}"
+            RESULT_VARIABLE result)
+        if(NOT result STREQUAL "0")
+            message(FATAL_ERROR "IA-64 ${lang} gspin ${opt} failed (${result})")
+        endif()
+        file(STRINGS "${spin}" symbols REGEX "${symbol}")
+        if(NOT symbols)
+            message(FATAL_ERROR "IA-64 ${lang} gspin ${opt} is missing ${symbol}")
+        endif()
+    endforeach()
+endforeach()
