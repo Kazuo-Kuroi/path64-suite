@@ -1,3 +1,10 @@
+option(PATH64_BUILD_IA64_TARGINFO "Build experimental IA-64 target tables" OFF)
+if(PATH64_BUILD_IA64_TARGINFO)
+    # The host tools generate IA-64 tables independently of the compiler stages.
+    list(APPEND PATH64_ENABLE_ARCHES ia64)
+    set(_PATH64_ARCH_FLAGS_ia64 "-DTARG_IA64")
+endif()
+
 # We want relocatable objects even though libtarginfo.a is static.
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC")
@@ -323,3 +330,18 @@ if(${mips_enabled})
     add_dependencies(be-all mips5kf r10000)
 endif()
 
+if(PATH64_BUILD_IA64_TARGINFO)
+    add_executable(itanium_si_gen proc/ia64/itanium_si.cxx)
+    target_include_directories(itanium_si_gen PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/ia64)
+    target_link_libraries(itanium_si_gen si_gen-ia64 isa_gen_topcode-ia64)
+
+    add_custom_command(
+        OUTPUT ia64/itanium.c
+        COMMAND itanium_si_gen
+        DEPENDS itanium_si_gen
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ia64)
+    add_library(itanium_si STATIC ia64/itanium.c)
+    target_include_directories(itanium_si PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/ia64)
+    add_dependencies(itanium_si targinfo-ia64)
+    add_custom_target(ia64-target-tables DEPENDS itanium_si targinfo-ia64)
+endif()

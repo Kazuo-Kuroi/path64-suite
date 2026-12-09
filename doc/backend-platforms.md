@@ -53,6 +53,34 @@ and ABI sources from the corresponding architecture directories.
 [startup objects](../compiler/compiler/src/csu/CMakeLists.txt),
 [unwind sources](../libunwind/CMakeLists.txt).
 
+## Experimental IA-64 tables
+
+`PATH64_BUILD_IA64_TARGINFO=ON` enables a host-side build of the Itanium
+opcode, operand, register, bundle, ABI, and scheduling tables. Configure
+the suite for an existing host target and build `ia64-target-tables`.
+
+```sh
+cmake -S . -B build-ia64-tables -G Ninja \
+    -DCMAKE_BUILD_TYPE=Debug -DPATH64_BUILD_IA64_TARGINFO=ON \
+    -DPATH64_ENABLE_FORTRAN=OFF -DPATH64_ENABLE_TESTING=OFF
+cmake --build build-ia64-tables --target ia64-target-tables
+```
+
+The inputs come from `osprey/common/targ_info/{isa,abi,proc}/ia64` in
+`open64-5.0-0.src.tar.bz2` (SHA-256
+`308008d893d3e447e2d3e5ee35dd531bd2b11a7ed860581ee30f1f6ad0ec4ea0`).
+The source files retain their original license notices. The generators use
+explicit C++ entry points and the Itanium scheduling program uses Path64's
+existing scheduling generator API.
+
+The IA-64 and x86-64 libraries built together on a Linux x86-64 host.
+A host probe decoded an IA-64 `add` encoding in an integer slot and
+checked the Itanium processor and i64 predicate register tables.
+Compiler support still requires reconciling Open64's IA-64 instruction
+selection, bundle emission, calling conventions, and shared backend hooks,
+then wiring the GNU frontend and driver. The first code-generation check
+is a freestanding C translation unit assembled into an IA-64 ELF object.
+
 ## Backend inventory
 
 | Area | Source and status |

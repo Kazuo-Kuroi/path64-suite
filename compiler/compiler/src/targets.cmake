@@ -847,13 +847,14 @@ function(path64_add_multiarch_custom_command)
         list_string_replace_arch(arch_outputs ${arch})
         list_string_replace_arch(arch_depends ${arch})
         list_string_replace_arch(arch_cmd_with_args ${arch})
-        list_string_replace_arch(work_dir ${arch})
+        set(arch_work_dir ${work_dir})
+        list_string_replace_arch(arch_work_dir ${arch})
 
         # adding command
         add_custom_command(OUTPUT ${arch_outputs}
                            COMMAND ${arch_cmd_with_args}
                            DEPENDS ${arch_depends}
-                           WORKING_DIRECTORY ${work_dir})
+                           WORKING_DIRECTORY ${arch_work_dir})
     endforeach()
 endfunction()
 
