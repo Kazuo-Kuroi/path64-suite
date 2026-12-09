@@ -55,6 +55,14 @@ static const char rcs_id[] = "$Source: /home/bos/bk/kpro64-pending/common/targ_i
 #include "ti_errors.h"
 #include "ti_asm.h"
 
+/* The encoded value may set the sign bit of the full host word. */
+static UINT64 Sign_Extend(UINT64 val, INT size)
+{
+  UINT64 sign_bit = (UINT64)1 << (size - 1);
+  UINT64 mask = sign_bit | (sign_bit - 1);
+  return ((val & mask) ^ sign_bit) - sign_bit;
+}
+
 /* ====================================================================
  *
  *  TI_ASM_Pack_Inst
@@ -561,9 +569,7 @@ UINT64 TI_ASM_Get_Bundle_Reloc_Value(
   oinfo = ISA_OPERAND_Info(topcode);
   vtype = ISA_OPERAND_INFO_Operand(oinfo, opnd);
   if (ISA_OPERAND_VALTYP_Is_Signed(vtype)) {
-    INT size = ISA_OPERAND_VALTYP_Size(vtype);
-    INT shift = 64 - size;
-    val = ((INT64)val << shift) >> shift;
+    val = Sign_Extend(val, ISA_OPERAND_VALTYP_Size(vtype));
   }
 
   return val;
@@ -606,13 +612,12 @@ TOP TI_ASM_Unpack_Inst(
   words = ISA_PACK_Inst_Words(topcode);
   for (j = 0; j < words; ++j) {
     ISA_PACK_INST inst = pinst[j];
-    do {
+    for (; (comp = ISA_PACK_INFO_Comp(pinfo)) != ISA_PACK_COMP_end; ++pinfo) {
       UINT64 mask = ISA_PACK_INFO_Mask(pinfo);
       UINT32 opndpos = ISA_PACK_INFO_OpndPos(pinfo);
       UINT32 instpos = ISA_PACK_INFO_InstPos(pinfo);
       INT64 val = ((inst >> instpos) & mask) << opndpos;
 
-      comp = ISA_PACK_INFO_Comp(pinfo);
       switch (comp) {
       case ISA_PACK_COMP_opnd:
       case ISA_PACK_COMP_opnd+1:
@@ -634,14 +639,12 @@ TOP TI_ASM_Unpack_Inst(
 	}
 	break;
 
-      case ISA_PACK_COMP_end:
-	break;
-
       default:
 	assert(0);
 	/*NOTREACHED*/
       }
-    } while (++pinfo, comp != ISA_PACK_COMP_end);
+    }
+    ++pinfo; /* Skip the end marker before decoding the next word. */
   }
 
   /* Provide any adjustments for the operands between packed and assembly
@@ -680,9 +683,7 @@ TOP TI_ASM_Unpack_Inst(
       }
       opnd[i] = ecv;
     } else if (ISA_OPERAND_VALTYP_Is_Signed(vtype)) {
-      INT size = ISA_OPERAND_VALTYP_Size(vtype);
-      INT shift = 64 - size;
-      opnd[i] = ((INT64)val << shift) >> shift;
+      opnd[i] = (INT64)Sign_Extend(val, ISA_OPERAND_VALTYP_Size(vtype));
     }
   }
 

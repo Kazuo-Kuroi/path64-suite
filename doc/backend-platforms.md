@@ -63,7 +63,7 @@ the suite for an existing host target and build `ia64-target-tables`.
 cmake -S . -B build-ia64-tables -G Ninja \
     -DCMAKE_BUILD_TYPE=Debug -DPATH64_BUILD_IA64_TARGINFO=ON \
     -DPATH64_ENABLE_FORTRAN=OFF -DPATH64_ENABLE_TESTING=OFF
-cmake --build build-ia64-tables --target ia64-target-tables
+cmake --build build-ia64-tables --target check-ia64-target-tables
 ```
 
 The inputs come from `osprey/common/targ_info/{isa,abi,proc}/ia64` in
@@ -75,7 +75,10 @@ existing scheduling generator API.
 
 The IA-64 and x86-64 libraries built together on a Linux x86-64 host.
 A host probe decoded an IA-64 `add` encoding in an integer slot and
-checked the Itanium processor and i64 predicate register tables.
+checked the Itanium processor and i64 predicate register tables. The
+`check-ia64-target-tables` target also exercises packing, disassembly,
+and relocation of single-slot and split-slot instructions. It covers
+negative immediate sign extension and skips the packing end markers.
 Compiler support still requires reconciling Open64's IA-64 instruction
 selection, bundle emission, calling conventions, and shared backend hooks,
 then wiring the GNU frontend and driver. The first code-generation check

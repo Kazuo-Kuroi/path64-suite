@@ -344,4 +344,12 @@ if(PATH64_BUILD_IA64_TARGINFO)
     target_include_directories(itanium_si PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/ia64)
     add_dependencies(itanium_si targinfo-ia64)
     add_custom_target(ia64-target-tables DEPENDS itanium_si targinfo-ia64)
+
+    add_executable(ia64-bundle-test EXCLUDE_FROM_ALL tests/ia64_bundle.c)
+    target_include_directories(ia64-bundle-test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/ia64)
+    target_link_libraries(ia64-bundle-test targinfo-ia64)
+    add_custom_target(check-ia64-target-tables
+        COMMAND ia64-bundle-test
+        DEPENDS ia64-target-tables ia64-bundle-test
+        VERBATIM)
 endif()
