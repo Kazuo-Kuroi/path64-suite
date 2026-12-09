@@ -3707,12 +3707,14 @@ Targ_Print ( const char *fmt, TCON c )
       }
       break;
 
+#ifdef TARG_X8664
     case MTYPE_V32I1:
 	case MTYPE_V32I2:
 	case MTYPE_V32I4:
     case MTYPE_V16I1:
     case MTYPE_V16I2:
     case MTYPE_V16I4:
+#endif
     case MTYPE_B:
     case MTYPE_I1:
     case MTYPE_I2:
@@ -3724,16 +3726,20 @@ Targ_Print ( const char *fmt, TCON c )
       sprintf(r, fmt, TCON_v0(c));
       break;
 
+#ifdef TARG_X8664
     case MTYPE_V32I8:
     case MTYPE_V16I8:
+#endif
     case MTYPE_I8:
     case MTYPE_U8:
       if (fmt == NULL) fmt = "%1" PRId64;
       sprintf(r, fmt, TCON_I8(c));
       break;
 
+#ifdef TARG_X8664
 	case MTYPE_V32F4:
     case MTYPE_V16F4:
+#endif
     case MTYPE_F4:
       if (fmt == NULL) fmt = "%#12.7g";
         sprintf(r, fmt, TCON_R4(c));
@@ -3743,8 +3749,10 @@ Targ_Print ( const char *fmt, TCON c )
 #endif /* !(defined(FRONT_END_C) || defined(FRONT_END_CPLUSPLUS)) */
       break;
 
+#ifdef TARG_X8664
     case MTYPE_V32F8:
     case MTYPE_V16F8:
+#endif
     case MTYPE_F8:
       if (fmt == NULL) fmt = "%#21.16g";
         sprintf(r, fmt, TCON_R8(c));
@@ -3922,6 +3930,7 @@ Host_To_Targ(TYPE_ID ty, INT64 v)
     default:
       ErrMsg ( EC_Inv_Mtype, Mtype_Name(ty), "Host_To_Targ" );
 
+#ifdef TARG_X8664
     case MTYPE_V16I4:
     case MTYPE_V16I2:
     case MTYPE_V16I1:
@@ -3931,6 +3940,7 @@ Host_To_Targ(TYPE_ID ty, INT64 v)
     case MTYPE_M8I4:
     case MTYPE_M8I2:
     case MTYPE_M8I1:
+#endif
     case MTYPE_B:
     case MTYPE_I1:
     case MTYPE_I2:
@@ -3941,7 +3951,9 @@ Host_To_Targ(TYPE_ID ty, INT64 v)
       TCON_ty(c) = ty;
       TCON_I8(c) = v; /* Don't change the upper bits */
       return c;
+#ifdef TARG_X8664
     case MTYPE_V16I8:
+#endif
     case MTYPE_I8:
     case MTYPE_U8:
       TCON_ty(c) = ty;
@@ -3995,6 +4007,7 @@ Host_To_Targ_Float ( TYPE_ID ty, double v )
   }
 } /* Host_To_Targ_Float */
 
+#ifdef TARG_X8664
 TCON 
 Create_Simd_Const (TYPE_ID ty, TCON t)
 {
@@ -4275,6 +4288,7 @@ Create_Simd_Prog_Const (TYPE_ID ty, INT64 val)
   return c;
 }
 
+#endif
 /* like Host_To_Targ_Float but avoids conversion from float to double */
 TCON
 Host_To_Targ_Float_4 ( TYPE_ID ty, float v )
@@ -4343,6 +4357,7 @@ Host_To_Targ_UV( TYPE_ID ty)
      TCON_v2(c)= 0xfff5a5a5;
      TCON_v3(c)= 0xfff5a5a5;
      break;
+#ifdef TARG_X8664
    case MTYPE_F32:
      TCON_v0(c)= 0xfff5a5a5;
      TCON_v1(c)= 0xfff5a5a5;
@@ -4353,6 +4368,7 @@ Host_To_Targ_UV( TYPE_ID ty)
      TCON_v6(c)= 0xfff5a5a5;
      TCON_v7(c)= 0xfff5a5a5;
      break;
+#endif
    case MTYPE_C4:
      TCON_v0(c)= 0xffa5a5a5;	// 32-bit Signalling NaN
      TCON_iv0(c)= 0xffa5a5a5;
@@ -4374,6 +4390,7 @@ Host_To_Targ_UV( TYPE_ID ty)
      TCON_iv2(c)= 0xfff5a5a5;
      TCON_iv3(c)= 0xfff5a5a5;
      break;
+#ifdef TARG_X8664
    case MTYPE_V8I1:
    case MTYPE_V8I2:
    case MTYPE_M8I1:
@@ -4497,6 +4514,7 @@ Host_To_Targ_UV( TYPE_ID ty)
      TCON_iv6(c)= 0xfff5a5a5;
      TCON_iv7(c)= 0xfff5a5a5;
      break;
+#endif
    default:
      ErrMsg ( EC_Inv_Mtype, Mtype_Name(ty), "Host_To_Targ_UV" );
      TCON_clear(c);
@@ -4519,11 +4537,13 @@ NaN_Tcon(TYPE_ID ty, TCON c)
    case MTYPE_F16:
      return TCON_v0(c) == 0xfff5a5a5 && TCON_v1(c) == 0xfff5a5a5 &&
      	    TCON_v2(c) == 0xfff5a5a5 && TCON_v3(c) == 0xfff5a5a5;
+#ifdef TARG_X8664
    case MTYPE_F32:
      return TCON_v0(c) == 0xfff5a5a5 && TCON_v1(c) == 0xfff5a5a5 &&
      	    TCON_v2(c) == 0xfff5a5a5 && TCON_v3(c) == 0xfff5a5a5 &&
      	    TCON_v4(c) == 0xfff5a5a5 && TCON_v5(c) == 0xfff5a5a5 &&
      	    TCON_v6(c) == 0xfff5a5a5 && TCON_v7(c) == 0xfff5a5a5;
+#endif
    case MTYPE_C4: // 32-bit Signalling NaN
      return TCON_v0(c) == 0xffa5a5a5 && TCON_iv0(c) == 0xffa5a5a5;
    case MTYPE_C8: // 64-bit Signalling NaN
@@ -4553,7 +4573,9 @@ Make_Complex ( TYPE_ID ctype, TCON real, TCON imag )
      Set_TCON_IR4(c, TCON_R4(imag));
      break;
 
+#ifdef TARG_X8664
   case MTYPE_V16C8:
+#endif
   case MTYPE_C8:
      Set_TCON_R8(c, TCON_R8(real));
      Set_TCON_IR8(c, TCON_R8(imag));
@@ -4721,8 +4743,10 @@ Extract_Paired_Hi(TCON v)
   case MTYPE_F8:
   case MTYPE_I8:
   case MTYPE_U8:
+#ifdef TARG_X8664
   case MTYPE_V16F8:
   case MTYPE_V32F8:
+#endif
     {
       /* May want to use F4 instead of I4. */
       TCON_ty(c) = MTYPE_I4;
@@ -4750,8 +4774,10 @@ Extract_Paired_Lo(TCON v)
   case MTYPE_F8:
   case MTYPE_I8:
   case MTYPE_U8:
+#ifdef TARG_X8664
   case MTYPE_V16F8:
   case MTYPE_V32F8:
+#endif
     {
       /* May want to use F4 instead of I4. */
       TCON_ty(c) = MTYPE_I4;
@@ -6246,6 +6272,7 @@ Hash_TCON ( TCON * t, UINT32 modulus )
 	hash += (*s) << ((i % 4) * 8);
       }
       break;
+#ifdef TARG_X8664
 #ifdef KEY
     case MTYPE_V8I1:
     case MTYPE_V8I2:
@@ -6296,6 +6323,7 @@ Hash_TCON ( TCON * t, UINT32 modulus )
       hash += TCON_v0(*t) + TCON_v1(*t) + TCON_v2(*t) + TCON_v3(*t) +
 	  		  TCON_v4(*t) + TCON_v5(*t) + TCON_v6(*t) + TCON_v7(*t);
       break;
+#endif
     default:
       ErrMsg ( EC_Inv_Mtype, Mtype_Name(TCON_ty(*t)), "Hash_TCON" );
       return 0;

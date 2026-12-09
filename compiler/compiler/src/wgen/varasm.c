@@ -33,6 +33,9 @@ Software Foundation, 59 Temple Place - Suite 330, Boston, MA
 #ifdef TARG_MIPS
 #include "mips.h"
 #endif
+#ifdef TARG_IA64
+#include "config/ia64/ia64.h"
+#endif
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 static const char *reg_names[] = REGISTER_NAMES;
 

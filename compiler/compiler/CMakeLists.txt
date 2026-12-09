@@ -368,8 +368,9 @@ if(PATH64_BUILD_IA64_GCC_FE)
     set(PATH64_ENABLE_ARCHES ia64)
     set(_PATH64_ARCH_FLAGS_ia64 "-DTARG_IA64")
     add_subdirectory(GCC)
+    add_subdirectory(src)
 
-    set(ia64_frontends cc142-ia64)
+    set(ia64_frontends cc142-ia64 wgen42-ia64)
     set(ia64_cxx_arg)
     if(PATH64_ENABLE_CXX)
         list(APPEND ia64_frontends cc1plus42-ia64)
@@ -377,7 +378,8 @@ if(PATH64_BUILD_IA64_GCC_FE)
     endif()
     add_custom_target(check-ia64-gcc-fe
         COMMAND ${CMAKE_COMMAND} "-DC_FRONTEND=$<TARGET_FILE:cc142-ia64>"
-            ${ia64_cxx_arg} -P "${CMAKE_CURRENT_SOURCE_DIR}/GCC/tests/check-ia64-spin.cmake"
+            ${ia64_cxx_arg} "-DWGEN=$<TARGET_FILE:wgen42-ia64>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/GCC/tests/check-ia64-spin.cmake"
         DEPENDS ${ia64_frontends}
         VERBATIM)
     return()

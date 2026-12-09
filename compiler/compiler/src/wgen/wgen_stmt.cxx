@@ -1087,6 +1087,9 @@ idname_from_regnum (int gcc_reg)
 #ifdef TARG_X8664
 	else if (Preg_Offset_Is_X87(preg))
 		st = X87_Preg;
+#elif defined(TARG_IA64)
+	else if (Preg_Offset_Is_Branch(preg))
+		return NULL; // Preserve the clobber by name.
 #endif
 	else
 		FmtAssert (FALSE, ("unexpected preg %d", preg));

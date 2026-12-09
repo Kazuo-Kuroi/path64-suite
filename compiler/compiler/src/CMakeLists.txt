@@ -7,6 +7,14 @@ SET(CMAKE_Fortran_IMPLICIT_LINK_LIBRARIES "m;c")
 
 INCLUDE(includes.cmake)
 
+if(PATH64_BUILD_IA64_GCC_FE)
+    add_subdirectory(libcmplrs)
+    add_subdirectory(common/targ_info)
+    add_subdirectory(common/util)
+    add_subdirectory(wgen)
+    return()
+endif()
+
 # Fake target that depends on all be components
 add_custom_target(be-all)
 add_dependencies(compiler-stage be-all)

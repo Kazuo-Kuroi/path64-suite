@@ -43,7 +43,13 @@ set(COMUTIL_SRCS
   ../com/err_host.cxx
   )
 
-path64_set_multiarch_sources(comutil_sources COMMON ${COMUTIL_SRCS})
+set(comutil_target_sources ${COMUTIL_SRCS})
+if(PATH64_BUILD_IA64_GCC_FE)
+    # The quad library uses the same portable multiplication as other targets.
+    list(REMOVE_ITEM comutil_target_sources @ARCH@/c_qwmultu.c)
+    list(APPEND comutil_target_sources x8664/c_qwmultu.c)
+endif()
+path64_set_multiarch_sources(comutil_sources COMMON ${comutil_target_sources})
 path64_add_multiarch_library(comutil STATIC comutil_sources)
 path64_set_multiarch_property(comutil COMPILE_FLAGS
                               "-I${CMAKE_CURRENT_SOURCE_DIR}/../com/@ARCH@ -fPIC")

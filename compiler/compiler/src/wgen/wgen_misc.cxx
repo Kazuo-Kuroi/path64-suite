@@ -364,10 +364,6 @@ WGEN_Init (INT argc, char **argv, char **envp )
   ABI_Name = const_cast<char*>("n64");
 #endif
 
-#ifdef TARG_IA64
-  ABI_Name = "i64";
-#endif
-
 #if defined(TARG_IA32) || defined(TARG_X8664)
   if (TARGET_64BIT)
     ABI_Name = const_cast<char*>("n64"); // TARGET_64BIT should be defined somewhere

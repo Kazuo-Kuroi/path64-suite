@@ -133,6 +133,13 @@ Process_Command_Line(INT argc, char **argv)
 	      }
 	      break;
 
+#ifdef TARG_IA64
+	  case 'T':
+	      if (strncmp(cp, "ARG:", 4) == 0)
+		Process_Command_Line_Group(cp - 1, Common_Option_Groups);
+	      break;
+#endif
+
 	  case 'O':
 	      if (strncmp(cp, "PT:", 3) == 0) 
 		Process_Command_Line_Group (cp-1, Common_Option_Groups);
@@ -152,7 +159,7 @@ Process_Command_Line(INT argc, char **argv)
 //*******************************************************
 // Process the cc1 command line arguments.
 //*******************************************************
-void
+static BOOL
 Process_Cc1_Command_Line(gs_t arg_list)
 {
   INT i, j;
@@ -161,6 +168,9 @@ Process_Cc1_Command_Line(gs_t arg_list)
   BOOL opt_set = FALSE;
   INT argc = gs_length(arg_list);
   char *argv;
+#ifdef TARG_IA64
+  BOOL big_endian = FALSE;
+#endif
 
   // determine if it is C or C++ and set lang_cplus accordingly
   argv = gs_s(gs_index(arg_list, 0));
@@ -241,7 +251,7 @@ Process_Cc1_Command_Line(gs_t arg_list)
 	      break;
 
 	  case 'm':
-#ifndef TARG_MIPS
+#if !defined(TARG_MIPS) && !defined(TARG_IA64)
 	      if (!strcmp( cp, "32" )) {
 		TARGET_64BIT = FALSE;
 	      }
@@ -255,7 +265,7 @@ Process_Cc1_Command_Line(gs_t arg_list)
 	      else if (!strcmp( cp, "sseregparm" )) {
 	        SSE_Reg_Parm = TRUE;
 	      }
-#else
+#elif defined(TARG_MIPS)
 	      // 11953: MIPS expects -mabi=n32 or -mabi=64
 	      if (!strcmp( cp, "abi=n32" )) {
 		TARGET_64BIT = FALSE;
@@ -270,6 +280,11 @@ Process_Cc1_Command_Line(gs_t arg_list)
 	      else if (!strcmp( cp, "el" )) {
 		Endian_Name = (char *) "little";
 	      }
+#elif defined(TARG_IA64)
+	      if (!strcmp(cp, "big-endian"))
+		big_endian = TRUE;
+	      else if (!strcmp(cp, "little-endian"))
+		big_endian = FALSE;
 #endif
 	      break;
 
@@ -311,6 +326,13 @@ Process_Cc1_Command_Line(gs_t arg_list)
 	    Orig_Src_File_Name = argv;
       } 
   }
+#ifdef TARG_IA64
+  if (big_endian) {
+    fprintf(stderr, "wgen: IA-64 WHIRL requires little-endian gspin input\n");
+    return FALSE;
+  }
+#endif
+  return TRUE;
 }
 
 
@@ -334,9 +356,15 @@ main ( INT argc, char **argv, char **envp)
       else if ((program = gs_read_file (Spin_File_Name)) != (gs_t) NULL) {
 //	gs_dump(program);
 	
-	Process_Cc1_Command_Line(gs_cc1_command_line_args(program));
+	if (!Process_Cc1_Command_Line(gs_cc1_command_line_args(program)))
+	  return RC_USER_ERROR;
 
 	WGEN_Init(argc, argv, envp);
+#ifdef TARG_IA64
+	WGEN_Check_Errors(&error_count, &sorry_count, &need_inliner);
+	if (error_count)
+	  return RC_USER_ERROR;
+#endif
 
 	WGEN_File_Init(argc, argv);
 

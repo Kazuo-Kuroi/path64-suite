@@ -2009,6 +2009,7 @@ extern int ia64_final_schedule;
 
 #define EH_RETURN_DATA_REGNO(N) ((N) < 4 ? (N) + 15 : INVALID_REGNUM)
 
+#ifdef IN_GCC
 /* This function contains machine specific function data.  */
 struct machine_function GTY(())
 {
@@ -2027,6 +2028,7 @@ struct machine_function GTY(())
   /* The number of the next unwind state to copy.  */
   int state_num;
 };
+#endif
 
 #define DONT_USE_BUILTIN_SETJMP
 

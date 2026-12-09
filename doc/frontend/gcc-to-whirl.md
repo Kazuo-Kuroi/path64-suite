@@ -48,12 +48,20 @@ cmake --build build-ia64-gcc --target check-ia64-gcc-fe
 
 The Linux target descriptions come from
 `osprey-gcc-4.2.0/gcc/config/ia64` in the Open64 5.0 source archive.
-The C and C++ probes check IA-64 Linux predefined macros, LP64 type
-sizes, and gspin output at `-O0` and `-O2`. The compiler binaries are in
-`build-ia64-gcc/Xcompiler/lib/ia64`.
+The C and C++ probes check IA-64 Linux predefined macros and LP64 type
+sizes, then run `wgen42` on the gspin output at `-O0` and `-O2`. They
+verify the IA-64 ELF64 header, WHIRL sections, and C extended-precision
+constants. The translator accepts little-endian IA-64 gspin.
 
-The build stops at the gspin interface. The IA-64 `wgen42` target and
-connection to Path64's call-layout model remain open. Direct invocation
+The stage binaries are in `build-ia64-gcc/Xcompiler/lib/ia64`. A manual
+translation uses these two commands.
+
+```sh
+build-ia64-gcc/Xcompiler/lib/ia64/cc142 -quiet -O0 -spinfile example.spin example.c
+build-ia64-gcc/Xcompiler/lib/ia64/wgen42 -fS,example.spin -fB,example.B
+```
+
+The Path64 driver and IA-64 backend are still pending. Direct invocation
 of `cc142` without `-spinfile` can emit assembly using GCC's own backend.
 
 ## 1. GCC side: what gets translated, and when

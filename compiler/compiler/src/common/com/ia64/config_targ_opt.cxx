@@ -73,6 +73,9 @@
 char *ABI_Name;
 char *ISA_Name;
 char *Processor_Name;
+static char *Platform_Name;
+BOOL Force_Jalr;
+BOOL Force_Memory_Dismiss;
 INT32 Target_FPRs;
 char *FP_Excp_Max;
 char *FP_Excp_Min;
@@ -84,6 +87,8 @@ static OPTION_DESC Options_TARG[] = {
     0, 0, 0, &ISA_Name, NULL, "Specify the IA-64 ISA (intel1)" },
   { OVK_NAME, OV_VISIBLE, FALSE, "processor", "pr",
     0, 0, 0, &Processor_Name, NULL, "Specify the IA-64 processor (itanium)" },
+  { OVK_NAME, OV_VISIBLE, FALSE, "platform", "pl",
+    0, 0, 0, &Platform_Name, NULL, "Specify the IA-64 platform" },
   { OVK_INT32, OV_INTERNAL, FALSE, "fp_regs", "fp_r",
     128, 128, 128, &Target_FPRs, NULL, "Use 128 floating-point registers" },
   { OVK_NAME, OV_VISIBLE, FALSE, "exc_max", "exc_ma",

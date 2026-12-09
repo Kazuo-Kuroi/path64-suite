@@ -156,7 +156,7 @@ extern const char *Isa_Name (TARGET_ISA target_isa);
 #define IBM_FP_FORMAT	FALSE
 
 /* Do we need to implement quad float? */
-/* #define TARG_NEEDS_QUAD_OPS */
+#define TARG_NEEDS_QUAD_OPS
 
 /* Target-specific controls: */
 
@@ -165,6 +165,8 @@ extern const char *Isa_Name (TARGET_ISA target_isa);
  */
 extern CLASS_INDEX Spill_Int_Mtype;
 extern CLASS_INDEX Spill_Float_Mtype;
+extern CLASS_INDEX Spill_Int32_Mtype;
+extern CLASS_INDEX Spill_Float32_Mtype;
 
 /* We need to know the maximum machine type corresponding directly to
  * the machine registers:
@@ -218,6 +220,7 @@ extern TYPE_ID Integer_type;
 #define MAX_FUNC_SYMVAL		0x03fffff0
 
 /* maximum gspace (gp-relative) size */
+#define DEF_SDATA_ELT_SIZE 8
 #define DEFAULT_GSPACE		0x3fffff
 
 /* ================== */

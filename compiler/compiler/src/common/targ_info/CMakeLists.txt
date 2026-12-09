@@ -1,7 +1,10 @@
 option(PATH64_BUILD_IA64_TARGINFO "Build experimental IA-64 target tables" OFF)
 if(PATH64_BUILD_IA64_TARGINFO)
     # The host tools generate IA-64 tables independently of the compiler stages.
-    list(APPEND PATH64_ENABLE_ARCHES ia64)
+    list(FIND PATH64_ENABLE_ARCHES ia64 ia64_index)
+    if(ia64_index EQUAL -1)
+        list(APPEND PATH64_ENABLE_ARCHES ia64)
+    endif()
     set(_PATH64_ARCH_FLAGS_ia64 "-DTARG_IA64")
 endif()
 
@@ -36,7 +39,7 @@ macro(gen_info type name)
   path64_add_multiarch_library(targ_${name} STATIC targ_${name}_sources)
 
   # The final targinfo library depends on all individual sources.
-  list(APPEND targinfo_deps targ_${names})
+  list(APPEND targinfo_deps targ_${name})
 endmacro()
 
 #-----------------------------------------------------------------------------

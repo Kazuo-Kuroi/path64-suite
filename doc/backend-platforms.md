@@ -89,10 +89,12 @@ target selections, and the IA-64 ELF machine ID and ABI flag. The test
 uses Path64's machine types and symbol-table structures with test-provided
 shared compiler globals.
 
-Compiler support still requires wiring the call-layout model into the
-frontend and backend, reconciling instruction selection and bundle
-emission, and adding a driver target. The first code-generation check
-is a freestanding C translation unit assembled into an IA-64 ELF object.
+The experimental GCC 4.2 frontend translates C and C++ gspin to IA-64
+WHIRL with `wgen42`. The next code-generation milestone is to wire the
+call-layout model into the backend, reconcile instruction selection and
+bundle emission, and assemble a freestanding C translation unit into an
+IA-64 ELF object. The Path64 driver also needs an IA-64 target.
+[GCC-to-WHIRL build and checks](frontend/gcc-to-whirl.md#experimental-ia-64-frontend)
 
 ## Backend inventory
 
