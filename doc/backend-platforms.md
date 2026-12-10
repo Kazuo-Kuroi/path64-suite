@@ -78,7 +78,9 @@ A host probe decoded an IA-64 `add` encoding in an integer slot and
 checked the Itanium processor and i64 predicate register tables. The
 `check-ia64-target-tables` target also exercises packing, disassembly,
 and relocation of single-slot and split-slot instructions. It covers
-negative immediate sign extension and skips the packing end markers.
+negative immediate sign extension, MII and MLX template selection,
+instruction-group stops, and packing all three slots into a single
+128-bit bundle.
 The Open64 IA-64 call-layout model also builds. Run
 `cmake --build build-ia64-tables --target check-ia64-call-layout`
 to check scalar returns, integer argument registers and stack spill,

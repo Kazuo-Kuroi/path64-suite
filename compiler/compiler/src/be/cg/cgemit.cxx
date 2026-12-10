@@ -3448,14 +3448,7 @@ Assemble_Bundles(BB *bb)
       FmtAssert(slot == ISA_MAX_SLOTS, ("not enough OPs for bundle in BB:%d\n",BB_id(bb)));
     }
 
-    /* Determine template.
-     */
-    for (ibundle = 0; ibundle < ISA_MAX_BUNDLES; ++ibundle) {
-      UINT64 this_slot_mask = ISA_EXEC_Slot_Mask(ibundle);
-      UINT32 this_stop_mask = ISA_EXEC_Stop_Mask(ibundle);
-      if (   (slot_mask & this_slot_mask) == this_slot_mask 
-	  && stop_mask == this_stop_mask) break;
-    }
+    ibundle = TI_ASM_Find_Bundle_Template(slot_mask, stop_mask);
 
     // Emit the warning only when bundle formation phase is enabled (ON by
     // default).

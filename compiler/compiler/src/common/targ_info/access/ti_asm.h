@@ -244,6 +244,17 @@ extern INT TI_ASM_Print_Inst(
   FILE *f
 );
 
+/* Return ISA_MAX_BUNDLES if no template matches the slot and stop masks. */
+extern INT TI_ASM_Find_Bundle_Template(UINT64 slot_mask, UINT32 stop_mask);
+
+#ifdef TARG_IA64
+/* Pack three scheduled 41-bit slot words, including both words of MLX
+ * instructions. Return the template index or TI_RC_ERROR. */
+extern INT TI_ASM_Pack_Bundle(UINT64 slot_mask, UINT32 stop_mask,
+                              const ISA_PACK_INST slots[ISA_MAX_SLOTS],
+                              ISA_BUNDLE *bundle);
+#endif
+
 extern void TI_ASM_Set_Bundle_Comp(
   ISA_BUNDLE           *bundle,
   ISA_BUNDLE_PACK_COMP  comp,

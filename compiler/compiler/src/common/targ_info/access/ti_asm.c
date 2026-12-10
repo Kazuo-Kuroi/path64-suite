@@ -55,6 +55,50 @@ static const char rcs_id[] = "$Source: /home/bos/bk/kpro64-pending/common/targ_i
 #include "ti_errors.h"
 #include "ti_asm.h"
 
+INT TI_ASM_Find_Bundle_Template(UINT64 slot_mask, UINT32 stop_mask)
+{
+  INT index;
+  for (index = 0; index < ISA_MAX_BUNDLES; ++index) {
+    UINT64 template_slots = ISA_EXEC_Slot_Mask(index);
+#ifdef TARG_IA64
+    if (ISA_EXEC_Unit(index, 0) == ISA_EXEC_R_Unit)
+      continue;
+#endif
+    if ((slot_mask & template_slots) == template_slots &&
+        stop_mask == ISA_EXEC_Stop_Mask(index))
+      break;
+  }
+  return index;
+}
+
+#ifdef TARG_IA64
+INT TI_ASM_Pack_Bundle(UINT64 slot_mask, UINT32 stop_mask,
+                      const ISA_PACK_INST slots[ISA_MAX_SLOTS],
+                      ISA_BUNDLE *bundle)
+{
+  INT slot;
+  ISA_BUNDLE packed = {0};
+  INT template_index = TI_ASM_Find_Bundle_Template(slot_mask, stop_mask);
+  if (template_index == ISA_MAX_BUNDLES) {
+    strcpy(TI_errmsg, "no matching IA-64 bundle template");
+    return TI_RC_ERROR;
+  }
+
+  for (slot = 0; slot < ISA_MAX_SLOTS; ++slot) {
+    if (slots[slot] >> 41) {
+      sprintf(TI_errmsg, "IA-64 bundle slot %d exceeds 41 bits", slot);
+      return TI_RC_ERROR;
+    }
+  }
+
+  TI_ASM_Set_Bundle_Comp(&packed, ISA_BUNDLE_PACK_COMP_template, template_index);
+  for (slot = 0; slot < ISA_MAX_SLOTS; ++slot)
+    TI_ASM_Set_Bundle_Comp(&packed, ISA_BUNDLE_PACK_COMP_slot + slot, slots[slot]);
+  *bundle = packed;
+  return template_index;
+}
+#endif
+
 /* The encoded value may set the sign bit of the full host word. */
 static UINT64 Sign_Extend(UINT64 val, INT size)
 {
