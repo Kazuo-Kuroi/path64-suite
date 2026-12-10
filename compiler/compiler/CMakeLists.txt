@@ -367,9 +367,17 @@ if(PATH64_BUILD_IA64_GCC_FE)
     set(PSC_TARGET "ia64-unknown-linux-gnu")
     set(PATH64_ENABLE_GNU_FRONTEND ON)
     set(PATH64_ENABLE_TARGETS ia64)
-    set(_PATH64_TARGET_ARCH_ia64 ia64)
     set(PATH64_ENABLE_ARCHES ia64)
-    set(_PATH64_ARCH_FLAGS_ia64 "-DTARG_IA64")
+    set(PATH64_IA64_DEFAULT_LINKER ia64-linux-gnu-ld)
+    set(ia64_default_assembler ia64-linux-gnu-as)
+    if(CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "ia64")
+        set(PATH64_IA64_DEFAULT_LINKER ld)
+        set(ia64_default_assembler as)
+    endif()
+    find_program(PATH64_IA64_LINKER NAMES ${PATH64_IA64_DEFAULT_LINKER}
+        HINTS "${PSC_BINUTILS_DIR}" DOC "GNU linker with IA-64 ELF support")
+    find_program(PATH64_IA64_ASSEMBLER NAMES ${ia64_default_assembler}
+        HINTS "${PSC_BINUTILS_DIR}" DOC "GNU assembler for IA-64 link testing")
     add_subdirectory(GCC)
     add_subdirectory(src)
 
@@ -397,6 +405,12 @@ if(PATH64_BUILD_IA64_GCC_FE)
             "-DWGEN=$<TARGET_FILE:wgen42-ia64>"
             "-DBACKEND=$<TARGET_FILE:ia64-leaf-be-ia64>" "-DPATHCC=$<TARGET_FILE:pathcc>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/GCC/tests/check-ia64-object.cmake"
+        DEPENDS pathcc
+        VERBATIM)
+    add_custom_target(check-ia64-link
+        COMMAND ${CMAKE_COMMAND} "-DPATHCC=$<TARGET_FILE:pathcc>"
+            "-DIA64_AS=${PATH64_IA64_ASSEMBLER}" "-DIA64_LD=${PATH64_IA64_LINKER}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/GCC/tests/check-ia64-link.cmake"
         DEPENDS pathcc
         VERBATIM)
     return()

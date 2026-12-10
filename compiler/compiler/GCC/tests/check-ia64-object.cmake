@@ -113,7 +113,7 @@ if(status STREQUAL "0" OR NOT diagnostic MATCHES "expected one externally visibl
 endif()
 execute_process(COMMAND "${PATHCC}" "${probe_dir}/driver.c" -o "${rejected}"
     RESULT_VARIABLE status ERROR_VARIABLE diagnostic)
-if(status STREQUAL "0" OR NOT diagnostic MATCHES "supports C object compilation"
+if(status STREQUAL "0" OR NOT diagnostic MATCHES "requires -nostdlib"
    OR EXISTS "${rejected}")
-    message(FATAL_ERROR "pathcc failed to reject linking (${status}): ${diagnostic}")
+    message(FATAL_ERROR "pathcc failed to reject linking without -nostdlib (${status}): ${diagnostic}")
 endif()

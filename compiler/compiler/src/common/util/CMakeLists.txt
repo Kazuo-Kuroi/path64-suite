@@ -58,12 +58,14 @@ if(CMAKE_DL_LIBS)
 endif()
 
 # Building comutil for host architecture (used when building fortran)
-path64_get_host_arch(host_arch)
-path64_add_library_for_arch(comutil-host ${host_arch} STATIC ${COMUTIL_SRCS})
-path64_set_property_for_arch(comutil-host ${host_arch} COMPILE_FLAGS
-                             "-I${CMAKE_CURRENT_SOURCE_DIR}/../com/@ARCH@ -fPIC")
-if(CMAKE_DL_LIBS)
-    target_link_libraries(comutil-host ${CMAKE_DL_LIBS})
+if(NOT PATH64_BUILD_IA64_GCC_FE)
+    path64_get_host_arch(host_arch)
+    path64_add_library_for_arch(comutil-host ${host_arch} STATIC ${COMUTIL_SRCS})
+    path64_set_property_for_arch(comutil-host ${host_arch} COMPILE_FLAGS
+                                 "-I${CMAKE_CURRENT_SOURCE_DIR}/../com/@ARCH@ -fPIC")
+    if(CMAKE_DL_LIBS)
+        target_link_libraries(comutil-host ${CMAKE_DL_LIBS})
+    endif()
 endif()
 
 

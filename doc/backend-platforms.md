@@ -99,8 +99,10 @@ WHIRL with `wgen42`. The debug-stage `ir_b2a` reads that WHIRL with the
 shared backend reader. The experimental `ia64-leaf-be` selects integer
 instructions for single-return leaf functions and writes one MIB bundle
 in a relocatable ELF64 object. General instruction selection,
-register allocation, and linking are pending. The experimental Path64
-driver supports `pathcc -c` for this leaf backend.
+and register allocation are pending. The experimental Path64 driver
+supports `-c`, relocatable links with `-r`, and freestanding static
+executable links with `-nostdlib` and a supplied startup object.
+[IA-64 smoke test](../README.md#experimental-linux-ia-64)
 [GCC-to-WHIRL build and checks](frontend/gcc-to-whirl.md#experimental-ia-64-frontend)
 
 ## Backend inventory

@@ -1867,7 +1867,10 @@ add_file_args (string_list_t *args, phases_t index)
 	case P_be:
 #ifdef TARG_IA64
 		add_string(args, construct_name(the_file, "B"));
-		add_string(args, outfile ? outfile : construct_given_name(the_file, "o", TRUE));
+		if (remember_last_phase == P_any_ld)
+			add_string(args, get_object_file(the_file));
+		else
+			add_string(args, outfile ? outfile : construct_given_name(the_file, "o", TRUE));
 		break;
 #endif
 		add_language_option ( args );
@@ -3250,9 +3253,64 @@ run_dsm_prelink(void)
 }
 
 
+#ifdef TARG_IA64
+static void
+run_ia64_linker(void)
+{
+    const char *linker = getenv("PATH64_IA64_LINKER");
+    if (linker == NULL || *linker == '\0') {
+#ifdef PATH64_IA64_LINKER
+        linker = PATH64_IA64_LINKER;
+#else
+        linker = PATH64_IA64_DEFAULT_LINKER;
+#endif
+    }
+
+    string_list_t *args = init_string_list();
+    add_string(args, "-m");
+    add_string(args, "elf64_ia64");
+    if (shared != RELOCATABLE && !option_was_seen(O_static))
+        add_string(args, "-static");
+    add_string(args, "-o");
+    add_string(args, outfile ? outfile : "a.out");
+
+    string_list_t *inputs = init_string_list();
+    copy_phase_options(inputs, P_ld);
+    append_objects_to_list(inputs);
+    string_item_t *item;
+    FOREACH_STRING(item, inputs) {
+        if (strcmp(item->name, "-nostartfiles") == 0)
+            continue;
+        if (strncmp(item->name, "-Wl,", 4) == 0) {
+            char *options = string_copy(item->name + 4);
+            char *rest;
+            char *option = strtok_r(options, ",", &rest);
+            while (option != NULL) {
+                add_string(args, option);
+                option = strtok_r(NULL, ",", &rest);
+            }
+            free(options);
+        } else {
+            add_string(args, item->name);
+        }
+    }
+
+    if (execute_flag && strchr(linker, '/') == NULL &&
+        !find_file_in_path(getenv("PATH"), linker)) {
+        error("cannot find the IA-64 GNU linker %s; set PATH64_IA64_LINKER", linker);
+        return;
+    }
+    run_phase(P_ld, linker, args);
+}
+#endif
+
 void
 run_ld (void)
 {
+#ifdef TARG_IA64
+	run_ia64_linker();
+	return;
+#endif
 	phases_t ldphase;
 	char *ldpath;
 	string_list_t *args = init_string_list();

@@ -554,16 +554,23 @@ main (int argc, char *argv[])
 	}
 
 #ifdef TARG_IA64
-	if (num_files != 0 && (last_phase != P_any_as || called_as_linker ||
-	    ipa == TRUE)) {
-		error("the experimental IA-64 driver supports C object compilation with -c");
+	if (num_files != 0 &&
+	    ((last_phase != P_any_as && last_phase != P_any_ld) ||
+	     (called_as_linker && last_phase != P_any_ld) ||
+	     ipa == TRUE || option_was_seen(O_ar) || shared == DSO_SHARED)) {
+		error("the experimental IA-64 driver supports -c, -r and freestanding static linking");
+		do_exit(RC_USER_ERROR);
+	}
+	if (last_phase == P_any_ld && num_files != 0 &&
+	    shared != RELOCATABLE && !option_was_seen(O_nostdlib)) {
+		error("IA-64 executable linking requires -nostdlib and a startup object");
 		do_exit(RC_USER_ERROR);
 	}
 	if (option_was_seen(O_MD) || option_was_seen(O_MMD)) {
 		error("the experimental IA-64 driver does not support dependency files");
 		do_exit(RC_USER_ERROR);
 	}
-	if (outfile != NULL && num_non_h_src_files > 1) {
+	if (last_phase == P_any_as && outfile != NULL && num_non_h_src_files > 1) {
 		error("cannot specify -o with -c and multiple input files");
 		do_exit(RC_USER_ERROR);
 	}
@@ -592,6 +599,12 @@ main (int argc, char *argv[])
 
 	catch_signals();
 	remember_last_phase = last_phase;
+
+#ifdef TARG_IA64
+	/* Compile every C source to a temporary object before the single link. */
+	if (last_phase == P_any_ld && !called_as_linker)
+		last_phase = P_any_as;
+#endif
 
 /* for DRA (Distributed Reshape Array) templitization, we want to
  * run prelinker and ld later

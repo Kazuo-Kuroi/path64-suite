@@ -82,7 +82,9 @@ build-ia64-gcc/Xcompiler/bin/pathcc -O2 -c example.c -o example.o
 ```
 
 The object check compares driver output byte for byte with direct phase
-invocation. Linking and general IA-64 code generation are pending.
+invocation. With GNU IA-64 binutils, `check-ia64-link` verifies
+relocatable links and static executable links with a supplied startup
+object. General IA-64 code generation is pending.
 
 ## 1. GCC side: what gets translated, and when
 

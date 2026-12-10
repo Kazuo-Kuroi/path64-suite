@@ -45,6 +45,7 @@ are x86-64 Linux and the work-in-progress IRIX n32 cross target.
 | --- | --- |
 | **x86-64 Linux** (`x86_64`) | Main native development and validation target. C and C++ compile, link and run through the GCC and experimental Clang front ends. |
 | **IRIX 6.5, MIPS n32** (`mips_32`) | Maintained cross port from Linux. Big-endian R10000/MIPS IV C code compiles and links against an IRIX sysroot. C++ and runtime integration remain incomplete; see below. |
+| **Linux IA-64 (Itanium)** | Experimental LP64 target. `pathcc` can compile simple leaf functions on signed `long` values and link freestanding ELF64 executables with GNU IA-64 binutils. See the [IA-64 smoke test](#experimental-linux-ia-64). |
 | **32-bit x86** (`x86_32`) | Backend emits i386 ELF objects. A complete multilib runtime/link/run configuration has not been validated in the current audit. |
 | **MIPS n64** (`mips_64`) | Backend and ABI code remain; ELF64 MIPS object generation has been checked. Full IRIX n64 runtime integration and execution remain open. |
 | **MIPS Linux** | Inherited SiCortex-era paths remain. No current end-to-end build/run validation. |
@@ -249,6 +250,40 @@ emission; it does not use LLVM's machine-code generator.
 
 For library regression testing, see
 [the C++ test instructions](compiler/stdcxx/tests/cxx11/README).
+
+### Experimental Linux IA-64
+
+The GCC 4.2 frontend and the Path64 leaf backend support C functions that
+return a signed `long` parameter or the sum or difference of two signed
+`long` parameters. The driver supports `-c`, relocatable linking with
+`-r`, and static executable linking with `-nostdlib` and a supplied startup
+object. General code generation, libc, dynamic linking, and runtime
+integration are pending.
+
+Configure on a little-endian host. For cross builds, place an IA-64 GNU
+assembler and linker named `ia64-linux-gnu-as` and `ia64-linux-gnu-ld` on
+`PATH`, or configure their absolute paths with `PATH64_IA64_ASSEMBLER`
+and `PATH64_IA64_LINKER`. The driver also accepts `PATH64_IA64_LINKER` as
+an environment override.
+
+```sh
+cmake -S . -B build-ia64 -G Ninja \
+    -DCMAKE_BUILD_TYPE=Debug -DPATH64_BUILD_IA64_GCC_FE=ON \
+    -DPATH64_ENABLE_FORTRAN=OFF
+cmake --build build-ia64 --target check-ia64-gcc-fe check-ia64-object check-ia64-link
+readelf -hls build-ia64/Xcompiler/ia64-link-check/sum-ia64
+```
+
+The link test calls the Path64-compiled `sum(19, 23)` from a small IA-64
+Linux startup routine. On an IA-64 Linux machine, check the exit status.
+
+```sh
+build-ia64/Xcompiler/ia64-link-check/sum-ia64
+echo "$?"  # expected: 42
+```
+
+Compilation and linking were verified on an x86-64 Linux host. Execution
+on IA-64 hardware remains to be verified.
 
 ### x86-64 NetBSD
 

@@ -265,6 +265,11 @@ add_ar_objects (char *arg)
 void
 append_objects_to_list (string_list_t *list)
 {
+#ifdef TARG_IA64
+    /* Freestanding linking preserves the user's object and library order. */
+    append_string_lists(list, objects);
+    return;
+#endif
     string_list_t *runtime_libs = NULL;
     string_item_t *object;
 

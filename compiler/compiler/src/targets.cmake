@@ -34,6 +34,13 @@ set(_PATH64_ARCH_FLAGS_x8664 "-DTARG_X8664")
 set(_PATH64_ARCH_FLAGS_mips "-DTARG_MIPS")     # TODO: fix it
 
 
+if(PATH64_BUILD_IA64_GCC_FE)
+    set(_PATH64_TARGET_ARCH_ia64 ia64)
+    set(_PATH64_TARGET_BITS_ia64 64)
+    set(_PATH64_TARGET_ABI_ia64 ABI_I64)
+    set(_PATH64_ARCH_FLAGS_ia64 "-DTARG_IA64")
+endif()
+
 # Returns the Path64 canonical name for specified architecture
 function(path64_canonical_arch ret arch)
     if    (${arch} MATCHES "x86.*64|amd64")
