@@ -7,6 +7,14 @@ set(IR_B2A_SRCS
 "ir_a2b.cxx"
 )
 
+set(IR_HOST_SOURCE "../common/com/@ARCH@/config_host.c")
+set(IR_CONST_SOURCE "../common/com/@ARCH@/targ_const.cxx")
+if(PATH64_BUILD_IA64_GCC_FE)
+    # Linux IA-64 uses the same extended-precision constant representation.
+    set(IR_HOST_SOURCE "../common/com/x8664/config_host.c")
+    set(IR_CONST_SOURCE "../common/com/x8664/targ_const.cxx")
+endif()
+
 set (IR_COMMON_SRCS
 "../common/com/config.cxx"
 "../common/com/const.cxx"
@@ -35,9 +43,9 @@ set (IR_COMMON_SRCS
 "../common/com/xstats.cxx"
 "../common/com/@ARCH@/config_elf_targ.cxx"
 "../common/com/@ARCH@/config_targ.cxx"
-"../common/com/@ARCH@/targ_const.cxx"
+"${IR_CONST_SOURCE}"
 "../common/com/@ARCH@/targ_sim.cxx"
-"../common/com/@ARCH@/config_host.c"
+"${IR_HOST_SOURCE}"
 "../common/com/@ARCH@/config_platform.c"
 )
 

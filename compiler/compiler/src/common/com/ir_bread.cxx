@@ -513,10 +513,12 @@ check_elf_header (char* baseaddr, Elf64_Word size, const ELF& tag)
 #endif //X86_WHIRL_OBJECTS
     if (ehdr->e_shentsize != sizeof(typename ELF::Elf_Shdr))
 	return ERROR_RETURN;
+#ifndef TARG_IA64
     if (Target_ABI != ABI_UNDEF && 
 	// only check if expecting a certain target
 	ehdr->e_machine != Get_Elf_Target_Machine())
 	return ABI_MISMATCH;
+#endif
     BOOL is_64bit;
     INT isa;
     Config_Target_From_ELF (ehdr->e_flags, &is_64bit, &isa);
@@ -550,6 +552,13 @@ check_elf_header (char *baseaddr, Elf64_Word size)
     
     if (!IS_ELF (*ehdr))
 	return ERROR_RETURN;
+
+#ifdef TARG_IA64
+    if (ehdr->e_ident[EI_CLASS] != ELFCLASS64 ||
+        ehdr->e_ident[EI_DATA] != ELFDATA2LSB ||
+        ehdr->e_machine != Get_Elf_Target_Machine())
+        return ABI_MISMATCH;
+#endif
 
     if (ehdr->e_ident[EI_CLASS] == ELFCLASS64)
 	return check_elf_header (baseaddr, size, ELF64());

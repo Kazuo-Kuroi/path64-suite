@@ -51,7 +51,8 @@ The Linux target descriptions come from
 The C and C++ probes check IA-64 Linux predefined macros and LP64 type
 sizes, then run `wgen42` on the gspin output at `-O0` and `-O2`. They
 verify the IA-64 ELF64 header, WHIRL sections, and C extended-precision
-constants. The translator accepts little-endian IA-64 gspin.
+constants. In a Debug build they also decode the function bodies with
+`ir_b2a`. The translator accepts little-endian IA-64 gspin.
 
 The stage binaries are in `build-ia64-gcc/Xcompiler/lib/ia64`. A manual
 translation uses these two commands.

@@ -12,6 +12,8 @@ if(PATH64_BUILD_IA64_GCC_FE)
     add_subdirectory(common/targ_info)
     add_subdirectory(common/util)
     add_subdirectory(wgen)
+    add_subdirectory(common/com)
+    add_subdirectory(ir_tools)
     return()
 endif()
 

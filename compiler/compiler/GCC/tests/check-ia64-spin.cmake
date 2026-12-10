@@ -58,6 +58,16 @@ foreach(opt O0 O2)
         if(NOT symbols)
             message(FATAL_ERROR "IA-64 ${lang} WHIRL ${opt} is missing ${symbol}")
         endif()
+
+        if(IR_READER)
+            execute_process(COMMAND "${IR_READER}" "${whirl}"
+                RESULT_VARIABLE result OUTPUT_VARIABLE dump)
+            if(NOT result STREQUAL "0" OR
+               NOT dump MATCHES "FUNC_ENTRY[^\n]*${symbol}" OR
+               NOT dump MATCHES "I8ADD")
+                message(FATAL_ERROR "IA-64 ${lang} WHIRL ${opt} could not be read (${result})")
+            endif()
+        endif()
     endforeach()
 endforeach()
 

@@ -17,6 +17,11 @@
 #include "config_targ_opt.cxx"
 #include "erglob.h"
 #include "targ_sim.h"
+#include "ti_init.h"
+#include "ti_latency.h"
+
+extern void Initialize_Targ_Info(void);
+char* Targ_Path;
 
 // Supply the compiler globals and allocation hooks used by the layout model.
 BOOL WHIRL_Mtype_A_On = TRUE;
@@ -145,9 +150,17 @@ static void Check_Target_Config()
     assert(!is_64bit && !Set_Target_ABI(is_64bit, isa));
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    assert(argc == 2);
+    Targ_Path = argv[1];
     Check_Target_Config();
+    assert(Is_Caller_Save_GP);
+    Initialize_Targ_Info();
+    assert(ABI_PROPERTIES_ABI_Value == ABI_PROPERTIES_ABI_i64);
+    assert(ISA_SUBSET_Value == ISA_SUBSET_intel1);
+    assert(PROCESSOR_Value == PROCESSOR_itanium);
+    assert(TI_LATENCY_Result_Available_Cycle(TOP_add, 0) == 1);
     Scalar(MTYPE_I4); /* Reserve the null type index. */
     const TY_IDX integer = Scalar(MTYPE_I4);
     const TY_IDX real = Scalar(MTYPE_F8);

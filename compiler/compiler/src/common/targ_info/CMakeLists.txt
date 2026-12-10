@@ -343,7 +343,10 @@ if(PATH64_BUILD_IA64_TARGINFO)
         COMMAND itanium_si_gen
         DEPENDS itanium_si_gen
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ia64)
-    add_library(itanium_si STATIC ia64/itanium.c)
+    add_library(itanium_si SHARED ia64/itanium.c)
+    set_target_properties(itanium_si PROPERTIES
+        PREFIX "" OUTPUT_NAME itanium
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia64")
     target_include_directories(itanium_si PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/ia64)
     add_dependencies(itanium_si targinfo-ia64)
     add_custom_target(ia64-target-tables DEPENDS itanium_si targinfo-ia64)
@@ -361,7 +364,10 @@ if(PATH64_BUILD_IA64_TARGINFO)
         ../com/ia64/config_targ.cxx
         ../com/ia64/targ_sim.cxx)
     add_executable(ia64-call-layout-test EXCLUDE_FROM_ALL
-        tests/ia64_call_layout.cxx ../com/mtypes.cxx ../../wgen/c_int_model.c)
+        tests/ia64_call_layout.cxx ../com/mtypes.cxx ../../wgen/c_int_model.c
+        ../../be/be/ia64/driver_targ.cxx access/ti_init.c ../util/dso.c)
+    set_property(SOURCE ../com/ia64/config_targ.cxx ../../be/be/ia64/driver_targ.cxx
+        APPEND PROPERTY COMPILE_DEFINITIONS BACK_END)
     foreach(target ia64-call-layout ia64-call-layout-test)
         target_compile_definitions(${target} PRIVATE TARG_IA64)
         target_include_directories(${target} PRIVATE
@@ -370,9 +376,10 @@ if(PATH64_BUILD_IA64_TARGINFO)
             ../util
             ../../wgen)
     endforeach()
-    target_link_libraries(ia64-call-layout-test ia64-call-layout)
+    target_include_directories(ia64-call-layout-test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/ia64)
+    target_link_libraries(ia64-call-layout-test ia64-call-layout targinfo-ia64 ${CMAKE_DL_LIBS})
     add_custom_target(check-ia64-call-layout
-        COMMAND ia64-call-layout-test
-        DEPENDS ia64-call-layout-test
+        COMMAND ia64-call-layout-test "$<TARGET_FILE_DIR:itanium_si>"
+        DEPENDS ia64-call-layout-test itanium_si
         VERBATIM)
 endif()

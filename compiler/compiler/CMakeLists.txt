@@ -376,9 +376,14 @@ if(PATH64_BUILD_IA64_GCC_FE)
         list(APPEND ia64_frontends cc1plus42-ia64)
         set(ia64_cxx_arg "-DCXX_FRONTEND=$<TARGET_FILE:cc1plus42-ia64>")
     endif()
+    set(ia64_reader_arg)
+    if(TARGET ir_b2a-ia64)
+        list(APPEND ia64_frontends ir_b2a-ia64)
+        set(ia64_reader_arg "-DIR_READER=$<TARGET_FILE:ir_b2a-ia64>")
+    endif()
     add_custom_target(check-ia64-gcc-fe
         COMMAND ${CMAKE_COMMAND} "-DC_FRONTEND=$<TARGET_FILE:cc142-ia64>"
-            ${ia64_cxx_arg} "-DWGEN=$<TARGET_FILE:wgen42-ia64>"
+            ${ia64_cxx_arg} ${ia64_reader_arg} "-DWGEN=$<TARGET_FILE:wgen42-ia64>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/GCC/tests/check-ia64-spin.cmake"
         DEPENDS ${ia64_frontends}
         VERBATIM)

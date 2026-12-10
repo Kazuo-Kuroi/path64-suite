@@ -83,6 +83,9 @@ The Open64 IA-64 call-layout model also builds. Run
 `cmake --build build-ia64-tables --target check-ia64-call-layout`
 to check scalar returns, integer argument registers and stack spill,
 mixed integer/floating-point arguments, and formal register boundaries.
+The check runs the backend's call-layout initialization and loads
+`itanium.so` through `TI_Initialize`. It verifies the selected ABI, ISA
+and processor, and the result latency for `add`.
 The same check exercises the Linux IA-64 target configuration, including
 the Itanium default, little-endian byte order, LP64 types, unsupported
 target selections, and the IA-64 ELF machine ID and ABI flag. The test
@@ -90,10 +93,9 @@ uses Path64's machine types and symbol-table structures with test-provided
 shared compiler globals.
 
 The experimental GCC 4.2 frontend translates C and C++ gspin to IA-64
-WHIRL with `wgen42`. The next code-generation milestone is to wire the
-call-layout model into the backend, reconcile instruction selection and
-bundle emission, and assemble a freestanding C translation unit into an
-IA-64 ELF object. The Path64 driver also needs an IA-64 target.
+WHIRL with `wgen42`. The debug-stage `ir_b2a` reads that WHIRL with the
+shared backend reader. Instruction selection, bundle emission, and the
+Path64 driver target are pending.
 [GCC-to-WHIRL build and checks](frontend/gcc-to-whirl.md#experimental-ia-64-frontend)
 
 ## Backend inventory
