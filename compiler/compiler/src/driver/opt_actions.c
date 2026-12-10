@@ -717,6 +717,16 @@ Check_Target ( void )
   int opt_val;
   int flag;
 
+#ifdef TARG_IA64
+  if (abi != ABI_I64) {
+    error("IA-64 requires a 64-bit ABI");
+    return;
+  }
+  isa = ISA_IA641;
+  proc = PROC_ITANIUM;
+  return;
+#endif
+
   if ( debug ) {
     fprintf ( stderr, "Check_Target ABI=%d ISA=%d Processor=%d\n",
 	      abi, isa, proc );

@@ -553,6 +553,22 @@ main (int argc, char *argv[])
 	    do_exit(RC_OKAY);
 	}
 
+#ifdef TARG_IA64
+	if (num_files != 0 && (last_phase != P_any_as || called_as_linker ||
+	    ipa == TRUE)) {
+		error("the experimental IA-64 driver supports C object compilation with -c");
+		do_exit(RC_USER_ERROR);
+	}
+	if (option_was_seen(O_MD) || option_was_seen(O_MMD)) {
+		error("the experimental IA-64 driver does not support dependency files");
+		do_exit(RC_USER_ERROR);
+	}
+	if (outfile != NULL && num_non_h_src_files > 1) {
+		error("cannot specify -o with -c and multiple input files");
+		do_exit(RC_USER_ERROR);
+	}
+#endif
+
 	if (num_non_h_src_files > 1) {
 		multiple_source_files = TRUE;
 	}

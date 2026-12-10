@@ -489,6 +489,9 @@ I-fini%s		;		CC	ld	"-fini %s"
         "Compile for 32-bit ABI"
 -m64	toggle(&abi,ABI_M64);	ALL NONE	""
 	"Compile for 64-bit ABI"
+#elif defined(TARG_IA64)
+-m64	toggle(&abi,ABI_I64);	ALL NONE	""
+	"Compile for the 64-bit IA-64 ABI"
 #endif /* TARG_X8664 */
 #ifdef TARG_MIPS
 #define MIPS1_DEFS      "-D__mips=1 -D_MIPS_ISA=1"

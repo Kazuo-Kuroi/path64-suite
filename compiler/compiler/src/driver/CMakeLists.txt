@@ -3,6 +3,16 @@
 # Generates target info
 function(generate_targ_info config_name output)
     set(TARGET_DEFINITIONS "")
+    if(PATH64_BUILD_IA64_GCC_FE)
+        # This target compiles freestanding objects and uses no target sysroot.
+        set(TARGET_DEFINITIONS [=[{
+            .targ_name = "ia64", .arch_name = "ia64", .abi_name = "64",
+            .abi = ABI_I64, .include_path = "", .crt_path = "",
+            .crtbegin_path = "", .target_os = "linux"
+        }]=])
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/targ_info.c.cmake.in" "${output}")
+        return()
+    endif()
     set(first true)
     foreach(targ ${PATH64_ENABLE_TARGETS})
         set(arch ${_PATH64_TARGET_ARCH_${targ}})
@@ -353,6 +363,11 @@ add_custom_target(driver_gen_sources
 
 
 # Driver for host system
+
+if(PATH64_BUILD_IA64_GCC_FE)
+    add_driver("" ${hash_style_supported})
+    return()
+endif()
 
 # detecting CRT paths for all targets
 foreach(targ ${PATH64_ENABLE_TARGETS})

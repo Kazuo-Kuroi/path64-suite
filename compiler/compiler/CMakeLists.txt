@@ -365,10 +365,15 @@ ADD_DEPENDENCIES(compiler-stage-libs-Fortran compiler-stage-Fortran)
 # The experimental frontend has its own build directory and target configuration.
 if(PATH64_BUILD_IA64_GCC_FE)
     set(PSC_TARGET "ia64-unknown-linux-gnu")
+    set(PATH64_ENABLE_GNU_FRONTEND ON)
+    set(PATH64_ENABLE_TARGETS ia64)
+    set(_PATH64_TARGET_ARCH_ia64 ia64)
     set(PATH64_ENABLE_ARCHES ia64)
     set(_PATH64_ARCH_FLAGS_ia64 "-DTARG_IA64")
     add_subdirectory(GCC)
     add_subdirectory(src)
+
+    add_dependencies(pathcc cc142-ia64 wgen42-ia64 ia64-leaf-be-ia64)
 
     set(ia64_frontends cc142-ia64 wgen42-ia64)
     set(ia64_cxx_arg)
@@ -390,9 +395,9 @@ if(PATH64_BUILD_IA64_GCC_FE)
     add_custom_target(check-ia64-object
         COMMAND ${CMAKE_COMMAND} "-DC_FRONTEND=$<TARGET_FILE:cc142-ia64>"
             "-DWGEN=$<TARGET_FILE:wgen42-ia64>"
-            "-DBACKEND=$<TARGET_FILE:ia64-leaf-be-ia64>"
+            "-DBACKEND=$<TARGET_FILE:ia64-leaf-be-ia64>" "-DPATHCC=$<TARGET_FILE:pathcc>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/GCC/tests/check-ia64-object.cmake"
-        DEPENDS cc142-ia64 wgen42-ia64 ia64-leaf-be-ia64
+        DEPENDS pathcc
         VERBATIM)
     return()
 endif()

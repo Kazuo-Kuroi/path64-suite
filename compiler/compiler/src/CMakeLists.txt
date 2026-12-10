@@ -14,6 +14,7 @@ if(PATH64_BUILD_IA64_GCC_FE)
     add_subdirectory(wgen)
     add_subdirectory(common/com)
     add_subdirectory(ir_tools)
+    add_subdirectory(driver)
     return()
 endif()
 

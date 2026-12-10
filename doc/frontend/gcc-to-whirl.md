@@ -72,7 +72,17 @@ cmake --build build-ia64-gcc --target check-ia64-object
 build-ia64-gcc/Xcompiler/lib/ia64/ia64-leaf-be example.B example.o
 ```
 
-The Path64 driver and general IA-64 code generation are still pending.
+The experimental build also stages the Path64 driver. It uses the IA-64
+GCC preprocessor and accepts freestanding C sources with `-c`. Supply
+project headers with `-I` as needed.
+
+```sh
+cmake --build build-ia64-gcc --target pathcc
+build-ia64-gcc/Xcompiler/bin/pathcc -O2 -c example.c -o example.o
+```
+
+The object check compares driver output byte for byte with direct phase
+invocation. Linking and general IA-64 code generation are pending.
 
 ## 1. GCC side: what gets translated, and when
 

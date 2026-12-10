@@ -13,6 +13,7 @@
 #include "defs.h"
 #include "config.h"
 #include "config_elf_targ.h"
+#include "cmplrs/rcodes.h"
 #include "errors.h"
 #define MODULE_NAME ia64_leaf_be
 #include "err_host.tab"
@@ -184,18 +185,18 @@ static int Unsupported()
     std::fprintf(stderr,
         "ia64-leaf-be: expected one externally visible long function "
         "returning a long parameter or the sum or difference of two long parameters\n");
-    return 1;
+    return RC_USER_ERROR;
 }
 
 int main(int argc, char **argv)
 {
     if (argc != 3) {
         std::fprintf(stderr, "Usage: ia64-leaf-be input.B output.o\n");
-        return 1;
+        return RC_USER_ERROR;
     }
     if (!HOST_IS_LITTLE_ENDIAN) {
         std::fprintf(stderr, "ia64-leaf-be requires a little-endian host\n");
-        return 1;
+        return RC_USER_ERROR;
     }
 
     MEM_Initialize();
@@ -233,7 +234,7 @@ int main(int argc, char **argv)
 
     if (!Write_Object(argv[2], ST_name(function), bundle)) {
         std::fprintf(stderr, "ia64-leaf-be: could not write %s\n", argv[2]);
-        return 1;
+        return RC_SYSTEM_ERROR;
     }
     Free_Input_Info();
     return 0;

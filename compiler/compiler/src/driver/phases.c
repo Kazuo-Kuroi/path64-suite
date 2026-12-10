@@ -355,6 +355,10 @@ copy_phase_options (string_list_t *phase_list, phases_t phase)
 			else
 			    matches_phase = option_matches_phase(iflag, phase);
 
+#ifdef TARG_IA64
+			if (phase == P_spin_cc1 && source_kind == S_c)
+			    matches_phase |= option_matches_phase(iflag, P_gcpp);
+#endif
 			if (!matches_phase &&
                             (phase == P_psclang ||
                              (phase == P_psclang_cpp &&
@@ -1661,11 +1665,18 @@ add_file_args (string_list_t *args, phases_t index)
         }
 #endif
 
-		if (!option_was_seen(O_fpreprocessed) &&
+		if (
+#ifdef TARG_IA64
+		    source_kind == S_i &&
+#endif
+		    !option_was_seen(O_fpreprocessed) &&
 		    !option_was_seen(O_fno_preprocessed)) {
 		  add_string(args, "-fpreprocessed");
 		}
 
+#ifdef TARG_IA64
+		add_string(args, "-nostdinc");
+#endif
 		if (!option_was_seen(O_ffreestanding)) /* bug 14509 */
 		{
 		if( fbuiltin != 0 )
@@ -1854,6 +1865,11 @@ add_file_args (string_list_t *args, phases_t index)
 	        break; 
 #endif //FAT_WHIRL_OBJECTS
 	case P_be:
+#ifdef TARG_IA64
+		add_string(args, construct_name(the_file, "B"));
+		add_string(args, outfile ? outfile : construct_given_name(the_file, "o", TRUE));
+		break;
+#endif
 		add_language_option ( args );
 		add_targ_options ( args );
 
@@ -2686,6 +2702,18 @@ determine_phase_order (void)
 	phase_order[0] = P_NONE;
 	phase_order_index = 0;
  
+#ifdef TARG_IA64
+	if (source_lang != L_cc || (source_kind != S_c && source_kind != S_i) ||
+	    is_psclang_enabled()) {
+		error("the experimental IA-64 driver requires a C source file");
+		do_exit(RC_USER_ERROR);
+	}
+	add_phase(P_spin_cc1);
+	add_phase(P_wgen);
+	add_phase(P_be);
+	return;
+#endif
+
 	/* Reject language modes and flags beyond the GCC 4.2 front end. */
 	if ((source_lang == L_cc || source_lang == L_CC) && !is_psclang_enabled()) {
 		static const int clang_only_options[] = {
@@ -3206,6 +3234,9 @@ void init_frontend_phase_names ()
     set_phase_name(P_spin_cc1, "cc142");
     set_phase_name(P_spin_cc1plus, "cc1plus42");
     set_phase_name(P_wgen, "wgen42");
+#ifdef TARG_IA64
+    set_phase_name(P_be, "ia64-leaf-be");
+#endif
 #endif // PATH64_ENABLE_GNU_FRONTEND
 }
 
@@ -3462,7 +3493,10 @@ run_compiler (int argc, char *argv[])
 			    option_was_seen(O_finline_functions))) {
 				prepend_option_seen (add_string_option(O_INLINE_, "none"));
 			}
-			copy_phase_options (args, phase_order[i]);
+#ifdef TARG_IA64
+			if (phase_order[i] != P_be)
+#endif
+			    copy_phase_options (args, phase_order[i]);
                         
 			if (!cmd_line_updated &&
 			    phase_order[i] > P_any_optfe &&
