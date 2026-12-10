@@ -58,3 +58,34 @@ foreach(executable sum-ia64 combined-ia64 call-ia64 split-call-ia64)
         message(FATAL_ERROR "${executable} has an unexpected IA-64 executable header")
     endif()
 endforeach()
+
+
+set(ENV{LC_ALL} C)
+find_program(IA64_READELF NAMES readelf)
+if(NOT IA64_READELF)
+    message(FATAL_ERROR "GNU readelf is required to check IA-64 unwind metadata")
+endif()
+
+foreach(file caller.o call-ia64 split-call-ia64)
+    execute_process(COMMAND "${IA64_READELF}" -W -l -r -u "${probe}/${file}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE unwind)
+    if(NOT status STREQUAL "0")
+        message(FATAL_ERROR "readelf failed for ${file} (${status})")
+    endif()
+    foreach(descriptor "prologue(rlen=12)" "pfs_when(t=0)" "pfs_gr(reg=r34)"
+                       "rp_when(t=4)" "rp_gr(reg=r35)" "mem_stack_f(t=10,size=16)"
+                       "body(rlen=24)" "epilogue(t=4,ecount=0)")
+        string(FIND "${unwind}" "${descriptor}" offset)
+        if(offset EQUAL -1)
+            message(FATAL_ERROR "${file} is missing unwind descriptor ${descriptor}")
+        endif()
+    endforeach()
+    if(file STREQUAL "caller.o")
+        if(NOT unwind MATCHES "[.]rela[.]IA_64[.]unwind[^\n]+3 entries" OR
+           NOT unwind MATCHES "R_IA64_SEGREL64LSB[^\n]+[.]IA_64[.]unwind_info")
+            message(FATAL_ERROR "${file} is missing IA-64 unwind relocations")
+        endif()
+    elseif(NOT unwind MATCHES "IA_64_UNWIND" OR NOT unwind MATCHES "<sum>:")
+        message(FATAL_ERROR "${file} is missing the linked unwind entry for sum")
+    endif()
+endforeach()

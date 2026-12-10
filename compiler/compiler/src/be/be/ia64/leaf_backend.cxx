@@ -62,6 +62,16 @@ struct Object_Code {
     std::vector<Direct_Call> calls;
 };
 
+struct Caller_Frame {
+    INT pfs_register;
+    INT return_register;
+    size_t pfs_slot;
+    size_t return_slot;
+    size_t stack_slot;
+    size_t prologue_slots;
+    size_t restore_slot;
+};
+
 static const INT64 Return_Address = 0;  // b0
 static const INT64 Global_Pointer = 1;   // r1
 static const INT64 Stack_Pointer = 12;   // r12
@@ -105,7 +115,7 @@ static bool Emit_Integer(Object_Code &code, const Instruction &inst)
 }
 
 static bool Select_Call(const WN *value, const WN *entry, const INT *registers,
-                        TY_IDX return_type, Object_Code &code)
+                        TY_IDX return_type, Object_Code &code, Caller_Frame &frame)
 {
     const WN *block = WN_kid0(value);
     const WN *result = WN_kid1(value);
@@ -157,12 +167,21 @@ static bool Select_Call(const WN *value, const WN *entry, const INT *registers,
     // Reserve the callee's memory-stack scratch area. Keep return state
     // in stacked locals, which the register-stack engine preserves across calls.
     // TOP_alloc takes input, local, output, and rotating register counts.
+    const size_t first_bundle = code.bundles.size();
+    frame.pfs_register = saved_pfs;
+    frame.return_register = saved_b0;
+    frame.pfs_slot = 0;
     if (!Emit_Bundle(code, {TOP_alloc, {saved_pfs}, {inputs, locals, outputs, 0}},
-                     Nop_I, Nop_I) ||
-        !Emit_Integer(code, {TOP_mov_f_br, {saved_b0}, {0, Return_Address}}) ||
-        !Emit_Integer(code, {TOP_adds, {saved_gp}, {0, 0, Global_Pointer}}) ||
-        !Emit_Integer(code, {TOP_adds, {Stack_Pointer}, {0, -Call_Scratch_Size, Stack_Pointer}}))
+                     Nop_I, Nop_I))
         return false;
+    frame.return_slot = (code.bundles.size() - first_bundle) * ISA_MAX_SLOTS + 1;
+    if (!Emit_Integer(code, {TOP_mov_f_br, {saved_b0}, {0, Return_Address}}) ||
+        !Emit_Integer(code, {TOP_adds, {saved_gp}, {0, 0, Global_Pointer}}))
+        return false;
+    frame.stack_slot = (code.bundles.size() - first_bundle) * ISA_MAX_SLOTS + 1;
+    if (!Emit_Integer(code, {TOP_adds, {Stack_Pointer}, {0, -Call_Scratch_Size, Stack_Pointer}}))
+        return false;
+    frame.prologue_slots = (code.bundles.size() - first_bundle) * ISA_MAX_SLOTS;
 
     for (INT i = 0; i < outputs; ++i) {
         if (!Emit_Integer(code, {TOP_adds, {destinations[i]}, {0, 0, sources[i]}}))
@@ -175,14 +194,17 @@ static bool Select_Call(const WN *value, const WN *entry, const INT *registers,
         return false;
     code.calls.push_back({ST_st_idx(callee), call_offset});
 
-    return Emit_Integer(code, {TOP_adds, {Global_Pointer}, {0, 0, saved_gp}}) &&
-           Emit_Integer(code, {TOP_mov_t_br, {Return_Address}, {0, saved_b0}}) &&
-           Emit_Integer(code, {TOP_mov_t_ar_r_i, {Previous_Function_State}, {0, saved_pfs}}) &&
-           Emit_Integer(code, {TOP_adds, {Stack_Pointer}, {0, Call_Scratch_Size, Stack_Pointer}}) &&
+    if (!Emit_Integer(code, {TOP_adds, {Global_Pointer}, {0, 0, saved_gp}}) ||
+        !Emit_Integer(code, {TOP_mov_t_br, {Return_Address}, {0, saved_b0}}) ||
+        !Emit_Integer(code, {TOP_mov_t_ar_r_i, {Previous_Function_State}, {0, saved_pfs}}))
+        return false;
+    frame.restore_slot = (code.bundles.size() - first_bundle) * ISA_MAX_SLOTS + 1;
+    return Emit_Integer(code, {TOP_adds, {Stack_Pointer}, {0, Call_Scratch_Size, Stack_Pointer}}) &&
            Emit_Bundle(code, Nop_M, Nop_I, Branch(TOP_br_ret));
 }
 
-static bool Select_Function(WN *entry, TY_IDX function_type, Object_Code &code)
+static bool Select_Function(WN *entry, TY_IDX function_type, Object_Code &code,
+                            Caller_Frame &frame)
 {
     if (WN_operator(entry) != OPR_FUNC_ENTRY ||
         WN_num_formals(entry) < 1 || WN_num_formals(entry) > 2 ||
@@ -212,7 +234,7 @@ static bool Select_Function(WN *entry, TY_IDX function_type, Object_Code &code)
 
     const WN *value = WN_kid0(ret);
     if (WN_opcode(value) == OPC_I8COMMA)
-        return Select_Call(value, entry, registers, return_type, code);
+        return Select_Call(value, entry, registers, return_type, code, frame);
 
     const RETURN_INFO returns = Get_Return_Info(return_type, No_Simulated);
     Instruction inst = {TOP_adds, {RETURN_INFO_preg(returns, 0)}, {}};
@@ -234,7 +256,61 @@ struct Function {
     ST_IDX symbol;
     size_t offset;
     size_t size;
+    Caller_Frame frame;
 };
+
+enum Object_Section {
+    Text = 1, Symbols, Strings, Section_Names, Call_Relocations,
+    Unwind_Info, Unwind_Table, Unwind_Relocations, Section_Count
+};
+
+static void Append_Uleb128(std::vector<unsigned char> &bytes, size_t value)
+{
+    do {
+        const unsigned char low = value & 0x7f;
+        value >>= 7;
+        bytes.push_back(low | (value ? 0x80 : 0));
+    } while (value);
+}
+
+static void Append_Unwind_Region(std::vector<unsigned char> &bytes, bool body, size_t slots)
+{
+    if (slots <= 31) {
+        bytes.push_back((body ? 0x20 : 0) | slots); // R1
+    } else {
+        bytes.push_back(body ? 0x61 : 0x60); // R3
+        Append_Uleb128(bytes, slots);
+    }
+}
+
+static void Append_Unwind_Info(std::vector<unsigned char> &bytes, const Function &function)
+{
+    const Caller_Frame &frame = function.frame;
+    const size_t slots = function.size / sizeof(ISA_BUNDLE) * ISA_MAX_SLOTS;
+    const size_t first = bytes.size();
+    bytes.resize(first + sizeof(Elf64_Xword));
+    Append_Unwind_Region(bytes, false, frame.prologue_slots);
+    bytes.push_back(0xe6); // P7: pfs_when
+    Append_Uleb128(bytes, frame.pfs_slot);
+    bytes.push_back(0xb1); // P3: pfs_gr
+    bytes.push_back(frame.pfs_register);
+    bytes.push_back(0xe4); // P7: rp_when
+    Append_Uleb128(bytes, frame.return_slot);
+    bytes.push_back(0xb0); // P3: rp_gr
+    bytes.push_back(0x80 | frame.return_register);
+    bytes.push_back(0xe0); // P7: mem_stack_f (size is in 16-byte units)
+    Append_Uleb128(bytes, frame.stack_slot);
+    Append_Uleb128(bytes, Call_Scratch_Size / 16);
+    Append_Unwind_Region(bytes, true, slots - frame.prologue_slots);
+    bytes.push_back(0xc0); // B2: epilogue, with no additional prologue to pop
+    Append_Uleb128(bytes, slots - 1 - frame.restore_slot);
+
+    // The header contains version 1 and the descriptor length in 8-byte words.
+    bytes.resize((bytes.size() + 7) & ~size_t(7), 0);
+    const Elf64_Xword header = (Elf64_Xword(1) << 48) |
+        ((bytes.size() - first) / sizeof(Elf64_Xword) - 1);
+    std::memcpy(bytes.data() + first, &header, sizeof(header));
+}
 
 
 static void Add_Function_Symbol(ST_IDX index, size_t offset, size_t size,
@@ -244,7 +320,7 @@ static void Add_Function_Symbol(ST_IDX index, size_t offset, size_t size,
     Elf64_Sym symbol = {};
     symbol.st_name = strings.size();
     symbol.st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
-    symbol.st_shndx = size == 0 ? SHN_UNDEF : 1;
+    symbol.st_shndx = size == 0 ? SHN_UNDEF : Text;
     symbol.st_value = offset;
     symbol.st_size = size;
     strings.append(name, std::strlen(name) + 1);
@@ -254,13 +330,38 @@ static void Add_Function_Symbol(ST_IDX index, size_t offset, size_t size,
 static bool Write_Object(const char *path, const std::vector<Function> &functions,
                          const Object_Code &code)
 {
-    enum { Text = 1, Symbols, Strings, Section_Names, Relocations, Section_Count };
-    static const char section_names[] = "\0.text\0.symtab\0.strtab\0.shstrtab\0.rela.text";
     const bool has_calls = !code.calls.empty();
-    const size_t section_count = has_calls ? size_t(Section_Count) : size_t(Relocations);
+    const size_t section_count = has_calls ? size_t(Section_Count) : size_t(Call_Relocations);
     std::string strings(1, '\0');
     std::vector<Elf64_Sym> symbols(1);
-    std::vector<ST_IDX> symbol_indices(1);
+    std::vector<unsigned char> unwind_info;
+    std::vector<Elf64_Xword> unwind_table;
+    std::vector<Elf64_Rela> unwind_relocations;
+    if (has_calls) {
+        Elf64_Sym section_symbol = {};
+        section_symbol.st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
+        section_symbol.st_shndx = Text;
+        const Elf64_Xword text_symbol = symbols.size();
+        symbols.push_back(section_symbol);
+        section_symbol.st_shndx = Unwind_Info;
+        const Elf64_Xword unwind_symbol = symbols.size();
+        symbols.push_back(section_symbol);
+        for (const Function &function : functions) {
+            if (!function.frame.prologue_slots)
+                continue;
+            const size_t table_offset = unwind_table.size() * sizeof(Elf64_Xword);
+            const auto text_reloc = ELF64_R_INFO(text_symbol, R_IA_64_SEGREL64LSB);
+            unwind_relocations.push_back({table_offset, text_reloc, Elf64_Sxword(function.offset)});
+            unwind_relocations.push_back({table_offset + 8, text_reloc,
+                                          Elf64_Sxword(function.offset + function.size)});
+            unwind_relocations.push_back({table_offset + 16,
+                ELF64_R_INFO(unwind_symbol, R_IA_64_SEGREL64LSB), Elf64_Sxword(unwind_info.size())});
+            unwind_table.resize(unwind_table.size() + 3);
+            Append_Unwind_Info(unwind_info, function);
+        }
+    }
+    const size_t first_global = symbols.size();
+    std::vector<ST_IDX> symbol_indices(first_global);
     for (const Function &function : functions) {
         Add_Function_Symbol(function.symbol, function.offset, function.size, strings, symbols);
         symbol_indices.push_back(function.symbol);
@@ -268,7 +369,7 @@ static bool Write_Object(const char *path, const std::vector<Function> &function
 
     std::vector<Elf64_Rela> relocations;
     for (const Direct_Call &call : code.calls) {
-        size_t index = 1;
+        size_t index = first_global;
         while (index < symbol_indices.size() && symbol_indices[index] != call.target)
             ++index;
         if (index == symbol_indices.size()) {
@@ -279,27 +380,52 @@ static bool Write_Object(const char *path, const std::vector<Function> &function
             ELF64_R_INFO(static_cast<Elf64_Xword>(index), R_IA_64_PCREL21B), 0});
     }
 
-    const size_t code_bytes = code.bundles.size() * sizeof(ISA_BUNDLE);
-    const size_t symbol_bytes = symbols.size() * sizeof(Elf64_Sym);
-    const size_t names_bytes = has_calls ? sizeof(section_names) : sizeof(section_names) - sizeof(".rela.text");
-    Elf64_Shdr sections[Section_Count] = {};
-    sections[Text] = {1, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0,
-                      sizeof(Elf64_Ehdr), code_bytes, 0, 0, 16, 0};
-    sections[Symbols] = {7, SHT_SYMTAB, 0, 0, sizeof(Elf64_Ehdr) + code_bytes,
-                         symbol_bytes, Strings, 1, 8, sizeof(Elf64_Sym)};
-    sections[Strings] = {15, SHT_STRTAB, 0, 0,
-                         sections[Symbols].sh_offset + symbol_bytes,
-                         strings.size(), 0, 0, 1, 0};
-    sections[Section_Names] = {23, SHT_STRTAB, 0, 0,
-                               sections[Strings].sh_offset + strings.size(),
-                               names_bytes, 0, 0, 1, 0};
-    const size_t names_end = sections[Section_Names].sh_offset + names_bytes;
-    const size_t padding = (8 - names_end % 8) % 8;
-    const size_t relocation_bytes = relocations.size() * sizeof(Elf64_Rela);
+    struct Section_Data {
+        const char *name;
+        const void *data;
+        size_t size;
+        Elf64_Word type;
+        Elf64_Xword flags;
+        size_t alignment;
+        Elf64_Word link;
+        Elf64_Word info;
+        size_t entry_size;
+    };
     const Elf64_Xword info_link = 0x40;  // SHF_INFO_LINK
-    if (has_calls) {
-        sections[Relocations] = {33, SHT_RELA, info_link, 0, names_end + padding,
-                                 relocation_bytes, Symbols, Text, 8, sizeof(Elf64_Rela)};
+    const Elf64_Xword link_order = 0x80; // SHF_LINK_ORDER
+    const Elf64_Word ia64_unwind = 0x70000001; // SHT_IA_64_UNWIND
+    std::string section_names(1, '\0');
+    const Section_Data contents[] = {
+        {},
+        {".text", code.bundles.data(), code.bundles.size() * sizeof(ISA_BUNDLE),
+         SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 16, 0, 0, 0},
+        {".symtab", symbols.data(), symbols.size() * sizeof(Elf64_Sym),
+         SHT_SYMTAB, 0, 8, Strings, Elf64_Word(first_global), sizeof(Elf64_Sym)},
+        {".strtab", strings.data(), strings.size(), SHT_STRTAB, 0, 1, 0, 0, 0},
+        {".shstrtab", nullptr, 0, SHT_STRTAB, 0, 1, 0, 0, 0},
+        {".rela.text", relocations.data(), relocations.size() * sizeof(Elf64_Rela),
+         SHT_RELA, info_link, 8, Symbols, Text, sizeof(Elf64_Rela)},
+        {".IA_64.unwind_info", unwind_info.data(), unwind_info.size(),
+         SHT_PROGBITS, SHF_ALLOC, 8, 0, 0, 0},
+        {".IA_64.unwind", unwind_table.data(), unwind_table.size() * sizeof(Elf64_Xword),
+         ia64_unwind, SHF_ALLOC | link_order, 8, Text, Text, 0},
+        {".rela.IA_64.unwind", unwind_relocations.data(), unwind_relocations.size() * sizeof(Elf64_Rela),
+         SHT_RELA, info_link, 8, Symbols, Unwind_Table, sizeof(Elf64_Rela)}
+    };
+
+    Elf64_Shdr sections[Section_Count] = {};
+    for (size_t i = 1; i < section_count; ++i) {
+        sections[i].sh_name = section_names.size();
+        section_names.append(contents[i].name, std::strlen(contents[i].name) + 1);
+    }
+    size_t position = sizeof(Elf64_Ehdr);
+    for (size_t i = 1; i < section_count; ++i) {
+        const Section_Data &data = contents[i];
+        position = (position + data.alignment - 1) & ~(data.alignment - 1);
+        const size_t size = i == Section_Names ? section_names.size() : data.size;
+        sections[i] = {sections[i].sh_name, data.type, data.flags, 0, position, size,
+                       data.link, data.info, data.alignment, data.entry_size};
+        position += size;
     }
 
     Elf64_Ehdr header = {};
@@ -315,9 +441,9 @@ static bool Write_Object(const char *path, const std::vector<Function> &function
     header.e_shentsize = sizeof(Elf64_Shdr);
     header.e_shnum = section_count;
     header.e_shstrndx = Section_Names;
-    header.e_shoff = names_end + padding + relocation_bytes;
+    header.e_shoff = (position + 7) & ~size_t(7);
 
-    const char zeros[8] = {};
+    const char zeros[16] = {};
 
     std::string temporary = std::string(path) + ".XXXXXX";
     const int fd = mkstemp(&temporary[0]);
@@ -329,15 +455,19 @@ static bool Write_Object(const char *path, const std::vector<Function> &function
         std::remove(temporary.c_str());
         return false;
     }
-    const bool written =
-        std::fwrite(&header, sizeof(header), 1, file) == 1 &&
-        std::fwrite(code.bundles.data(), 1, code_bytes, file) == code_bytes &&
-        std::fwrite(symbols.data(), 1, symbol_bytes, file) == symbol_bytes &&
-        std::fwrite(strings.data(), 1, strings.size(), file) == strings.size() &&
-        std::fwrite(section_names, 1, names_bytes, file) == names_bytes &&
-        std::fwrite(zeros, 1, padding, file) == padding &&
-        (!has_calls || std::fwrite(relocations.data(), 1, relocation_bytes, file) == relocation_bytes) &&
-        std::fwrite(sections, sizeof(Elf64_Shdr), section_count, file) == section_count;
+    bool written = std::fwrite(&header, sizeof(header), 1, file) == 1;
+    position = sizeof(header);
+    for (size_t i = 1; written && i < section_count; ++i) {
+        const Elf64_Shdr &section = sections[i];
+        const size_t padding = section.sh_offset - position;
+        const void *data = i == Section_Names ? section_names.data() : contents[i].data;
+        written = std::fwrite(zeros, 1, padding, file) == padding &&
+                  std::fwrite(data, 1, section.sh_size, file) == section.sh_size;
+        position = section.sh_offset + section.sh_size;
+    }
+    const size_t padding = header.e_shoff - position;
+    written = written && std::fwrite(zeros, 1, padding, file) == padding &&
+              std::fwrite(sections, sizeof(Elf64_Shdr), section_count, file) == section_count;
     const bool closed = std::fclose(file) == 0;
     if (written && closed && std::rename(temporary.c_str(), path) == 0)
         return true;
@@ -398,14 +528,15 @@ int main(int argc, char **argv)
         MEM_POOL_Push(MEM_pu_pool_ptr);
         Read_Local_Info(MEM_pu_nz_pool_ptr, pu);
         const size_t offset = code.bundles.size() * sizeof(ISA_BUNDLE);
-        const bool selected = Select_Function(PU_Info_tree_ptr(pu), ST_pu_type(function), code);
+        Caller_Frame frame = {};
+        const bool selected = Select_Function(PU_Info_tree_ptr(pu), ST_pu_type(function), code, frame);
         Free_Local_Info(pu);
         MEM_POOL_Pop(MEM_pu_pool_ptr);
         MEM_POOL_Pop(MEM_pu_nz_pool_ptr);
         if (!selected)
             return Unsupported();
         functions.push_back({ST_st_idx(function), offset,
-                             code.bundles.size() * sizeof(ISA_BUNDLE) - offset});
+                             code.bundles.size() * sizeof(ISA_BUNDLE) - offset, frame});
     }
 
     // An alias or other code symbol without a body cannot be emitted here.

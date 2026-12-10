@@ -258,7 +258,8 @@ functions returning a signed `long` parameter, a sum or difference of two
 parameters, or the result of a direct call with one or two signed `long`
 arguments forwarded from parameters. The caller reserves a 16-byte memory
 stack area and preserves its return address, global pointer, and register
-stack state. Frame unwind information is pending. The driver supports `-c`, relocatable linking with
+stack state. The backend emits IA-64 unwind metadata for these caller
+frames. The driver supports `-c`, relocatable linking with
 `-r`, and static executable linking with `-nostdlib` and a supplied startup
 object. General code generation, libc, dynamic linking, and runtime
 integration are pending.
@@ -275,6 +276,7 @@ cmake -S . -B build-ia64 -G Ninja \
     -DPATH64_ENABLE_FORTRAN=OFF
 cmake --build build-ia64 --target check-ia64-gcc-fe check-ia64-object check-ia64-link
 readelf -hls build-ia64/Xcompiler/ia64-link-check/sum-ia64
+readelf -u build-ia64/Xcompiler/ia64-link-check/split-call-ia64
 ```
 
 The link test calls the Path64-compiled `sum(19, 23)` from a small IA-64
