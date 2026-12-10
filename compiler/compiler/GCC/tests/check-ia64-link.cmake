@@ -27,7 +27,29 @@ run("${IA64_LD}" -m elf64_ia64 -r -o expected.o start.o sum.o)
 run("${CMAKE_COMMAND}" -E compare_files combined.o expected.o)
 run("${PATHCC}" -nostdlib combined.o -o combined-ia64)
 
-foreach(executable sum-ia64 combined-ia64)
+# Swap the arguments so a successful native run also checks their placement.
+set(callee "long difference(long a, long b) { return a - b; }\n")
+set(caller "long sum(long a, long b) { return difference(b, a); }\n")
+file(WRITE "${probe}/call.c" "${callee}${caller}")
+file(WRITE "${probe}/caller.c" "long difference(long, long);\n${caller}")
+file(WRITE "${probe}/callee.c" "${callee}")
+run("${PATHCC}" -O0 -nostdlib start.o call.c -o call-ia64)
+run("${PATHCC}" -O2 -c caller.c -o caller.o)
+run("${PATHCC}" -O2 -c callee.c -o callee.o)
+run("${PATHCC}" -nostdlib start.o caller.o callee.o -o split-call-ia64)
+
+# An alloc with sof=7 and sol=5 reserves 2 inputs, 3 locals and 2 outputs.
+# Check the independently decoded first bundle as well as the call relocation.
+file(READ "${probe}/caller.o" prologue OFFSET 64 LIMIT 16 HEX)
+if(NOT prologue STREQUAL "01101d0a800500000002000000000400")
+    message(FATAL_ERROR "The IA-64 caller has the wrong register-stack frame: ${prologue}")
+endif()
+file(STRINGS "${probe}/caller.o" relocation_section REGEX "^[.]rela[.]text$")
+if(NOT relocation_section)
+    message(FATAL_ERROR "The IA-64 caller did not emit a .rela.text section")
+endif()
+
+foreach(executable sum-ia64 combined-ia64 call-ia64 split-call-ia64)
     file(READ "${probe}/${executable}" ident LIMIT 7 HEX)
     file(READ "${probe}/${executable}" type_machine OFFSET 16 LIMIT 4 HEX)
     file(READ "${probe}/${executable}" entry OFFSET 24 LIMIT 8 HEX)

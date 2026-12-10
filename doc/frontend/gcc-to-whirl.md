@@ -62,10 +62,11 @@ build-ia64-gcc/Xcompiler/lib/ia64/cc142 -quiet -O0 -spinfile example.spin exampl
 build-ia64-gcc/Xcompiler/lib/ia64/wgen42 -fS,example.spin -fB,example.B
 ```
 
-The experimental IA-64 leaf backend reads `example.B` and emits an ELF64
-relocatable object for one externally visible function returning a signed
-`long` parameter or the sum or difference of two signed `long` parameters.
-It requires a little-endian build host.
+The experimental IA-64 backend reads `example.B` and emits an ELF64
+relocatable object for externally visible functions returning a signed
+`long` parameter, a sum or difference, or the result of a direct call
+with one or two forwarded signed `long` arguments. It requires a
+little-endian build host.
 
 ```sh
 cmake --build build-ia64-gcc --target check-ia64-object
@@ -83,8 +84,9 @@ build-ia64-gcc/Xcompiler/bin/pathcc -O2 -c example.c -o example.o
 
 The object check compares driver output byte for byte with direct phase
 invocation. With GNU IA-64 binutils, `check-ia64-link` verifies
-relocatable links and static executable links with a supplied startup
-object. General IA-64 code generation is pending.
+relocatable links, static executable links with a supplied startup
+object, and direct calls within and across object files. General IA-64
+code generation is pending.
 
 ## 1. GCC side: what gets translated, and when
 

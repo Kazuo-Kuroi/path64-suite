@@ -45,7 +45,7 @@ are x86-64 Linux and the work-in-progress IRIX n32 cross target.
 | --- | --- |
 | **x86-64 Linux** (`x86_64`) | Main native development and validation target. C and C++ compile, link and run through the GCC and experimental Clang front ends. |
 | **IRIX 6.5, MIPS n32** (`mips_32`) | Maintained cross port from Linux. Big-endian R10000/MIPS IV C code compiles and links against an IRIX sysroot. C++ and runtime integration remain incomplete; see below. |
-| **Linux IA-64 (Itanium)** | Experimental LP64 target. `pathcc` can compile simple leaf functions on signed `long` values and link freestanding ELF64 executables with GNU IA-64 binutils. See the [IA-64 smoke test](#experimental-linux-ia-64). |
+| **Linux IA-64 (Itanium)** | Experimental LP64 target. `pathcc` can compile simple signed-`long` functions and direct calls, and link freestanding ELF64 executables with GNU IA-64 binutils. See the [IA-64 smoke test](#experimental-linux-ia-64). |
 | **32-bit x86** (`x86_32`) | Backend emits i386 ELF objects. A complete multilib runtime/link/run configuration has not been validated in the current audit. |
 | **MIPS n64** (`mips_64`) | Backend and ABI code remain; ELF64 MIPS object generation has been checked. Full IRIX n64 runtime integration and execution remain open. |
 | **MIPS Linux** | Inherited SiCortex-era paths remain. No current end-to-end build/run validation. |
@@ -253,9 +253,12 @@ For library regression testing, see
 
 ### Experimental Linux IA-64
 
-The GCC 4.2 frontend and the Path64 leaf backend support C functions that
-return a signed `long` parameter or the sum or difference of two signed
-`long` parameters. The driver supports `-c`, relocatable linking with
+The GCC 4.2 frontend and the experimental Path64 backend support C
+functions returning a signed `long` parameter, a sum or difference of two
+parameters, or the result of a direct call with one or two signed `long`
+arguments forwarded from parameters. The caller reserves a 16-byte memory
+stack area and preserves its return address, global pointer, and register
+stack state. Frame unwind information is pending. The driver supports `-c`, relocatable linking with
 `-r`, and static executable linking with `-nostdlib` and a supplied startup
 object. General code generation, libc, dynamic linking, and runtime
 integration are pending.
@@ -280,6 +283,10 @@ Linux startup routine. On an IA-64 Linux machine, check the exit status.
 ```sh
 build-ia64/Xcompiler/ia64-link-check/sum-ia64
 echo "$?"  # expected: 42
+build-ia64/Xcompiler/ia64-link-check/call-ia64
+echo "$?"  # expected: 4, call between two C functions in one object
+build-ia64/Xcompiler/ia64-link-check/split-call-ia64
+echo "$?"  # expected: 4, call across two C objects
 ```
 
 Compilation and linking were verified on an x86-64 Linux host. Execution

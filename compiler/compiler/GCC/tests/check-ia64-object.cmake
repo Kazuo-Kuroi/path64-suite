@@ -75,7 +75,7 @@ make_whirl(product "long product(long a, long b) { return a * b; }" O2)
 file(REMOVE "${input_stem}.o")
 execute_process(COMMAND "${BACKEND}" "${input_stem}.B" "${input_stem}.o"
     RESULT_VARIABLE status ERROR_VARIABLE diagnostic)
-if(NOT status STREQUAL "2" OR NOT diagnostic MATCHES "expected one externally visible"
+if(NOT status STREQUAL "2" OR NOT diagnostic MATCHES "unsupported WHIRL"
    OR EXISTS "${input_stem}.o")
     message(FATAL_ERROR "Unsupported WHIRL produced an unexpected result (${status}): ${diagnostic}")
 endif()
@@ -107,7 +107,7 @@ set(rejected "${probe_dir}/rejected.o")
 file(REMOVE "${rejected}")
 execute_process(COMMAND "${PATHCC}" -c "${input_stem}.c" -o "${rejected}"
     RESULT_VARIABLE status ERROR_VARIABLE diagnostic)
-if(status STREQUAL "0" OR NOT diagnostic MATCHES "expected one externally visible"
+if(status STREQUAL "0" OR NOT diagnostic MATCHES "unsupported WHIRL"
    OR EXISTS "${rejected}")
     message(FATAL_ERROR "pathcc failed to reject unsupported WHIRL (${status}): ${diagnostic}")
 endif()

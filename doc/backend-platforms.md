@@ -97,8 +97,9 @@ shared compiler globals.
 The experimental GCC 4.2 frontend translates C and C++ gspin to IA-64
 WHIRL with `wgen42`. The debug-stage `ir_b2a` reads that WHIRL with the
 shared backend reader. The experimental `ia64-leaf-be` selects integer
-instructions for single-return leaf functions and writes one MIB bundle
-in a relocatable ELF64 object. General instruction selection,
+instructions for scalar leaf functions and direct calls with forwarded
+arguments. It emits register and memory stack frames for callers and
+`R_IA_64_PCREL21B` relocations in ELF64 objects. General instruction selection,
 and register allocation are pending. The experimental Path64 driver
 supports `-c`, relocatable links with `-r`, and freestanding static
 executable links with `-nostdlib` and a supplied startup object.
