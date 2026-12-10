@@ -62,8 +62,17 @@ build-ia64-gcc/Xcompiler/lib/ia64/cc142 -quiet -O0 -spinfile example.spin exampl
 build-ia64-gcc/Xcompiler/lib/ia64/wgen42 -fS,example.spin -fB,example.B
 ```
 
-The Path64 driver and IA-64 backend are still pending. Direct invocation
-of `cc142` without `-spinfile` can emit assembly using GCC's own backend.
+The experimental IA-64 leaf backend reads `example.B` and emits an ELF64
+relocatable object for one externally visible function returning a signed
+`long` parameter or the sum or difference of two signed `long` parameters.
+It requires a little-endian build host.
+
+```sh
+cmake --build build-ia64-gcc --target check-ia64-object
+build-ia64-gcc/Xcompiler/lib/ia64/ia64-leaf-be example.B example.o
+```
+
+The Path64 driver and general IA-64 code generation are still pending.
 
 ## 1. GCC side: what gets translated, and when
 

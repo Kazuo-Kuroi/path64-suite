@@ -175,7 +175,7 @@ add_custom_target(path64-stage ALL true)
 
 check_directory(PATH64_COMPILER_SOURCE "path64 compiler"
                 "${CMAKE_CURRENT_SOURCE_DIR}/compiler/compiler")
-option(PATH64_BUILD_IA64_GCC_FE "Build only the experimental IA-64 GCC 4.2 frontend" OFF)
+option(PATH64_BUILD_IA64_GCC_FE "Build the experimental IA-64 GCC 4.2 frontend and leaf backend" OFF)
 add_subdirectory(${PATH64_COMPILER_SOURCE} ${CMAKE_CURRENT_BINARY_DIR}/Xcompiler)
 if(PATH64_BUILD_IA64_GCC_FE)
     return()

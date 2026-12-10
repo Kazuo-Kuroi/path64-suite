@@ -68,6 +68,17 @@ ADD_DEFINITIONS(-DIR_TOOLS
 
 set_property(SOURCE ${IR_COMMON_SRCS} PROPERTY COMPILE_DEFINITIONS __MIPS_AND_IA64_ELF_H;MONGOOSE_BE)
 
+if(PATH64_BUILD_IA64_GCC_FE)
+    include_directories(../common/targ_info/access)
+    path64_set_multiarch_sources(ia64_leaf_be_sources COMMON
+        ../be/be/ia64/leaf_backend.cxx ${IR_COMMON_SRCS})
+    path64_add_multiarch_executable(ia64-leaf-be ia64_leaf_be_sources)
+    path64_multiarch_link_multiarch_libraries(ia64-leaf-be comutil targinfo)
+    path64_multiarch_link_libraries(ia64-leaf-be erdesc m)
+    path64_set_multiarch_property(ia64-leaf-be COMPILE_FLAGS
+        "-I${CMAKE_CURRENT_SOURCE_DIR}/../common/com/@ARCH@ -I${PATHSCALE_BINARY_DIR}/common/targ_info/@ARCH@")
+endif()
+
 IF(CMAKE_BUILD_TYPE STREQUAL "Debug")
 
 path64_set_multiarch_sources(ir_b2a_sources COMMON ${IR_B2A_SRCS} ${IR_COMMON_SRCS})

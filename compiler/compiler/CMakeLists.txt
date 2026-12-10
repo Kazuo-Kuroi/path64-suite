@@ -387,6 +387,13 @@ if(PATH64_BUILD_IA64_GCC_FE)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/GCC/tests/check-ia64-spin.cmake"
         DEPENDS ${ia64_frontends}
         VERBATIM)
+    add_custom_target(check-ia64-object
+        COMMAND ${CMAKE_COMMAND} "-DC_FRONTEND=$<TARGET_FILE:cc142-ia64>"
+            "-DWGEN=$<TARGET_FILE:wgen42-ia64>"
+            "-DBACKEND=$<TARGET_FILE:ia64-leaf-be-ia64>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/GCC/tests/check-ia64-object.cmake"
+        DEPENDS cc142-ia64 wgen42-ia64 ia64-leaf-be-ia64
+        VERBATIM)
     return()
 endif()
 
