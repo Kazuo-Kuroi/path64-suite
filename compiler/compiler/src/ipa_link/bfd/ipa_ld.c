@@ -49,9 +49,7 @@
 #include <sys/stat.h>		/* for chmod(2) */
 #include <sys/mman.h>		/* for mmap(2) */
 #include <fcntl.h>		/* for open(2) */
-#ifndef __sun
-#include <sys/dir.h>		/* for opendir(2), readdir, closedir */
-#endif
+#include <dirent.h>
 #include <sys/wait.h>		/* for waitpid(2) */
 #if HAVE_ALLOCA_H
 #include <alloca.h>		/* for alloca(3) */
@@ -450,11 +448,7 @@ create_tmpdir ( int tracing )
 	if ( errno == EEXIST && fixedname ) {
 	    /* We have an old instance of this directory -- clear it out: */
 	    DIR *dirp;
-#ifndef __sun
-	    struct direct *entryp;
-#else
 	    struct dirent *entryp;
-#endif
 	    char *prefix;
 
 	    dirp = opendir ( tmpdir );
