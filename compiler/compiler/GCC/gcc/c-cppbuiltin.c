@@ -401,6 +401,16 @@ c_cpp_builtins (cpp_reader *pfile)
   /* For stddef.h.  They require macros defined in c-common.c.  */
   c_stddef_cpp_builtins ();
 
+  /* Modern system headers use the sizes of the target ABI types.  */
+  builtin_define_with_int_value ("__SIZEOF_LONG__",
+                                 int_size_in_bytes (long_integer_type_node));
+  builtin_define_with_int_value ("__SIZEOF_POINTER__",
+                                 POINTER_SIZE / BITS_PER_UNIT);
+  builtin_define_with_int_value ("__SIZEOF_SIZE_T__",
+                                 int_size_in_bytes (size_type_node));
+  builtin_define_with_int_value ("__SIZEOF_PTRDIFF_T__",
+                                 int_size_in_bytes (ptrdiff_type_node));
+
   if (c_dialect_cxx ())
     {
       if (flag_weak && SUPPORTS_ONE_ONLY)

@@ -58,6 +58,14 @@ foreach(src ${SRCS_x86_64})
     endif()
 endforeach()
 
+# FreeBSD's complex.h uses language features newer than the bootstrap frontend.
+if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+    foreach(src divsc3.c divdc3.c divxc3.c mulsc3.c muldc3.c mulxc3.c)
+        set_source_files_properties("${PATH64_COMPILER_RT_SOURCE}/lib/${src}"
+            PROPERTIES PATH64_USE_SYSTEM_COMPILER TRUE)
+    endforeach()
+endif()
+
 SET( PPC_Functions
  divtc3.c fixtfdi.c fixunstfdi.c floatditf.c floatunditf.c
  gcc_qadd.c gcc_qdiv.c gcc_qmul.c gcc_qsub.c multc3.c

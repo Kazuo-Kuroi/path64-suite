@@ -150,7 +150,7 @@
 // #define _RWSTD_NO_FWRITE
 // #define _RWSTD_NO_GETC
 // #define _RWSTD_NO_GETCHAR
-// #define _RWSTD_NO_GETS
+#define _RWSTD_NO_GETS
 // #define _RWSTD_NO_PERROR
 // #define _RWSTD_NO_PRINTF
 // #define _RWSTD_NO_PUTC

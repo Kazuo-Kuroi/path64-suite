@@ -49,7 +49,7 @@ are x86-64 Linux and the work-in-progress IRIX n32 cross target.
 | **32-bit x86** (`x86_32`) | Backend emits i386 ELF objects. A complete multilib runtime/link/run configuration has not been validated in the current audit. |
 | **MIPS n64** (`mips_64`) | Backend and ABI code remain; ELF64 MIPS object generation has been checked. Full IRIX n64 runtime integration and execution remain open. |
 | **MIPS Linux** | Inherited SiCortex-era paths remain. No current end-to-end build/run validation. |
-| **FreeBSD 15.1 amd64** | Native C and C++ compiler stages build. Both drivers can link against the FreeBSD base runtime with explicit startup objects and libraries. See the [FreeBSD build](#x86-64-freebsd). |
+| **FreeBSD 15.1 amd64** | The native C and C++ compilers and bundled runtime build. Both drivers link and run programs with their default libraries. See the [FreeBSD build](#x86-64-freebsd). |
 | **Solaris/OpenSolaris and other Unix references** | Historical build, driver or runtime branches remain. They are not currently validated suite configurations. |
 
 Windows and Darwin/macOS backend support was removed because it is outside
@@ -297,8 +297,8 @@ on IA-64 hardware remains to be verified.
 
 ### x86-64 FreeBSD
 
-The native `compiler-stage-CXX` build was verified on FreeBSD 15.1 amd64
-with base Clang 19 for C, GCC 14 for C++, CMake 3.31, Ninja, and GNU
+The native `compiler-stage-libs-CXX` build, including the bundled C and C++ runtime, was
+verified on FreeBSD 15.1 amd64 with base Clang 19 for C, GCC 14 for C++, CMake 3.31, Ninja, and GNU
 binutils 2.44. The compiler sources use GNU libstdc++ headers such as
 `ext/slist`.
 
@@ -307,35 +307,28 @@ cmake -S . -B build-freebsd -G Ninja \
     -DCMAKE_BUILD_TYPE=Debug -DPATH64_ENABLE_TARGETS=x86_64 \
     -DCMAKE_C_COMPILER=/usr/bin/cc -DCMAKE_CXX_COMPILER=/usr/local/bin/g++14 \
     -DPATH64_GCC_EXECUTABLE=/usr/bin/cc -DPSC_BINUTILS_DIR=/usr/local/bin \
-    -DPATH64_BUILD_STDCXX=OFF -DPATH64_ENABLE_PATHAS=OFF \
+    -DPATH64_BUILD_STDCXX=ON -DPATH64_ENABLE_PATHAS=OFF \
     -DPATH64_ENABLE_FORTRAN=OFF -DPATH64_ENABLE_MATHLIBS=OFF \
     -DPATH64_ENABLE_OPENMP=OFF -DPATH64_ENABLE_PROFILING=OFF \
     -DPATH64_ENABLE_TESTING=OFF
-cmake --build build-freebsd --target compiler-stage-CXX --parallel 4
+cmake --build build-freebsd --target compiler-stage-libs-CXX --parallel 4
 ```
 
-Adjust the GCC and binutils paths for your installation. Both drivers
-compiled, linked, and ran small programs with the FreeBSD base runtime
-supplied explicitly. The example uses `hello.c` and `hello.cc`, each with
-a `main` function.
+Adjust the GCC and binutils paths for your installation. If `/tmp` has
+limited space, set `TMPDIR` to a writable directory with more space before
+building. For `hello.c` and `hello.cc` that each define `main`, the staged
+drivers compile and link with their default startup objects and libraries.
 
 ```sh
 driver=build-freebsd/Xcompiler/bin
-"$driver/pathcc" -nostdlib -O2 -Wl,--dynamic-linker,/libexec/ld-elf.so.1 \
-    /usr/lib/crt1.o /usr/lib/crti.o /usr/lib/crtbegin.o hello.c \
-    -lm -lgcc -lgcc_s -lc /usr/lib/crtend.o /usr/lib/crtn.o -o hello-c
-"$driver/pathCC" -nostdlib -O2 -Wl,--dynamic-linker,/libexec/ld-elf.so.1 \
-    /usr/lib/crt1.o /usr/lib/crti.o /usr/lib/crtbegin.o hello.cc \
-    -lc++ -lm -lgcc -lgcc_s -lc /usr/lib/crtend.o /usr/lib/crtn.o -o hello-cxx
+"$driver/pathcc" -O2 hello.c -o hello-c
+"$driver/pathCC" -O2 hello.cc -o hello-cxx
 ./hello-c
 ./hello-cxx
 ```
 
-For separate compilation, `pathcc -c` and `pathCC -c` also produced objects
-that linked and ran with FreeBSD's `cc` and `c++`. Default Path64 linking
-requires bundled runtime libraries. The runtime build on FreeBSD 15.1
-stopped in compiler-rt because the legacy frontend did not supply size
-macros required by the system headers.
+The C probe used `stdio.h` and `puts`. The C++ probe used `std::string`,
+`std::cout`, and a caught `std::runtime_error`.
 
 ### x86-64 NetBSD
 

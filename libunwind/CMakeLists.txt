@@ -61,6 +61,9 @@ elseif(CMAKE_SYSTEM_NAME MATCHES "SunOS")
     set(libunwind_sources_host_os os-solaris.c)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
     set(libunwind_sources_host_os os-freebsd.c)
+    # FreeBSD's process headers use C11 static assertions.
+    set_source_files_properties("${PATH64_LIBUNWIND_SOURCE}/src/os-freebsd.c"
+        PROPERTIES PATH64_USE_SYSTEM_COMPILER TRUE)
 endif()
 list(APPEND libunwind_sources_common ${libunwind_sources_host_os})
 
