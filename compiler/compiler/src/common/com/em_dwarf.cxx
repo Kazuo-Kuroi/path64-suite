@@ -311,7 +311,7 @@ Em_Dwarf_Begin (BOOL is_64bit, BOOL dwarf_trace, BOOL is_cplus,
 	    Set_ST_is_initialized (pic_personality_st);
             ST_ATTR_IDX st_attr_idx;
             ST_ATTR&    st_attr = New_ST_ATTR (GLOBAL_SYMTAB, st_attr_idx);
-            ST_ATTR_Init (st_attr, ST_st_idx (pic_personality_st), ST_ATTR_SECTION_NAME, Save_Str (".gnu.linkonce.d.DW.ref.__gxx_personality_v0"));
+            ST_ATTR_Init (st_attr, ST_st_idx (pic_personality_st), ST_ATTR_SECTION_NAME, Save_Str (PIC_EH_REF_SECTION_PREFIX "DW.ref.__gxx_personality_v0"));
 
 	    ST * personality_st = New_ST (GLOBAL_SYMTAB);
 	    ST_Init (personality_st, Save_Str("__gxx_personality_v0"), CLASS_VAR, SCLASS_EXTERN, EXPORT_PREEMPTIBLE, MTYPE_TO_TY_array[MTYPE_U8]);

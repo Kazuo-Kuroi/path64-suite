@@ -835,6 +835,8 @@ I-xall	;		FTN	ffe	self
 	"Variables declared in a for-init loop are constrained to that scope"
 -fno-for-scope	;	CC	cfe	self
 	"Variables declared in a for-init loop extend to the enclosing scope"
+"-fuse-ld=%s"	set_linker(optargs);	ALL	NONE	""
+	"Link with the named linker: bfd, mold or illumos"
 -fuse-cxa-atexit	;	CC	cfe	self
 	"Register static destructors with __cxa_atexit instead of atexit"
 -fno-use-cxa-atexit	;	CC	cfe	self

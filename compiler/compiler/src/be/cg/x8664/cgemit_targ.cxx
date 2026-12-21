@@ -79,6 +79,7 @@
 #include "bb.h"
 #include "cgemit.h"
 #include "cgemit_targ.h"
+#include "em_dwarf.h"
 #include "cgtarget.h"
 #include "data_layout.h"
 #include "op.h"
@@ -189,6 +190,17 @@ CGEMIT_Prn_Scn_In_Asm (ST *st, ST *cur_section)
 			(cur_section != NULL) ? ST_name(cur_section) : NULL);
 }
 
+BOOL
+CGEMIT_Prn_Section_Group (FILE *asm_file, const char *scn_name)
+{
+  const char *prefix = PIC_EH_REF_SECTION_PREFIX "DW.ref.";
+  if (strncmp(scn_name, prefix, strlen(prefix)) != 0)
+    return FALSE;
+  fprintf (asm_file, ", \"awG\",@progbits,%s,comdat",
+	   scn_name + strlen(PIC_EH_REF_SECTION_PREFIX));
+  return TRUE;
+}
+
 void
 CGEMIT_Prn_Scn_In_Asm (FILE       *asm_file,
 		       const char *scn_name,
@@ -246,7 +258,8 @@ CGEMIT_Prn_Scn_In_Asm (FILE       *asm_file,
 	printed = TRUE;
       }
     }
-    if (! CG_emit_non_gas_syntax) {
+    if (! CG_emit_non_gas_syntax &&
+	! CGEMIT_Prn_Section_Group(asm_file, scn_name)) {
       if ((scn_flags & SHF_WRITE) &&
           !(scn_name && !strncmp(scn_name,".gnu.linkonce.r.",16)))
         *p++ = 'w';

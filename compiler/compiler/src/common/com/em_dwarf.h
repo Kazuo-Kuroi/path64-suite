@@ -116,4 +116,11 @@ extern void Em_Dwarf_End_Text_Region_Semi_Symbolic (pSCNINFO,
 }
 #endif
 
+#ifdef TARG_X8664
+/* Pointers to personality routines and typeinfo that PIC exception tables
+   use, each in its own COMDAT group. mold discards the older link-once
+   section .gnu.linkonce.d.DW.ref.__gxx_personality_v0. */
+#define PIC_EH_REF_SECTION_PREFIX ".data.rel.local."
+#endif
+
 #endif /* em_dwarf_INCLUDED */

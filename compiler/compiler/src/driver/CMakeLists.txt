@@ -222,6 +222,7 @@ set(PATHSCALE_DRIVER_SRCS ${PATHSCALE_COMMON_DRIVER_SRCS}
                           "special_options.c"
                           "targets.c"
                           "license.c"
+                          "linkers.c"
                           ${CMAKE_CURRENT_BINARY_DIR}/version_hg.c
                           ${PATHSCALE_DRIVER_GENERATED_SRCS}
    )

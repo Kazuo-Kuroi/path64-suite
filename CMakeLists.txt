@@ -43,6 +43,19 @@ option(PATH64_ENABLE_PATHOPT2 "Enables 'PATHOPT2'" OFF)
 option(PATH64_ENABLE_PATHAS "Enables PathAS" ON)
 option(PATH64_ENABLE_DEFAULT_PATHAS "Enables PathAS by default" ON)
 
+# Linkers selected with -fuse-ld=. A *_SOURCE (directory or tarball) builds
+# the linker along with the compiler; PATH64_MOLD and PATH64_ILLUMOS_LD name
+# existing programs instead.
+set(PATH64_MOLD_SOURCE "" CACHE PATH "mold 2.x source to build and stage")
+set(PATH64_ILLUMOS_LD_SOURCE "" CACHE PATH "illumos-ld source to build and stage")
+set(PATH64_MOLD "" CACHE FILEPATH "mold program for -fuse-ld=mold")
+set(PATH64_ILLUMOS_LD "" CACHE FILEPATH "Linker program for -fuse-ld=illumos")
+set(PATH64_DEFAULT_LINKER "" CACHE STRING
+    "Linker used without -fuse-ld=: bfd, mold, illumos, or empty for plain ld")
+if(NOT "${PATH64_DEFAULT_LINKER}" MATCHES "^(bfd|mold|illumos)?$")
+    message(FATAL_ERROR "PATH64_DEFAULT_LINKER must be bfd, mold, illumos or empty")
+endif()
+
 # The sources predate C11/C++11. Modern GCC and Clang default to C17 and
 # C++17 and turn several legacy constructs into hard errors, so pin the
 # host build to the dialects the code was written for. This only affects
@@ -179,6 +192,10 @@ option(PATH64_BUILD_IA64_GCC_FE "Build the experimental IA-64 GCC 4.2 frontend a
 add_subdirectory(${PATH64_COMPILER_SOURCE} ${CMAKE_CURRENT_BINARY_DIR}/Xcompiler)
 if(PATH64_BUILD_IA64_GCC_FE)
     return()
+endif()
+
+if(PATH64_MOLD_SOURCE OR PATH64_ILLUMOS_LD_SOURCE)
+    add_subdirectory(linkers)
 endif()
 
 # Including multitarget stuff from compiler sources

@@ -65,6 +65,7 @@
 #include "run.h"
 #include "profile_type.h" /* for enum PROFILE_TYPE */
 #include "targets.h"
+#include "linkers.h"
 
 /* keep list of previous toggled option names, to give better messages */
 typedef struct toggle_name_struct {

@@ -64,6 +64,11 @@ CGEMIT_Prn_Scn_In_Asm (FILE       *asm_file,
 		       Elf64_Xword scn_entsize,
 		       Elf64_Word  scn_align,
 		       const char *cur_scn_name);
+#ifdef TARG_X8664
+// Print the flags and COMDAT group of a section, if it is in a group.
+extern BOOL
+CGEMIT_Prn_Section_Group (FILE *asm_file, const char *scn_name);
+#endif
 extern void
 CGEMIT_Prn_Line_Dir_In_Asm (USRCPOS usrcpos);
 extern void

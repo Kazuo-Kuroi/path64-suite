@@ -252,6 +252,48 @@ emission; it does not use LLVM's machine-code generator.
 For library regression testing, see
 [the C++ test instructions](compiler/stdcxx/tests/cxx11/README).
 
+### Alternative linkers
+
+On x86, `-fuse-ld=` selects the linker for a program. The driver otherwise
+runs the binutils `ld`.
+
+| Option | Linker |
+| --- | --- |
+| `-fuse-ld=bfd` | `ld.bfd` from GNU binutils |
+| `-fuse-ld=mold` | [mold](https://github.com/rui314/mold), tested with 2.42.1 |
+| `-fuse-ld=illumos` | the illumos link-editor, from the `illumos-ld` port |
+
+Neither mold nor illumos-ld is part of this tree. To build one with the host
+compiler and stage it as `bin/ld.mold` or `bin/ld.illumos`, give CMake its
+source as a directory or a tarball:
+
+```sh
+cmake . -DPATH64_MOLD_SOURCE=/path/to/mold-2.42.1.tgz \
+    -DPATH64_ILLUMOS_LD_SOURCE=/path/to/illumos-ld
+```
+
+mold needs a host compiler with C++20; its other dependencies are bundled.
+To use an existing program instead, set `PATH64_MOLD` or `PATH64_ILLUMOS_LD`.
+Environment variables of the same names override the program at run time.
+`PATH64_DEFAULT_LINKER` (`bfd`, `mold` or `illumos`) changes the linker that
+x86 links use without `-fuse-ld=`.
+
+`ninja check-linkers` links and runs C and C++ programs with `ld.bfd` and each
+linker built this way. It needs x86-64 Linux with glibc.
+
+Limits:
+
+- `-ipa` always links with the binutils linker, and MIPS and IA-64 targets do
+  not support mold or illumos-ld.
+- The driver translates the common GNU ld options for illumos-ld and passes on
+  the rest. `-Wl,` options that it does not know must be illumos ones. GNU ld
+  scripts are read only where they stand for a library, as glibc's `libc.so`.
+- illumos-ld cannot link against glibc's static `libc.a`. As imported, it also
+  makes C++ programs and shared libraries that glibc cannot run, because of
+  its handling of indirect functions, `.eh_frame_hdr` and the ELF OS ABI.
+  Plain C programs work unless they take the address of an indirect function
+  such as `strcmp`.
+
 ### Experimental Linux IA-64
 
 The GCC 4.2 frontend and the experimental Path64 backend support C

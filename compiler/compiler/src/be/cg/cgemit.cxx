@@ -5389,7 +5389,11 @@ Emit_PIC_version (ST * st, Elf64_Word scn_ofst)
     Set_ST_is_initialized (pic_st);
     ST_ATTR_IDX st_attr_idx;
     ST_ATTR&    st_attr = New_ST_ATTR (GLOBAL_SYMTAB, st_attr_idx);
+#ifdef TARG_X8664
+    ST_ATTR_Init (st_attr, ST_st_idx (pic_st), ST_ATTR_SECTION_NAME, Save_Str2 (PIC_EH_REF_SECTION_PREFIX, ST_name (pic_st)));
+#else
     ST_ATTR_Init (st_attr, ST_st_idx (pic_st), ST_ATTR_SECTION_NAME, Save_Str2 (".gnu.linkonce.d.", ST_name (pic_st)));
+#endif
                                                                                 
     INITV_IDX iv = New_INITV();
     INITV_Init_Symoff (iv, st, 0, 1);
@@ -5800,6 +5804,18 @@ Generate_Exception_Table_Header (INT scn_idx, Elf64_Xword scn_ofst, LABEL_IDX *l
 }
 #endif // KEY
 
+/* Select a section that has already been declared. Its COMDAT group has to
+   be named again: GNU as otherwise starts another section. */
+static void
+Reselect_Section (ST *section)
+{
+  fprintf (Asm_File, "\t%s %s", AS_SECTION, ST_name(section));
+#ifdef TARG_X8664
+  CGEMIT_Prn_Section_Group (Asm_File, ST_name(section));
+#endif
+  fputc ('\n', Asm_File);
+}
+
 /* change to a new section and new origin */
 static void
 Change_Section_Origin (ST *base, INT64 ofst)
@@ -5807,9 +5823,8 @@ Change_Section_Origin (ST *base, INT64 ofst)
 	if (Assembly) {
 		if (base != cur_section) {
 			/* switch to new section. */
-			fprintf ( Asm_File, "\n\t%s %s\n", AS_SECTION,
-			ST_name(base)
-			);
+			fputc ('\n', Asm_File);
+			Reselect_Section (base);
 		}
 #if !defined(TARG_MIPS) && !defined(TARG_MVP)
 #ifdef TARG_X8664
@@ -7574,7 +7589,7 @@ EMT_End_File( void )
   for (i = 1; i <= last_scn; i++) {
       sym = em_scn[i].sym;
       if (Assembly) {
-	fprintf (Asm_File, "\t%s %s\n", AS_SECTION, ST_name(sym));
+	Reselect_Section (sym);
 #ifdef KEY
 	fprintf (Asm_File, "\t%s\t%d\n", AS_ALIGN, STB_align(sym));
 #else

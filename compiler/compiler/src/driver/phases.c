@@ -73,6 +73,7 @@
 #include "opt_actions.h"
 #include "get_options.h"
 #include "targets.h"
+#include "linkers.h"
 
 #if HAVE_ALLOCA_H
 #include <alloca.h>
@@ -3372,10 +3373,9 @@ run_ld (void)
 //	      init_stdc_plus_plus_path();
 //	    }
 	}
-    ldpath = get_full_phase_name(ldphase);
-
-    if ( ldphase != P_ipa_link )
-        ldpath = PSC_BINUTILS_DIR "/" CROSS_PFX "ld";
+    ldpath = get_linker_path();
+    if (ldpath == NULL)
+        return;
 
 	/* for ld, we first have options, then files, then objects,
 	 * where objects includes object-specific options */
@@ -3404,6 +3404,7 @@ run_ld (void)
 
 	add_final_ld_args (args);
 	postprocess_ld_args (args, ldphase);
+	adapt_linker_args (args);
 
 	run_phase (ldphase, ldpath, args);
 }
