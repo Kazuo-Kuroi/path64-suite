@@ -80,4 +80,5 @@ add_custom_target(check-linkers
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check-linkers.sh"
             "${PATH64_STAGE_DIR}/bin" ${linkers_to_check}
     USES_TERMINAL)
-add_dependencies(check-linkers path64-stage)
+add_dependencies(check-linkers path64-stage compiler-stage-CXX
+    compiler-stage-libs-CXX)

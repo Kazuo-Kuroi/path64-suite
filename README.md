@@ -288,11 +288,9 @@ Limits:
 - The driver translates the common GNU ld options for illumos-ld and passes on
   the rest. `-Wl,` options that it does not know must be illumos ones. GNU ld
   scripts are read only where they stand for a library, as glibc's `libc.so`.
-- illumos-ld cannot link against glibc's static `libc.a`. As imported, it also
-  makes C++ programs and shared libraries that glibc cannot run, because of
-  its handling of indirect functions, `.eh_frame_hdr` and the ELF OS ABI.
-  Plain C programs work unless they take the address of an indirect function
-  such as `strcmp`.
+- For Linux, illumos-ld must have the `-z noosabi` option, which the driver
+  passes, and the glibc fixes that came with it. It cannot link against
+  glibc's static `libc.a`.
 
 ### Experimental Linux IA-64
 

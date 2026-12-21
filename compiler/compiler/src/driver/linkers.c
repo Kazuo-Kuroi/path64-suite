@@ -551,9 +551,14 @@ adapt_illumos_args (string_list_t *args)
         add_arg(options, "-L%s", value);
     }
 
-    /* glibc's loader needs DT_VERSYM, which this linker does not write. */
-    if (strcmp(target_os(), "linux") == 0)
+    /*
+     * glibc's loader needs DT_VERSYM, which this linker does not write, and
+     * refuses shared objects that are marked as Solaris ones.
+     */
+    if (strcmp(target_os(), "linux") == 0) {
         add_z(options, "noversion");
+        add_z(options, "noosabi");
+    }
 
     FOREACH_STRING(p, args) {
         const char *arg = p->name;
