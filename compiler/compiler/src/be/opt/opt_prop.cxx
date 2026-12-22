@@ -2123,6 +2123,12 @@ COPYPROP::Copy_propagate(BB_NODE *bb)
     INT32 linenum = Srcpos_To_Line(stmt->Linenum());	// for debugging
     Copy_propagate_stmt(stmt, bb);
     if (OPERATOR_is_scalar_store (stmt->Opr())) {
+      // Uses are replaced only if the identity assignment is removable now.
+      // Fixing zero versions later in this pass can clear Has_zver, so
+      // record the decision to keep DCE consistent with it.
+      stmt->Reset_identity_kept();
+      if (stmt->Has_zver())
+	stmt->Set_identity_kept();
       if (stmt->Is_identity_assignment_removable() && WOPT_Enable_DCE) 
 	Fix_identity_assignment(stmt);  // repair zero version chi operands
       CODEREP *lhs = stmt->Lhs();

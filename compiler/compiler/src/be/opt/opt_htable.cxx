@@ -5250,6 +5250,11 @@ STMTREP::Is_identity_assignment_removable() const
   if (Has_zver())
     return FALSE;
 
+  // Copy propagation left the uses of this statement's chi results alone,
+  // because it defined a zero version then.
+  if (Identity_kept())
+    return FALSE;
+
   // statements of form i = i are not required (unless volatile)
   //  (even it stores a dedicated register)
   if (rhs->Kind()==CK_VAR && rhs->Aux_id()==lhs->Aux_id() &&

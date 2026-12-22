@@ -1687,7 +1687,10 @@ private:
     SRF_SIZE_VISITED    = 0x10000,// Used by No_truncation_by_value_size
     SRF_IPHI_INSERTED   = 0x20000,// during SSU construction, this store stmt
 				  // has caused iphi's to be inserted
-    // All 18 flag bits currently used; if you need another one,
+    SRF_IDENTITY_KEPT   = 0x40000,// copy propagation did not treat this
+				  // i = i as removable, so DCE must not
+				  // remove it
+    // All 19 flag bits currently used; if you need another one,
     // reduce the _unused field by one bit and increase the _flags
     // field.
   };
@@ -1754,7 +1757,7 @@ private:
     IDX_32    _bitpos;        // PRE bit-position
     IDX_32    _stmt_id;	      // new PRE stmt id
   } _u5;
-  UINT        _flags : 18;       // field to hold various bit-flags
+  UINT        _flags : 19;       // field to hold various bit-flags
   UINT        _proj_op_uses : 2; // number of uses of the unique
 				 // projectible operation on the RHS
 				 // of STID.
@@ -1762,9 +1765,9 @@ private:
   UINT32      _str_red_num: 4;  // for IV update stmts, # of induction exprs
   				// injured by it during EPRE
   UINT32      _asm_stmt_flags:3;  // the ASM_STMT flags
-  UINT        _unused : 5;      // allocate new flag bits from here.
+  UINT        _unused : 4;      // allocate new flag bits from here.
 #else
-  UINT        _unused : 12;      // allocate new flag bits from here.
+  UINT        _unused : 11;      // allocate new flag bits from here.
 #endif
 
   // initializer to be called by all constructors
@@ -1896,6 +1899,10 @@ public:
   BOOL      Is_identity_asgn(void) const { return _flags & SRF_IDENTITY_ASGN; }
   void      Set_identity_asgn(void)      { _flags |= SRF_IDENTITY_ASGN; }
   void      Reset_identity_asgn(void)    { _flags &= ~SRF_IDENTITY_ASGN; }
+
+  BOOL      Identity_kept(void) const    { return _flags & SRF_IDENTITY_KEPT; }
+  void      Set_identity_kept(void)      { _flags |= SRF_IDENTITY_KEPT; }
+  void      Reset_identity_kept(void)    { _flags &= ~SRF_IDENTITY_KEPT; }
 
   // is this statement anticipated locally
   BOOL      Antloc(void) const          { return _flags & SRF_ANTLOC; }
