@@ -5213,7 +5213,11 @@ static simpnode  SIMPNODE_ConstantFold2(OPCODE opc, simpnode  k0, simpnode  k1)
    	   //		x + 0xfffffffe for U4ADD and I8INTCONST
    if (TCON_ty(c0) == TCON_ty(c1) && MTYPE_byte_size(TCON_ty(c0)) == 8 &&
        MTYPE_is_integral(TCON_ty(c0)) && OPCODE_desc(opc) == MTYPE_V &&
-       OPCODE_operator(opc) != OPR_DIV)
+       // The operands' signedness need not match that of the operation, so
+       // keep the type of the operations whose result depends on it.
+       OPCODE_operator(opc) != OPR_DIV && OPCODE_operator(opc) != OPR_REM &&
+       OPCODE_operator(opc) != OPR_MOD && OPCODE_operator(opc) != OPR_MAX &&
+       OPCODE_operator(opc) != OPR_MIN)
      opc = OPCODE_make_op(OPCODE_operator(opc), TCON_ty(c0), MTYPE_V);
 #endif
 #ifdef TARG_X8664 // bug 11830: if any operand is 64-bit, result should be 
