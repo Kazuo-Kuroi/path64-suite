@@ -170,8 +170,13 @@ SUMMARIZE<INLINER>::Process_procedure (WN *w)
 	if ((PU_src_lang(pu) == PU_C_LANG) ||
 	    ((PU_src_lang(pu) == PU_CXX_LANG))) {
 	    if (PU_is_inline_function (pu)) {
-		// for 7.2 don't inline functions marked weak inline
-		if (ST_is_weak_symbol(st) && ST_export(st) != EXPORT_PROTECTED
+		// A weak definition may be replaced by another one, except
+		// in C++: there, inline functions and template instances are
+		// weak only so that the linker can merge their equivalent
+		// copies. The front ends set PU_NO_INLINE for the C++
+		// functions that the user declared weak.
+		if (PU_src_lang(pu) != PU_CXX_LANG &&
+		    ST_is_weak_symbol(st) && ST_export(st) != EXPORT_PROTECTED
 #ifdef KEY
 		    && ST_export(st) != EXPORT_INTERNAL // bug 7550
 #endif

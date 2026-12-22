@@ -286,6 +286,14 @@ WhirlSymBuilder::ConvertFunction(const FunctionDecl *decl,
     Set_ST_is_odr(st);
   }
 
+  // The linker may choose a different definition of a function that the user
+  // made weak. (Other functions are weak only to merge their equivalent
+  // copies, and can be inlined.)
+  if (decl->hasAttr<NoInlineAttr>() || decl->hasAttr<WeakAttr>()) {
+    Clear_PU_must_inline(pu);
+    Set_PU_no_inline(pu);
+  }
+
   // set no inline flag for specific functions
   for (int j = 0; j < NOINLINE_FUNC_MAX; j++) {
     const char *func_name = _noinline_func[j];

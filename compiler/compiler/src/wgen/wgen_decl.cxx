@@ -1383,6 +1383,12 @@ WGEN_Start_Function(gs_t fndecl)
 	  if (is_attribute("noinline", attr))
 	    Set_PU_no_inline (Pu_Table [ST_pu (func_st)]);
 
+	  // The linker may choose a different definition of a function that
+	  // the user made weak. (Other C++ functions are weak only to merge
+	  // their equivalent copies, and can be inlined.)
+	  else if (is_attribute("weak", attr))
+	    Set_PU_no_inline (Pu_Table [ST_pu (func_st)]);
+
 	  // bug 2646
 	  // If there is an 'always_inline' attribute, and function definition
 	  // is before the call(s), GNU fe will do it. If definition is after
