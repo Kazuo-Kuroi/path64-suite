@@ -2615,11 +2615,12 @@ static BOOL move_ext_is_replaced( OP* op, const EBO_TN_INFO* tninfo )
   OPS ops = OPS_EMPTY;
 
   if( TOP_is_move_ext( pred_top ) ){
-#if 0
-    if( ( OP_bb( pred ) != OP_bb( op ) ) &&
+    // Before register allocation nothing else keeps the register of a parameter
+    // alive in another block, so its value may be gone there.
+    if( !EBO_in_peep &&
+	( OP_bb( pred ) != OP_bb( op ) ) &&
 	has_assigned_reg( OP_opnd(pred,0) ) )
       return FALSE;
-#endif
     EBO_TN_INFO* opnd_info = get_tn_info( OP_opnd(pred,0) );
     if( opnd_info != NULL && opnd_info->sequence_num > tninfo->sequence_num )
       return FALSE;
