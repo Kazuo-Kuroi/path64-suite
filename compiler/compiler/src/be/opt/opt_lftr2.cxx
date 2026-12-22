@@ -55,6 +55,7 @@ static char *rcs_id =   opt_lftr2_CXX"$Revision: 1.6 $";
 #endif /* _KEEP_RCS_ID */
 
 #include "opt_lftr2.h"		// LFTR class
+#include "config_opt.h"		// Allow_Overflow_Opt
 #include "config_wopt.h"	// WOPT_Enable_LFTR2
 #include "opt_fold.h"		// FOLD class
 #include "idx_32_set.h"
@@ -83,6 +84,7 @@ LFTR::LFTR(ETABLE *etable, CODEMAP *htable, CFG *cfg, mUINT32 hash_size)
 
     // init dynamic arrays
     _stmt_no.Set_Mem_Pool(&_mem_pool);	// stmt_id to stmt_no mapping
+    _int_temps.Set_Mem_Pool(&_mem_pool);
 
   } else {
     // clear out the stuff that matters
@@ -114,7 +116,8 @@ LFTR::~LFTR(void)
     // PPP - need to delete all comparison occurrence nodes
 
     Free_hash_vec(); // LFTR hash table
-    _stmt_no.Free_array(); // _stmt_id to _stmt_no array
+    _stmt_no.Free_array();
+    _int_temps.Free_array(); // _stmt_id to _stmt_no array
     OPT_POOL_Pop(&_mem_pool, LFTR_FLAG);
     OPT_POOL_Delete(&_mem_pool, LFTR_FLAG);
     Opt_tlog("LFTR2", 0, "comparisons substituted %d", Num_substitutions());
@@ -732,6 +735,33 @@ LFTR::Can_only_increase(CODEREP *x, AUX_ID aux_id)
 }
 
 // ======================================================================
+// LFTR::Fits_in_int: is the value known to fit in a signed 32-bit integer?
+// Strength reduction widens an int subscript into a 64-bit temp before it is
+// scaled, so this remembers which temps came from such a conversion.
+// ======================================================================
+BOOL
+LFTR::Fits_in_int(CODEREP *cr)
+{
+  switch (cr->Kind()) {
+  case CK_CONST:
+    return cr->Const_val() >= INT32_MIN && cr->Const_val() <= INT32_MAX;
+  case CK_VAR:
+    if (MTYPE_is_signed(cr->Dsctyp()) && MTYPE_byte_size(cr->Dsctyp()) <= 4)
+      return TRUE;
+    for (INT32 i = 0; i <= _int_temps.Lastidx(); i++)
+      if (_int_temps[i] == cr->Aux_id())
+	return TRUE;
+    return FALSE;
+  case CK_OP:
+    return cr->Opr() == OPR_CVT &&
+      MTYPE_is_integral(cr->Dsctyp()) && MTYPE_is_signed(cr->Dsctyp()) &&
+      MTYPE_byte_size(cr->Dsctyp()) <= 4;
+  default:
+    return FALSE;
+  }
+}
+
+// ======================================================================
 // Perform the replacement of the comparison
 //   replace lhs with tempcr
 //   replace rhs with original expression with rhs substituted
@@ -1116,6 +1146,23 @@ LFTR::Replace_comparison(EXP_OCCURS *comp, BOOL cur_expr_is_sr_candidate)
 
   ADDRESSABILITY addressable = tos->Occurrence()->Check_if_result_is_address(Htable()->Sym());
 
+  // Unsigned arithmetic wraps around, so i < n does not imply i*c < n*c, and
+  // i != n does not imply i*c != n*c unless c is 1 or -1.  An address does not
+  // wrap around, and neither does the 64-bit product of a signed 32-bit variable
+  // and a 32-bit constant, which is how a subscript is scaled.
+  BOOL scaled_int =
+    tos->Occurrence()->Opr() == OPR_MPY &&
+    MTYPE_byte_size(tos->Occurrence()->Dtyp()) == 8 &&
+    MTYPE_is_signed(comp->Occurrence()->Dsctyp()) &&
+    Fits_in_int(tos_lftr_var) &&
+    Fits_in_int(comp->Occurrence()->Opnd(1)) &&
+    factor.Value() >= -INT32_MAX && factor.Value() <= INT32_MAX;
+  if (! Allow_Overflow_Opt &&
+      MTYPE_is_unsigned(tos->Occurrence()->Dtyp()) &&
+      addressable != ADDRESSABILITY_IS_ADDRESS && ! scaled_int &&
+      ! (eq_neq && (factor.Value() == 1 || factor.Value() == -1)))
+    return;
+
   if (MTYPE_is_unsigned(comp->Occurrence()->Dsctyp()) && ! eq_neq &&
       addressable != ADDRESSABILITY_IS_ADDRESS &&
       ! Can_only_increase(tos->Occurrence(), tos_lftr_var_id))
@@ -1319,6 +1366,10 @@ LFTR::Replace_comparison(EXP_OCCURS *comp, BOOL cur_expr_is_sr_candidate)
     Is_Trace_cmd(Trace(),comparison_cr->Print(0,TFile));
   }
   _num_substitutions++; // for the tlog
+
+  // the scaled form of this temp may be the next candidate
+  if (tos->Occurrence()->Opr() == OPR_CVT && Fits_in_int(tos->Occurrence()))
+    _int_temps.AddElement(tempcr->Aux_id());
 }
 
 // ======================================================================

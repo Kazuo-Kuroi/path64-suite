@@ -1986,7 +1986,9 @@ static simpnode  simp_add_sub(OPCODE opc,
       addop = opc;
       subop = OPC_FROM_OPR(OPR_SUB,ty);
 #ifdef TARG_X8664 // bug 11400: if any operand is signed type, make SUB signed
-      if (MTYPE_signed(SIMPNODE_rtype(k0)) || MTYPE_signed(SIMPNODE_rtype(k1)))
+      // but an unsigned 32-bit result has to keep wrapping around as unsigned
+      if (ty != MTYPE_U4 &&
+	  (MTYPE_signed(SIMPNODE_rtype(k0)) || MTYPE_signed(SIMPNODE_rtype(k1))))
 	subop = OPC_FROM_OPR(OPR_SUB, Mtype_TransferSign(MTYPE_I4, ty));
 #endif
    }
@@ -4175,8 +4177,11 @@ static simpnode cancel_in_relop(OPCODE opc, TYPE_ID ty, simpnode k0, simpnode k1
    op0 = SIMPNODE_operator(k0);
    op1 = SIMPNODE_operator(k1);
 
-   /* If we have a negate on both sides, remove it and flip the comparison */
-   if (op0 == OPR_NEG && op1 == OPR_NEG) {
+   /* If we have a negate on both sides, remove it and flip the comparison.
+      Unsigned negation maps 0 to 0, so there it does not reverse the order. */
+   if (op0 == OPR_NEG && op1 == OPR_NEG &&
+       (!SIMP_IS_TYPE_UNSIGNED(ty) ||
+	OPCODE_operator(opc) == OPR_EQ || OPCODE_operator(opc) == OPR_NE)) {
       SHOW_RULE("-x relop -y");
       r = SIMPNODE_SimpCreateExp2(OPCODE_commutative_op(opc),SIMPNODE_kid0(k0),SIMPNODE_kid0(k1));
       SIMPNODE_DELETE(k0);
@@ -4711,9 +4716,13 @@ simp_eq_neq (OPCODE opc, simpnode k0, simpnode k1, BOOL k0const, BOOL k1const)
 		 SIMP_Is_Int_Constant(SIMPNODE_kid1(k0))) /* KEY */{
 	 /*
 	  *  (j * c2) op c1    j op (c1 / c2), if c2 divides c1
+	  *  An unsigned product can wrap around, so there j*256 == 0 does not
+	  *  mean j == 0; only an odd factor has a unique solution.
 	  */
 	 c2 = SIMP_Int_ConstVal(SIMPNODE_kid1(k0));
-	 if (c2 != 0) {
+	 BOOL wraps = SIMP_IS_TYPE_UNSIGNED(ty) ||
+		      SIMP_IS_TYPE_UNSIGNED(SIMPNODE_rtype(k0));
+	 if (c2 != 0 && (!wraps || ((c2 & 1) && (c1/c2)*c2 == c1))) {
 	    if ((c1/c2)*c2 == c1) { 
 	       SHOW_RULE("(j * c2) == c1 divides");
 	       r = SIMPNODE_SimpCreateExp2(opc,SIMPNODE_kid0(k0),

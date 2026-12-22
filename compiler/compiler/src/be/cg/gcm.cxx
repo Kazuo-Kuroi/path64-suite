@@ -2481,7 +2481,7 @@ Perform_Post_GCM_Steps(BB *bb, BB *cand_bb, OP *cand_op, mINT32 motion_type,
     // is faster than actually calling the dep_graph builder and walking thru
     // the succ arcs.
     if (
-        CGTARG_Is_OP_Addr_Incr(cand_op) 
+        Is_Foldable_Addr_Incr(cand_op)
         &&
 	!TN_is_sp_reg(OP_result(cand_op,0 /*???*/))) {
 	INT64 addiu_const = TN_value (OP_opnd(cand_op,1));
@@ -2524,7 +2524,7 @@ Perform_Post_GCM_Steps(BB *bb, BB *cand_bb, OP *cand_op, mINT32 motion_type,
 	     succ_op != NULL; 
 	     succ_op = OP_next(succ_op))
 	  {
-	    if (CGTARG_Is_OP_Addr_Incr(succ_op)) 
+	    if (Is_Foldable_Addr_Incr(succ_op))
             {
 	      if ((Ignore_TN_Dep && 
 		   (TN_register(OP_opnd(cand_op, base_opndnum)) ==

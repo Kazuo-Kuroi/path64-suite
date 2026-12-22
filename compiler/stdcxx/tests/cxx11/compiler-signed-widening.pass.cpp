@@ -1,0 +1,39 @@
+// Widening of int values that were computed from unsigned parameters.
+#include <cassert>
+
+#define NOINLINE __attribute__((noinline))
+typedef unsigned U;
+typedef long long L;
+
+// The zero extension must see the sum, not just the part before the constant.
+NOINLINE L zero_extend_sum(U x)
+{
+    int a = (int)(x & 255) - 100;
+    return 1 + (L)(U)a;
+}
+
+// The second use of x is in another block, where the register that x was
+// passed in may already hold something else.
+NOINLINE L product_after_branch(U x, U y, U z)
+{
+    int a = (int)(x & 255) - 100, b = (int)(y & 127) - 60, c = (int)(z & 31) - 9;
+    return a != b ? (a + 1) * (L)c : 1;
+}
+
+NOINLINE L scale_after_branch(U x, U y)
+{
+    int a = (int)(x & 255) - 100, b = (int)(y & 127) - 60;
+    return a <= b ? a * 3LL : 1;
+}
+
+int main()
+{
+    assert(zero_extend_sum(0) == 4294967197LL);
+    assert(zero_extend_sum(150) == 51);
+    assert(product_after_branch(0, 0, 0) == 891);
+    assert(product_after_branch(100, 60, 0) == 1);
+    assert(product_after_branch(200, 5, 31) == 2222);
+    assert(scale_after_branch(0, 0) == -300);
+    assert(scale_after_branch(200, 0) == 1);
+    return 0;
+}

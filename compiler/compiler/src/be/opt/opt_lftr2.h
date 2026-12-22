@@ -142,10 +142,14 @@ private:
 
   DYN_ARRAY<INT32> _stmt_no;	// array to map stmt ids to stmt numbers
   INT32		 _last_stmt;	// last statement number
+  DYN_ARRAY<AUX_ID> _int_temps;	// 64-bit temps that hold a sign-extended int
 
   LFTR(void);
   LFTR(const LFTR&);
   LFTR& operator = (const LFTR&);
+
+  // TRUE if the value of cr is known to fit in a signed 32-bit integer
+  BOOL Fits_in_int(CODEREP *cr);
 
   // cache the size for a particular lftr_list
   void Set_len(INT32 size)	{ _len = size; }

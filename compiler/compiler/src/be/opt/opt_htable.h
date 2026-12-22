@@ -2131,13 +2131,15 @@ class CANON_CR {
 private:
   CODEREP  *_tree;                  // the CR part of the tree
   INT64	    _scale;            	    // the additive integer part
+  BOOL      _wraps;                 // _scale was added in unsigned 32-bit
+                                    // arithmetic, which wraps around
 
   // private constructor so it cannot be used
   CANON_CR(const CANON_CR&);
   CANON_CR& operator = (const CANON_CR&);
 
 public:
-  CANON_CR(void)                    {}
+  CANON_CR(void) : _wraps(FALSE)    {}
   ~CANON_CR(void)                   {}
 
   CODEREP  *Convert2cr(WN *wn,
@@ -2151,6 +2153,11 @@ public:
   void      Set_tree(CODEREP *t)    { _tree = t; }
   INT64     Scale(void) const       { return _scale; }
   void      Set_scale(INT64 s)      { _scale = s; }
+  BOOL      Wraps(void) const       { return _wraps; }
+  void      Set_wraps(BOOL w)       { _wraps = w; }
+
+  // Must be called before *this becomes an operand of a 64-bit operation.
+  void      Materialize_wrap(CODEMAP *htable);
 
   void      Print(FILE *fp = stderr) const;
 };

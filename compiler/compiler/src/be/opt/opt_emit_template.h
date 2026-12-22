@@ -75,6 +75,39 @@
 #include "wn_util.h"            // for WN_COPY_Tree_With_Map
 
 
+// Need_type_conversion says that zero-extending a U4 to 64 bits takes no code,
+// because 32-bit instructions clear the upper half of their result.  That does
+// not make the CVT redundant in WHIRL: without it, a U4 computation that wraps
+// around becomes part of the 64-bit expression above it, and later phases widen
+// or sign-extend it.  Keep it on arithmetic and on signed operands.
+inline BOOL
+Must_keep_zero_extension(CODEREP *cvt)
+{
+#ifdef TARG_X8664
+  if (cvt->Op() != OPC_U8U4CVT && cvt->Op() != OPC_I8U4CVT)
+    return FALSE;
+  CODEREP *kid = cvt->Get_opnd(0);
+  if (!MTYPE_is_integral(kid->Dtyp()))
+    return FALSE;
+  // without the CVT, a signed operand would be sign-extended
+  if (MTYPE_is_signed(kid->Dtyp()))
+    return TRUE;
+  if (kid->Kind() != CK_OP)
+    return FALSE;
+  switch (kid->Opr()) {
+  case OPR_ADD: case OPR_SUB: case OPR_MPY: case OPR_NEG:
+  case OPR_SHL: case OPR_BNOT: case OPR_BNOR: case OPR_CVT:
+  case OPR_SELECT: case OPR_BIOR: case OPR_BXOR: case OPR_BAND:
+    return TRUE;
+  default:
+    return FALSE;
+  }
+#else
+  return FALSE;
+#endif
+}
+
+
 template < class EMITTER >WN*
 Gen_exp_wn(CODEREP *exp, EMITTER *emitter)
 {
@@ -97,6 +130,8 @@ Gen_exp_wn(CODEREP *exp, EMITTER *emitter)
 	  OPCODE opc;
 	  cvt_kind =
 	    Need_type_conversion(exp->Dsctyp(), exp->Dtyp(), &opc);//326120
+	  if (cvt_kind == NOT_AT_ALL && Must_keep_zero_extension(exp))
+	    cvt_kind = NEED_CVT;
 
 	  CODEREP *kid = exp->Get_opnd(0);
 	  if (cvt_kind == NEED_CVT) {
@@ -167,6 +202,8 @@ Gen_exp_wn(CODEREP *exp, EMITTER *emitter)
 
 	  cvt_kind =
 	    Need_type_conversion(exp->Dsctyp(), exp->Dtyp(), &opc);//326120
+	  if (cvt_kind == NOT_AT_ALL && Must_keep_zero_extension(exp))
+	    cvt_kind = NEED_CVT;
 	  if (cvt_kind == NEED_CVT)
 	    wn = WN_CreateExp1(exp->Op(), opnd);
 	  else if (cvt_kind == NOT_AT_ALL) {

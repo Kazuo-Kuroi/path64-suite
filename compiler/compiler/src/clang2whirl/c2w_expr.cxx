@@ -896,9 +896,18 @@ Gen_wn_for_add_and_sub(BinaryOperatorKind opcode, TY_IDX ty_idx, TY_IDX lhs_ty, 
     }
   }
 
+  // A cast between int and unsigned generates no code, so the operand can have
+  // the other signedness; only the type of the result says whether it wraps.
+  TYPE_ID ret_mtyp = WN_rtype(lhs);
+  if (TY_kind(ty_idx) == KIND_SCALAR) {
+    TYPE_ID mtyp = TY_mtype(ty_idx);
+    if (MTYPE_is_integral(mtyp) && MTYPE_is_integral(ret_mtyp) &&
+        MTYPE_byte_size(mtyp) == MTYPE_byte_size(ret_mtyp))
+      ret_mtyp = mtyp;
+  }
   ret = is_add ?
-        WN_Add(WN_rtype(lhs), lhs, rhs) :
-        WN_Sub(WN_rtype(lhs), lhs, rhs);
+        WN_Add(ret_mtyp, lhs, rhs) :
+        WN_Sub(ret_mtyp, lhs, rhs);
 
   return ret;
 }
@@ -4861,7 +4870,20 @@ WhirlExprBuilder::ConvertCastExpr(const CastExpr *expr, Result dest) {
     if (Is_wide_integer(sub->getType()) || Is_wide_integer(expr->getType()))
       return Result::nwNode(Gen_wide_conversion(kind, sub->getType(), expr->getType(),
                                                 from_wn), to_ty);
-    to_wn = WN_Type_Conversion(from_wn, TY_mtype(to_ty));
+    {
+      // A cast between int and unsigned generates no code, so the node can
+      // still have the other signedness: (long)(int)(u + 1) is a sign
+      // extension of a U4ADD. Convert from the type that the source has.
+      TYPE_ID from_mtyp = TY_mtype(from_ty);
+      TYPE_ID node_mtyp = WN_rtype(from_wn);
+      TYPE_ID to_mtyp = TY_mtype(to_ty);
+      if ((from_mtyp == MTYPE_I4 && node_mtyp == MTYPE_U4 ||
+           from_mtyp == MTYPE_U4 && node_mtyp == MTYPE_I4) &&
+          (MTYPE_is_float(to_mtyp) || MTYPE_byte_size(to_mtyp) == 8))
+        to_wn = WN_Cvt(from_mtyp, to_mtyp, from_wn);
+      else
+        to_wn = WN_Type_Conversion(from_wn, to_mtyp);
+    }
     // Signed to wider unsigned (int -> unsigned long): sign-extend to the
     // signed type (I8I4CVT), which is what wgen gives the back end; WOPT
     // turns a U8I4CVT of an expression into a zero extension.

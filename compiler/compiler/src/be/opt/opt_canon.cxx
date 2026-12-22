@@ -83,6 +83,23 @@ static char *rcs_id = 	opt_canon_CXX"$Revision: 1.8 $";
 #include "opt_ssa.h"
 #include "opt_main.h"
 
+// Unsigned arithmetic is defined to wrap around, so (U8)(x + c) is not
+// (U8)x + c.  Put an additive constant that belongs to an unsigned 32-bit
+// expression back into the tree, so that it is not carried past a widening
+// to 64 bits.  Signed overflow is undefined, so signed expressions are left
+// to be canonicalized across the conversion.
+void
+CANON_CR::Materialize_wrap(CODEMAP *htable)
+{
+  if (_wraps && Tree() != NULL && Scale() != 0) {
+    Set_tree(htable->Add_bin_node_and_fold
+	     (OPCODE_make_op(OPR_ADD, MTYPE_U4, MTYPE_V),
+	      Tree(), htable->Add_const(MTYPE_I8, Scale())));
+    Set_scale(0);
+  }
+  _wraps = FALSE;
+}
+
 CODEREP*
 CANON_CR::Convert2cr(WN *wn, CODEMAP *htable, BOOL foldit) const
 {
@@ -97,6 +114,9 @@ CANON_CR::Convert2cr(WN *wn, CODEMAP *htable, BOOL foldit) const
     typ = MTYPE_U4; // U8U4CVT is deleted in Canon_cvt; otherwise will 
     		       // generate U8ADD instead of U4ADD which is wrong
 #endif
+
+  if (_wraps && typ == MTYPE_I4)
+    typ = MTYPE_U4;	// e.g. I4U4CVT(U4ADD): the addition is still unsigned
 
   if (Tree() && Scale() != 0) {
     return htable->Add_bin_node_and_fold
@@ -311,7 +331,8 @@ CANON_EXPR::Canon_expr(CODEREP *cr, CODEMAP *htable)
 	return;
 
       case OPR_CVT:
-	if (opc == OPC_U8I4CVT) {
+	// (U8)(I4)(x + c) wraps if the addition is an unsigned one
+	if (opc == OPC_U8I4CVT && cr->Opnd(0)->Dtyp() != MTYPE_U4) {
 	  opnd0.Canon_expr(cr->Opnd(0), htable);
 	  if (!opnd0.Canonicalized())
 	    goto no_canon;

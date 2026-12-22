@@ -664,6 +664,7 @@ extern INT Memory_OP_Base_Opndnum (OP *op);
 extern BOOL Reschedule_BB(BB*);
 extern BOOL Can_Schedule_HB(std::list<BB*> hb_blocks);
 extern void Fixup_Ldst_Offset(OP*, INT64, INT64, HBS_TYPE);
+extern BOOL Is_Foldable_Addr_Incr(OP*);
 extern void Compute_OPSCH(BB *bb, BB_MAP value_map, MEM_POOL *pool,
 			  BOOL compute_bitsets = FALSE, BOOL is_fwd = FALSE,
 			  BB_OP_MAP = NULL);

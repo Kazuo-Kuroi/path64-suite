@@ -1589,6 +1589,29 @@ Convert_Imm_Add (OP *op, TN *tnr, TN *tn, INT64 imm_val, EBO_TN_INFO *tninfo)
 }
 
 
+/* Return the value of constant 'tnc', which is known to be in operand 'idx' of
+   'op'. A 32-bit instruction clears the upper half of its result, so if a
+   64-bit op reads a 32-bit register, the constant is zero-extended. This does
+   not apply to a literal of the op itself, which is sign-extended. */
+static INT64
+Constant_Operand_Value (OP *op, INT idx, TN *tnc)
+{
+  const INT64 val = TN_value(tnc);
+  TN *opnd = OP_opnd(op, idx);
+
+  if (!Is_Target_64bit() || !TN_is_register(opnd) || TN_size(opnd) != 4 ||
+      TN_register_class(opnd) != ISA_REGISTER_CLASS_integer)
+    return val;
+
+  BOOL is_64bit = OP_has_result(op) && TN_size(OP_result(op,0)) == 8;
+  if (OP_icmp(op)) {
+    TN *other = OP_opnd(op, 1 - idx);
+    is_64bit = TN_is_register(other) && TN_size(other) == 8;
+  }
+  return is_64bit ? (INT64)(UINT32)val : val;
+}
+
+
 /*
  * Look at an exression that has a constant first operand and attempt to
  * simplify the computations.
@@ -1648,7 +1671,8 @@ Constant_Operand0 (OP *op,
       opcode == TOP_add64 ||
       opcode == TOP_lea32 ||
       opcode == TOP_lea64)
-    return Convert_Imm_Add(op, tnr, tn1, TN_value(tn0), opnd_tninfo[o1_idx]);
+    return Convert_Imm_Add(op, tnr, tn1, Constant_Operand_Value(op, o0_idx, tn0),
+			   opnd_tninfo[o1_idx]);
 
   return FALSE;
 }
@@ -1937,7 +1961,7 @@ Constant_Operand1 (OP *op,
   /* For all the negative value whose TN_size
      is 4, the higher 32-bit is 0s due to the restriction of opteron.
   */
-  const INT64 imm_val = TN_value(tn1);
+  const INT64 imm_val = Constant_Operand_Value(op, o1_idx, tn1);
 
   if( OP_iand( op ) )
     return Convert_Imm_And(op, tnr, tn0, imm_val, opnd_tninfo[o0_idx]);
@@ -2104,7 +2128,7 @@ Fold_Constant_Expression (OP *op,
   }
   else
   {
-    tn0_val = tn0_uval = TN_value(tn0);
+    tn0_val = tn0_uval = Constant_Operand_Value(op, 0, tn0);
   }
 
   if (OP_opnds(op) == 1)
@@ -2121,7 +2145,7 @@ Fold_Constant_Expression (OP *op,
   }
   else
   {
-    tn1_val = tn1_uval = TN_value(tn1);
+    tn1_val = tn1_uval = Constant_Operand_Value(op, 1, tn1);
   }
 
   /* All the rest of the operations have at most two operands. */
@@ -3466,6 +3490,24 @@ static TN* Compose_Addr_offset( TN* ofst1, TN* ofst2, TN* scale )
 
 #define IS_VALID_SCALE(s)  ( (s)==1 || (s)==2 || (s)==4 || (s)==8 )
 
+/* Return the constant loaded by <ldc> as a component of an address. A 64-bit
+   address sees the zero-extended value of a 32-bit register.
+*/
+static TN* Ldc_Addr_Offset( OP* ldc )
+{
+  TN* tn = OP_opnd( ldc, 0 );
+
+  if( Is_Target_64bit()          &&
+      OP_code(ldc) == TOP_ldc32  &&
+      TN_size(OP_result(ldc,0)) == 4 &&
+      TN_has_value(tn)           &&
+      TN_value(tn) < 0 )
+    return Gen_Literal_TN( (INT64)(UINT32)TN_value(tn), 8 );
+
+  return tn;
+}
+
+
 static BOOL Compose_Addr( OP* mem_op, EBO_TN_INFO* pt_tninfo,
 			  ISA_OPERAND_USE replace_opnd,
 			  TN** opnd_tn,
@@ -3582,7 +3624,7 @@ static BOOL Compose_Addr( OP* mem_op, EBO_TN_INFO* pt_tninfo,
 
   case TOP_ldc32:
   case TOP_ldc64:
-    a.offset = OP_opnd( addr_op, 0 );
+    a.offset = Ldc_Addr_Offset( addr_op );
     break;
 
   default:
@@ -3602,7 +3644,7 @@ static BOOL Compose_Addr( OP* mem_op, EBO_TN_INFO* pt_tninfo,
 	( OP_code(tninfo->in_op) == TOP_ldc64 ||
 	  OP_code(tninfo->in_op) == TOP_ldc32 ) ){
       TN* offset = Compose_Addr_offset( a.offset,
-					OP_opnd( tninfo->in_op, 0 ),
+					Ldc_Addr_Offset( tninfo->in_op ),
 					NULL );
       if( offset != NULL ){
 	a.offset = offset;
@@ -3620,7 +3662,7 @@ static BOOL Compose_Addr( OP* mem_op, EBO_TN_INFO* pt_tninfo,
 	( OP_code(tninfo->in_op) == TOP_ldc64 ||
 	  OP_code(tninfo->in_op) == TOP_ldc32 ) ){
       TN* offset = Compose_Addr_offset( a.offset,
-					OP_opnd( tninfo->in_op, 0 ),
+					Ldc_Addr_Offset( tninfo->in_op ),
 					NULL );
       if( offset != NULL ){
 	a.offset = offset;

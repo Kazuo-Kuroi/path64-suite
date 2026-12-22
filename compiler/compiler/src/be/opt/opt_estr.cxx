@@ -203,9 +203,11 @@ STR_RED::Is_cvt_linear( const CODEREP *cr ) const
   if (MTYPE_size_min(cr->Dtyp()) < MTYPE_size_min(cr->Dsctyp()))
     return TRUE;
 
-  // allow U8U4CVT strength reduction if the CVT is a 1st order expr
-  if ((cr->Dtyp() == MTYPE_U8 || cr->Dtyp() == MTYPE_I8)
-      && cr->Dsctyp() == MTYPE_U4) {
+  // allow U8U4CVT strength reduction if the CVT is a 1st order expr, unless
+  // the wraparound of the unsigned value has to be preserved
+  if (Allow_Overflow_Opt &&
+      ((cr->Dtyp() == MTYPE_U8 || cr->Dtyp() == MTYPE_I8)
+      && cr->Dsctyp() == MTYPE_U4)) {
 #if defined( TARG_MIPS)
     Is_True(cr->Opnd(0)->Kind() == CK_VAR, 
 	    ("STR_RED::Is_cvt_linear:  invalid str red expr."));

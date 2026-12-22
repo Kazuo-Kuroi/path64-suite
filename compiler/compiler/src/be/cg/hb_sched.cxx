@@ -247,6 +247,21 @@ OP_Is_Addr_Incr(OP *op)
   return FALSE;
 }
 
+// ======================================================================
+// Return TRUE if <op> increments an address by a constant that can be moved
+// into the offset of a memory OP.  An address is computed in 64 bits, but a
+// 32-bit add wraps around, so the constant of such an add has to stay there.
+// ======================================================================
+BOOL
+Is_Foldable_Addr_Incr (OP *op)
+{
+  if (!CGTARG_Is_OP_Addr_Incr(op)) return FALSE;
+#ifdef TARG_X8664
+  if (Is_Target_64bit() && TN_size(OP_result(op,0)) != 8) return FALSE;
+#endif
+  return TRUE;
+}
+
 INT
 Memory_OP_Base_Opndnum (OP *op)
 {
@@ -824,7 +839,7 @@ Init_OPSCH_For_BB (BB *bb, BB_MAP value_map, BOOL compute_bitsets,
   FOR_ALL_BB_OPs_FWD (bb, op) {
     opsch = OP_opsch(op, value_map);
     // Identify LDST/ADDIU instructions with non-relocatable offsets.
-    if (CGTARG_Is_OP_Addr_Incr(op) && 
+    if (Is_Foldable_Addr_Incr(op) &&
 	!TN_is_sp_reg(OP_result(op,0 /*???*/))) {
 	
       BOOL addiu_ok = TRUE;

@@ -1989,6 +1989,12 @@ CODEMAP::Canon_add_sub(WN       *wn,
 
   propagated |= Add_expr(WN_kid(wn, 0), opt_stab, stmt, ccr, copyprop);
   propagated |= Add_expr(WN_kid(wn, 1), opt_stab, stmt, &kid1, copyprop);
+  if (MTYPE_byte_size(WN_rtype(wn)) == 8) {
+    ccr->Materialize_wrap(this);
+    kid1.Materialize_wrap(this);
+  }
+  else
+    ccr->Set_wraps(ccr->Wraps() || kid1.Wraps() || WN_rtype(wn) == MTYPE_U4);
   if (opr == OPR_ADD)
     ccr->Set_scale(ccr->Scale() + kid1.Scale());
   else ccr->Set_scale(ccr->Scale() - kid1.Scale());
@@ -2003,9 +2009,11 @@ CODEMAP::Canon_add_sub(WN       *wn,
     if (opr == OPR_ADD)
       ccr->Set_tree(kid1.Tree());
     else
-#if defined( KEY) // bug 14605: force to signed because generating negate
+#if defined( KEY) // bug 14605: force to signed because generating negate,
+		    // except that U4 has to keep wrapping around as unsigned
       ccr->Set_tree(Add_unary_node(
            OPCODE_make_op(OPR_NEG, 
+			  OPCODE_rtype(op) == MTYPE_U4 ? MTYPE_U4 :
 			  Mtype_TransferSign(MTYPE_I4, OPCODE_rtype(op)), 
 			  MTYPE_V), 
 	   kid1.Tree()));
@@ -2045,6 +2053,10 @@ CODEMAP::Canon_neg(WN       *wn,
 {
   CODEREP *retv;
   BOOL propagated = Add_expr(WN_kid(wn, 0), opt_stab, stmt, ccr, copyprop);
+  if (MTYPE_byte_size(WN_rtype(wn)) == 8)
+    ccr->Materialize_wrap(this);
+  else if (WN_rtype(wn) == MTYPE_U4)
+    ccr->Set_wraps(TRUE);
   ccr->Set_scale(- ccr->Scale());
   if (ccr->Tree() == NULL) 
     return propagated;
@@ -2069,6 +2081,12 @@ CODEMAP::Canon_mpy(WN       *wn,
 
   propagated = Add_expr(WN_kid(wn, 0), opt_stab, stmt, ccr, copyprop);
   propagated1 = Add_expr(WN_kid(wn, 1), opt_stab, stmt, &kid1, copyprop);
+  if (MTYPE_byte_size(WN_rtype(wn)) == 8) {
+    ccr->Materialize_wrap(this);
+    kid1.Materialize_wrap(this);
+  }
+  else
+    ccr->Set_wraps(ccr->Wraps() || kid1.Wraps() || WN_rtype(wn) == MTYPE_U4);
   if (ccr->Tree() == NULL && kid1.Tree() == NULL) {
     ccr->Set_scale(ccr->Scale() * kid1.Scale());
 #if defined( KEY) // bug 2846: check for need to truncate the folded result
@@ -2165,6 +2183,16 @@ CODEMAP::Canon_cvt(WN       *wn,
     }
   }
   
+  if (MTYPE_byte_size(OPCODE_rtype(op)) > MTYPE_byte_size(OPCODE_desc(op))) {
+    // zero-extending a signed sum, e.g. (U8)(U4)(i - 100), makes it wrap too
+    if (OPCODE_desc(op) == MTYPE_U4)
+      ccr->Set_wraps(TRUE);
+    ccr->Materialize_wrap(this);
+  }
+  else if (MTYPE_byte_size(OPCODE_rtype(op)) == 4 &&
+	   MTYPE_byte_size(OPCODE_desc(op)) == 8)
+    ccr->Set_wraps(TRUE);	// (U4)(x + c) is (U4)x + c only modulo 2**32
+
   CODEREP *retv;
   CODEREP *expr;
 #ifdef TARG_X8664
@@ -2972,6 +3000,8 @@ CODEMAP::Add_expr(WN *wn, OPT_STAB *opt_stab, STMTREP *stmt, CANON_CR *ccr,
                   CODEREP *cr = retv->Get_opnd(0);
                   cr->DecUsecnt();
                   ccr->Set_tree(cr);
+                  if (retv->Dtyp() == MTYPE_U4)
+                    ccr->Set_wraps(TRUE);
                   cr = retv->Get_opnd(1);
                   cr->DecUsecnt();
                   if (opr == OPR_SUB)
