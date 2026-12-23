@@ -256,7 +256,7 @@ public:
   WN *Emit_cxx_constructor_call(const clang::VarDecl *decl);
 
   // The function will emit destructor call
-  WN *Emit_cxx_destructor_call(clang::QualType type, ST_IDX arg_st);
+  WN *Emit_cxx_destructor_call(clang::QualType type, ST_IDX arg_st, bool unwinding = false);
 
   WN *ConvertExpr(const clang::Expr *stmt, Result target = Result::nwNone());
 

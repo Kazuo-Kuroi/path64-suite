@@ -26,8 +26,18 @@ NOINLINE L scale_after_branch(U x, U y)
     return a <= b ? a * 3LL : 1;
 }
 
+// Narrowing back to int sign-extends, although the zero extension before it
+// reads an int as unsigned.
+NOINLINE L sign_extend_again(U x)
+{
+    int a = (int)(x & 255) - 100;
+    return (L)(int)(L)(U)(a * 3);
+}
+
 int main()
 {
+    assert(sign_extend_again(0) == -300);
+    assert(sign_extend_again(200) == 300);
     assert(zero_extend_sum(0) == 4294967197LL);
     assert(zero_extend_sum(150) == 51);
     assert(product_after_branch(0, 0, 0) == 891);

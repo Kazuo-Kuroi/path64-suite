@@ -1587,6 +1587,35 @@ WhirlExprBuilder::EmitCallee(const Expr *expr) {
   }
 }
 
+// Whether a call of the virtual method MD on the object BASE always reaches MD
+// itself, so that it needs no vtable lookup: nothing can override MD, or BASE
+// names a complete object rather than a pointer or reference to one. These are
+// the cases of Clang's CanDevirtualizeMemberFunctionCall, less those where the
+// call reaches another method than MD.
+static bool
+Is_direct_virtual_call(const Expr *base, const CXXMethodDecl *md) {
+  if (md->isPure())
+    return false;
+  if (md->hasAttr<FinalAttr>() || md->getParent()->hasAttr<FinalAttr>())
+    return true;
+  base = base->getBestDynamicClassTypeExpr();
+  const CXXRecordDecl *record = base->getType()->getAsCXXRecordDecl();
+  if (record == NULL)  // a pointer
+    return false;
+  const CXXMethodDecl *target = md->getCorrespondingMethodInClass(record);
+  if (target == NULL || target->getCanonicalDecl() != md->getCanonicalDecl())
+    return false;
+  if (base->isRValue())
+    return true;
+  const ValueDecl *object = NULL;
+  if (const DeclRefExpr *ref = dyn_cast<DeclRefExpr>(base))
+    object = dyn_cast<VarDecl>(ref->getDecl());
+  else if (const MemberExpr *member = dyn_cast<MemberExpr>(base))
+    object = member->getMemberDecl();
+  // a reference's own type is not a record type
+  return object != NULL && object->getType()->isRecordType();
+}
+
 Result
 WhirlExprBuilder::ConvertCallExpr(const CallExpr *expr, BOOL retv, Result dest) {
   TRACE_FUNC();
@@ -1619,6 +1648,15 @@ WhirlExprBuilder::ConvertCallExpr(const CallExpr *expr, BOOL retv, Result dest) 
       mem_expr_is_arrow = true;
   } else {
     EmitCallee(expr->getCallee());
+  }
+
+  // a + b, a(b), a[b]... with a virtual operator
+  const CXXMethodDecl *virtual_operator = NULL;
+  if (isa<CXXOperatorCallExpr>(expr) && callee != NULL) {
+    const CXXMethodDecl *method = dyn_cast<CXXMethodDecl>(callee);
+    if (method && method->isVirtual() &&
+        !Is_direct_virtual_call(expr->getArg(0), method))
+      virtual_operator = method;
   }
 
   bool indirect_call = false;
@@ -1670,16 +1708,28 @@ WhirlExprBuilder::ConvertCallExpr(const CallExpr *expr, BOOL retv, Result dest) 
       }
     }
 
-    GlobalDecl gd = GetGlobalDecl(callee);
-    ST_IDX ce_st = _builder->Get_func_st(gd);
-    Is_True(ce_st != ST_IDX_ZERO, ("bad st"));
+    if (virtual_operator) {
+      TY_IDX func_ty = _builder->TB().ConvertType(callee->getType().getTypePtr(), FALSE,
+                         virtual_operator->getParent()->getTypeForDecl());
+      ret_ty_idx = result_type;
+      if (expr->isGLValue())
+        ret_ty_idx = Make_Pointer_Type(ret_ty_idx);
+      call_wn = WN_Icall(retv && !memory_result ? TY_mtype(ret_ty_idx) : MTYPE_V, MTYPE_V,
+                         num_args + 1, func_ty);
+    } else {
+      GlobalDecl gd = GetGlobalDecl(callee);
+      ST_IDX ce_st = _builder->Get_func_st(gd);
+      Is_True(ce_st != ST_IDX_ZERO, ("bad st"));
 
-    // get right return type from callee type
-    ret_ty_idx = TY_ret_type(ST_pu_type(ce_st));
-    call_wn = WN_Create(OPR_CALL, retv && !memory_result ? TY_mtype(ret_ty_idx) : MTYPE_V, MTYPE_V, num_args);
+      // get right return type from callee type
+      ret_ty_idx = TY_ret_type(ST_pu_type(ce_st));
+      call_wn = WN_Create(OPR_CALL, retv && !memory_result ? TY_mtype(ret_ty_idx) : MTYPE_V, MTYPE_V, num_args);
+      WN_st_idx(call_wn) = ce_st;
+    }
     WN_Set_Linenum(call_wn, SetSrcPos(getLocation(expr)));
-    WN_st_idx(call_wn) = ce_st;
     WN_Set_Call_Default_Flags(call_wn);
+    if (virtual_operator)
+      WN_Set_Call_Is_Virtual(call_wn);
     if (!_builder->DeclBuilder().Call_nothrow(callee))
       Mark_call_region(call_wn);
   } else {
@@ -1749,6 +1799,24 @@ WhirlExprBuilder::ConvertCallExpr(const CallExpr *expr, BOOL retv, Result dest) 
   // handle indirect call
   if (indirect_call) {
     WN_kid(call_wn, parm_idx) = ld_wn;
+  }
+  if (virtual_operator) {
+    // The object is both the this argument and the source of the vtable
+    // pointer: save its address so that it is evaluated once.
+    WN *this_parm = WN_kid(call_wn, memory_result ? 1 : 0);
+    TY_IDX this_ty = WN_ty(this_parm);
+    WN *save = WGEN_StidTemp(this_ty, WN_kid0(this_parm), ".virtual_object");
+    WN_Set_Linenum(save, GetSrcPos());
+    WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), save);
+    WN *object = WN_Ldid(Pointer_Mtype, WN_offset(save), WN_st(save), this_ty);
+    WN_kid0(this_parm) = object;
+    ItaniumVTableContext *vtables =
+      cast<ItaniumVTableContext>(_builder->Context()->getVTableContext());
+    UINT64 slot = vtables->getMethodVTableIndex(GlobalDecl(virtual_operator).getCanonicalDecl());
+    WN *vptr = WN_Iload(Pointer_Mtype, 0, this_ty, WN_COPY_Tree(object), 0);
+    WN_kid(call_wn, num_args) =
+      WN_Iload(Pointer_Mtype, slot * MTYPE_byte_size(Pointer_Mtype),
+               WN_ty(call_wn), vptr, 0);
   }
 
   if (memory_result) {
@@ -3885,7 +3953,8 @@ WhirlExprBuilder::ConvertCXXMemberCallExpr(const CXXMemberCallExpr *expr, BOOL r
   const MemberExpr *member_expr = cast<MemberExpr>(callee);
   // Unqualified virtual calls dispatch through the object's vtable, including
   // references returned by calls, casts, and direct object expressions.
-  if (md->isVirtual() && !member_expr->hasQualifier()) {
+  if (md->isVirtual() && !member_expr->hasQualifier() &&
+      !Is_direct_virtual_call(member_expr->getBase(), md)) {
     Expr *base = member_expr->getBase();
     Result base_r = ConvertExpr(base);
     TY_IDX base_ty_idx = _builder->TB().ConvertType(base->getType());
@@ -3967,7 +4036,10 @@ WhirlExprBuilder::ConvertCXXMemberCallExpr(const CXXMemberCallExpr *expr, BOOL r
       WN *ret = WN_Ldid(ret_mty, -1, Return_Val_Preg, ret_ty_idx);
       WN *comma = WGEN_CreateComma(WN_rtype(ret), blk, ret);
       Result r = Result::nwNode(comma, ret_ty_idx);
-      r.SetRValue();
+      if (expr->isGLValue())
+        r.SetRef();
+      else
+        r.SetRValue();
       return r;
     }
     return Result::nwNode(icall_wn, 0);
@@ -5742,6 +5814,16 @@ WhirlExprBuilder::ConvertLValueToRValue(const clang::Expr* expr) {
   return r.ConvertToRValue(rty);
 }
 
+// The value to store in a temporary of type TY. An array has no value of its
+// own: f().a gives the array's address inside the returned object, while the
+// temporary holds its elements.
+static WN *
+Temporary_value(WN *value, TY_IDX ty) {
+  if (TY_kind(ty) == KIND_ARRAY && WN_operator(value) == OPR_LDA)
+    return WN_Iload(MTYPE_M, 0, ty, value);
+  return value;
+}
+
 Result
 WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr *expr, Result dest) {
   TRACE_FUNC();
@@ -5824,7 +5906,7 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
 
   if (is_dest_none) {
     if (!ret.isNone() && ret != tmp_dest) {
-      WN *rhs = ret.GetRValue();
+      WN *rhs = Temporary_value(ret.GetRValue(), ty);
       WN *stid = WN_Stid(TY_mtype(ty), 0,
                          ST_ptr(tmp_dest.Sym()), ty, rhs);
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
@@ -5846,7 +5928,7 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
         // the reference gets the temp's address.
         if (ret.Sym() != tmp_dest.Sym()) {
           WN *val = WN_Stid(TY_mtype(ty), 0, ST_ptr(tmp_dest.Sym()), ty,
-                            ret.GetRValue());
+                            Temporary_value(ret.GetRValue(), ty));
           WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), val);
           WN_Set_Linenum(val, spos);
         }
@@ -5875,7 +5957,7 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
         // the value goes in the temp; the reference gets its address
         // (also for a value with a symbol, such as a floating CONST)
         WN *tmp_stid = WN_Stid(TY_mtype(ty), 0, ST_ptr(tmp_dest.Sym()), ty,
-                               tmp_wn);
+                               Temporary_value(tmp_wn, ty));
         WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), tmp_stid);
         WN_Set_Linenum(tmp_stid, spos);
         ST *dest_st = ST_ptr(dest.Sym());
@@ -5901,7 +5983,8 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
     WN *rhs = ret.GetRValue();
     WN *lhs = dest.GetLValue();
     if (is_ref) {
-      WN *stid = WN_Stid(TY_mtype(ty), 0, ST_ptr(tmp_dest.Sym()), ty, rhs);
+      WN *stid = WN_Stid(TY_mtype(ty), 0, ST_ptr(tmp_dest.Sym()), ty,
+                         Temporary_value(rhs, ty));
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
       WN_Set_Linenum(stid, spos);
 

@@ -979,10 +979,14 @@ WN *WhirlStmtBuilder::Emit_cxx_constructor_call(const VarDecl *decl) {
   return call_wn;
 }
 
-WN *WhirlStmtBuilder::Emit_cxx_destructor_call(QualType type, ST_IDX arg_st) {
+// UNWINDING: the call is part of a landing pad. It gets no EH region then, so
+// the call-site table has no entry for it and the personality routine calls
+// std::terminate if the destructor throws [except.terminate].
+WN *WhirlStmtBuilder::Emit_cxx_destructor_call(QualType type, ST_IDX arg_st, bool unwinding) {
   std::map<ST_IDX, WN*>::const_iterator subobject = constructor_destructors.find(arg_st);
   if (subobject != constructor_destructors.end())
-    return Setup_eh_region(WN_COPY_Tree(subobject->second), GetSrcPos(), true);
+    return unwinding ? WN_COPY_Tree(subobject->second) :
+           Setup_eh_region(WN_COPY_Tree(subobject->second), GetSrcPos(), true);
   WN *decl_wn, *call_wn = NULL;
   const CXXRecordDecl *record_decl = type->getAsCXXRecordDecl();
 
@@ -1067,7 +1071,7 @@ WN *WhirlStmtBuilder::Emit_cxx_destructor_call(QualType type, ST_IDX arg_st) {
     return blk;
   }
   // setup EH region here, since dtor may be called in _tcf_xx function
-  if (emit_exceptions /* && Maybe_do_eh_cleanups()*/)
+  if (emit_exceptions && !unwinding /* && Maybe_do_eh_cleanups()*/)
     call_wn = Setup_eh_region(call_wn, GetSrcPos(), false /* for_unwinding */,
                               true /* is_dtor_or_ctor_call */);
   std::map<ST_IDX, std::vector<ST_IDX> >::const_iterator guards = temporary_guards.find(arg_st);
@@ -1950,7 +1954,7 @@ WhirlStmtBuilder::Emit_cleanup(const QualType type, ST_IDX st_idx, bool need_reg
     return;
   }
 
-  WN *call_wn = Emit_cxx_destructor_call(type, st_idx);
+  WN *call_wn = Emit_cxx_destructor_call(type, st_idx, true /* unwinding */);
   WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), call_wn);
 }
 

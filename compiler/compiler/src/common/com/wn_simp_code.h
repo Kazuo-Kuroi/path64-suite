@@ -1833,6 +1833,15 @@ static simpnode  simp_cvt(OPCODE opc, simpnode k0, simpnode k1,
       dest_type = OPCODE_rtype(opc);
       k0k0 = SIMPNODE_kid0(k0);
       source_value_type = get_value_type(k0k0);
+      /* The inner CVT can read its operand with the other signedness: the
+	 I4U4CVT of an I4 value does not preserve the value that it reads, so
+	 I8I4CVT(I4U4CVT(a)) is not I8U4CVT(a). Only a narrower unsigned value
+	 is the same number either way. */
+      if (MTYPE_is_integral(source_type) && MTYPE_is_integral(source_value_type) &&
+	  MTYPE_is_signed(source_type) != MTYPE_is_signed(source_value_type) &&
+	  !(MTYPE_is_unsigned(source_value_type) &&
+	    MTYPE_size_min(source_value_type) < MTYPE_size_min(source_type)))
+	 source_value_type = source_type;
       
       if (convert_precise(source_value_type,inter_type)) {
 	 if (Is_Valid_Opcode_Parts(OPR_CVT,dest_type,source_type)) {

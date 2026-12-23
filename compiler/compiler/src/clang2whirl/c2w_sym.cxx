@@ -255,6 +255,22 @@ WhirlSymBuilder::ConvertFunction(const FunctionDecl *decl,
         Set_PU_must_inline(pu);
     }
   }
+  // As wgen: an instance of a template may be inlined, and counts as declared
+  // inline if the template is. Clang does not copy that to the instance of a
+  // member that is only declared inline where it is defined, outside its class.
+  else if (decl->getTemplateSpecializationKind() == TSK_ImplicitInstantiation ||
+           decl->getTemplateSpecializationKind() ==
+             TSK_ExplicitInstantiationDefinition) {
+    Set_PU_is_inline_function(pu);
+    if (const FunctionDecl *pattern = decl->getTemplateInstantiationPattern()) {
+      for (const FunctionDecl *redecl : pattern->redecls()) {
+        if (redecl->isInlined()) {
+          Set_PU_is_marked_inline(pu);
+          break;
+        }
+      }
+    }
+  }
 
   if (decl->isMain()) {
     Set_PU_is_mainpu(pu);
