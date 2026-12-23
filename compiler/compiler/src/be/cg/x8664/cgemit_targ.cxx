@@ -1780,10 +1780,13 @@ static void Init_OP_Name()
 // (1) "movlpd reg, mem"  ==> "movsd reg, mem"
 // (2) "movsd reg, reg"   ==> "movapd reg, reg"
 // NOTE: there are regardless of CG_use_movlpd TRUE or FALSE
+// Path64: also for the generic target. movlpd, and movsd between registers, keep
+// the upper half of the destination. Only the K8 family does not wait for it.
 //***********************************************************
 
 
   if (CG_use_movlpd &&
+      !Is_Target_Anyx86() &&
       !Is_Target_Pentium4() &&
       !Is_Target_EM64T() &&
       !Is_Target_Core() &&
@@ -1814,6 +1817,7 @@ static void Init_OP_Name()
     OP_Name[TOP_stsd_n32] = "movsd";
     OP_Name[TOP_storelpd] = "movsd";
     if (Is_Target_Barcelona() ||
+	Is_Target_Anyx86()    ||
 	Is_Target_EM64T()     || // em64t
         Is_Target_Wolfdale()  ||
 	Is_Target_Core() ||

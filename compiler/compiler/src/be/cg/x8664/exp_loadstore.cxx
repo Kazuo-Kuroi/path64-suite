@@ -621,6 +621,16 @@ Expand_Composed_Load ( OPCODE op, TN *result, TN *base, TN *disp, VARIANT varian
   return Expand_Load( op, result, base, disp, ops );
 }
 
+/* Load 16 unaligned bytes at once, rather than the two halves? The first half
+ * leaves the other one of the register alone, and thus waits for it. That is
+ * slow on anything but the K8 family.
+ */
+static inline BOOL
+Use_Unaligned_Vector_Load (void)
+{
+  return Is_Target_Barcelona() || Is_Target_Orochi() || Is_Target_Anyx86();
+}
+
 void
 Expand_Misaligned_Load ( OPCODE op, TN *result, TN *base, TN *disp, VARIANT variant, OPS *ops)
 {
@@ -639,7 +649,7 @@ Expand_Misaligned_Load ( OPCODE op, TN *result, TN *base, TN *disp, VARIANT vari
     else Build_OP(!Is_Target_SSE2() ? TOP_ldlps_n32 : TOP_ld64_2sse_n32, result, disp, ops);    
   }
   else if (mtype == MTYPE_V16F8 || mtype == MTYPE_V16C8) {
-    if(Is_Target_Barcelona()||Is_Target_Orochi()){
+    if(Use_Unaligned_Vector_Load()){
      if(base != NULL)
        Build_OP (TOP_ldupd, result, base, disp, ops);
      else Build_OP (TOP_ldupd_n32, result, disp, ops);
@@ -659,7 +669,7 @@ Expand_Misaligned_Load ( OPCODE op, TN *result, TN *base, TN *disp, VARIANT vari
    }
   }
   else if (mtype == MTYPE_V16F4 || mtype == MTYPE_V16C4) {
-   if(Is_Target_Barcelona()||Is_Target_Orochi()){
+   if(Use_Unaligned_Vector_Load()){
      if(base != NULL)
        Build_OP (TOP_ldups, result, base, disp, ops);
      else Build_OP (TOP_ldups_n32, result, disp, ops);
