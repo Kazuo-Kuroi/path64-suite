@@ -242,6 +242,7 @@ static LNO_FLAGS Default_LNO = {
   TRUE,         /* Run_simd_set */
   FALSE,	/* Simd_Verbose */
   TRUE,         /* Simd_Reduction */
+  TRUE,         /* Simd_Overlap */
   TRUE,         /* Simd_Avoid_Fusion */
   TRUE,         /* Run_hoistif */
   TRUE,		/* Ignore_Feedback */
@@ -445,6 +446,7 @@ LNO_FLAGS Initial_LNO = {
   TRUE,         /* Run_simd_set */
   FALSE,	/* Simd_Verbose */
   TRUE,         /* Simd_Reduction */
+  TRUE,         /* Simd_Overlap */
   TRUE,         /* Simd_Avoid_Fusion */
   TRUE,         /* Run_hoistif */
   TRUE,	 	/* Ignore_Feedback */
@@ -817,6 +819,7 @@ static OPTION_DESC Options_LNO[] = {
 		                        Run_simd_set ),
   LNOPT_BOOL ( "simd_verbose",		NULL,	Simd_Verbose ),
   LNOPT_BOOL ( "simd_reduction",	"simd_red",	Simd_Reduction ),
+  LNOPT_BOOL ( "simd_overlap",		NULL,	Simd_Overlap ),
   LNOPT_BOOL ( "simd_avoid_fusion",	NULL,	Simd_Avoid_Fusion ),
   LNOPT_BOOL ( "hoistif",		NULL,	Run_hoistif ),
   LNOPT_BOOL ( "ignore_feedback",	NULL,	Ignore_Feedback ),

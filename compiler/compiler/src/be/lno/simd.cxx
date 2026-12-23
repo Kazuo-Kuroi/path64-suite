@@ -2891,6 +2891,69 @@ static WN* Version_Region(WN* region, WN *wn_loop)
   return wn_if;
 }
 
+// Path64: the vectorizer computes the bound of the vector loop from the other
+// side of the loop test, so the index must be alone on its side. Change
+//
+//   i + m < n    to    i < n - m
+//
+// which is what LNO makes of a loop from m to n. The comparison becomes signed,
+// so that the trip count n - m may be zero or negative. Returns FALSE if the
+// test has another shape.
+static BOOL Simd_Standardize_End(WN *loop)
+{
+  WN *end = WN_end(loop);
+  if (!OPCODE_is_compare(WN_opcode(end)))
+    return FALSE;
+  SYMBOL index(WN_index(loop));
+  INT k = 0;
+  WN *side = NULL;
+  for (k = 0; k < 2; k++) {
+    side = WN_kid(end, k);
+    while (WN_operator(side) == OPR_CVT)
+      side = WN_kid0(side);
+    if (WN_operator(side) == OPR_LDID && SYMBOL(side) == index)
+      return TRUE;
+  }
+  for (k = 0; k < 2; k++) {
+    side = WN_kid(end, k);
+    if (WN_operator(side) != OPR_ADD && WN_operator(side) != OPR_SUB)
+      continue;
+    WN *kid0 = WN_kid0(side), *kid1 = WN_kid1(side);
+    if (WN_operator(kid0) == OPR_LDID && SYMBOL(kid0) == index)
+      break;
+    if (WN_operator(side) == OPR_ADD &&
+        WN_operator(kid1) == OPR_LDID && SYMBOL(kid1) == index)
+      break;
+  }
+  if (k == 2)
+    return FALSE;
+
+  // A 32-bit unsigned index may exceed the signed type
+  TYPE_ID desc = WN_desc(end);
+  WN *start = WN_kid0(WN_start(loop));
+  if (desc != MTYPE_I4 && desc != MTYPE_I8 && desc != MTYPE_U8)
+    return FALSE;
+  if (WN_operator(start) != OPR_INTCONST || WN_const_val(start) < 0)
+    return FALSE;
+  TYPE_ID type = MTYPE_byte_size(desc) == 8 ? MTYPE_I8 : MTYPE_I4;
+  INT var = WN_operator(WN_kid0(side)) == OPR_LDID &&
+            SYMBOL(WN_kid0(side)) == index ? 0 : 1;
+  WN *ldid = WN_kid(side, var), *addend = WN_kid(side, 1 - var);
+  if (MTYPE_byte_size(WN_rtype(ldid)) != MTYPE_byte_size(type) ||
+      MTYPE_byte_size(WN_rtype(side)) != MTYPE_byte_size(type) ||
+      MTYPE_byte_size(WN_rtype(WN_kid(end, 1 - k))) != MTYPE_byte_size(type))
+    return FALSE;
+  WN *bound = LWN_CreateExp2(
+                OPCODE_make_op(WN_operator(side) == OPR_ADD ? OPR_SUB : OPR_ADD,
+                               type, MTYPE_V),
+                WN_kid(end, 1 - k), addend);
+  WN_kid(end, k) = ldid;
+  WN_kid(end, 1 - k) = bound;
+  WN_set_desc(end, type);
+  LWN_Parentize(end);
+  return TRUE;
+}
+
 static BOOL Simd_Pre_Analysis(WN *innerloop, char *verbose_msg)
 {
    //general testing according do loop information
@@ -3006,6 +3069,10 @@ static BOOL Simd_Pre_Analysis(WN *innerloop, char *verbose_msg)
       sprintf(verbose_msg, "Vectorization is not likely to be beneficial (try -LNO:simd=2 to vectorize it).");
       return FALSE;
     }   
+   if (!Simd_Standardize_End(innerloop)) {
+      sprintf(verbose_msg, "Loop test is too complicated.");
+      return FALSE;
+   }
    return TRUE;
 }
 
@@ -3286,6 +3353,347 @@ static void SA_Version_F90_Loops_For_Contiguous(WN *innerloop)
 } 
 
 
+static BOOL Is_Invariant_Ldid(WN *wn, WN *loop);
+
+// Path64: loops that stay scalar only because their pointers might overlap,
+//
+//   void f(float *y, const float *x, int n) { ... y[i] += k * x[i]; }
+//
+// Compare the ranges of memory that the references cover before the loop, and
+// keep a scalar copy of the loop for the case that they overlap.
+
+struct OVERLAP_REF {
+  WN *ref;         // ILOAD or ISTORE
+  WN *array;       // its ARRAY address
+  INT coeff;       // 1 or -1: the direction it moves in
+  VINDEX16 vertex;
+};
+
+struct OVERLAP_PAIR {
+  WN *ref1, *ref2;
+};
+
+typedef STACK<OVERLAP_REF> OVERLAP_REF_STACK;
+typedef STACK<OVERLAP_PAIR> OVERLAP_PAIR_STACK;
+
+// The most range comparisons to emit for a loop
+static const INT Overlap_Max_Tests = 6;
+
+// Does every variable in the tree keep its value in the loop, and is nothing
+// loaded through a pointer? The loop index is accepted if index_ok is set.
+static BOOL Overlap_Is_Invariant(WN *wn, WN *loop, BOOL index_ok)
+{
+  if (WN_operator(wn) == OPR_LDID)
+    return (index_ok && SYMBOL(wn) == SYMBOL(WN_index(loop))) ||
+           Is_Invariant_Ldid(wn, loop);
+  if (OPERATOR_is_load(WN_operator(wn)))
+    return FALSE;
+  for (INT i = 0; i < WN_kid_count(wn); i++)
+    if (!Overlap_Is_Invariant(WN_kid(wn, i), loop, index_ok))
+      return FALSE;
+  return TRUE;
+}
+
+// Collect the memory references and the scalar references. Returns FALSE if
+// there is one whose range cannot be computed before the loop.
+static BOOL Overlap_Gather(WN *wn, WN *loop, OVERLAP_REF_STACK *refs,
+                           STACK_OF_WN *scalars)
+{
+  OPERATOR opr = WN_operator(wn);
+  if (opr == OPR_BLOCK) {
+    for (WN *stmt = WN_first(wn); stmt; stmt = WN_next(stmt))
+      if (!Overlap_Gather(stmt, loop, refs, scalars))
+        return FALSE;
+    return TRUE;
+  }
+  if (opr == OPR_ILOAD || opr == OPR_ISTORE) {
+    OVERLAP_REF r;
+    r.ref = wn;
+    r.array = opr == OPR_ILOAD ? WN_kid0(wn) : WN_kid1(wn);
+    r.vertex = adg->Get_Vertex(wn);
+    if (r.vertex == 0 || WN_Is_Volatile_Mem(wn) ||
+        WN_operator(r.array) != OPR_ARRAY || WN_element_size(r.array) <= 0 ||
+        !Overlap_Is_Invariant(WN_array_base(r.array), loop, FALSE) ||
+        !Overlap_Is_Invariant(r.array, loop, TRUE))
+      return FALSE;
+    ACCESS_ARRAY *aa = (ACCESS_ARRAY*)WN_MAP_Get(LNO_Info_Map, r.array);
+    if (aa == NULL || aa->Too_Messy || aa->Num_Vec() != WN_num_dim(r.array))
+      return FALSE;
+    INT depth = Do_Loop_Depth(loop);
+    for (INT i = 0; i < aa->Num_Vec(); i++) {
+      ACCESS_VECTOR *av = aa->Dim(i);
+      if (av->Too_Messy || av->Contains_Non_Lin_Symb())
+        return FALSE;
+      r.coeff = av->Loop_Coeff(depth);
+      if (i == aa->Num_Vec() - 1 ? (r.coeff != 1 && r.coeff != -1)
+                                 : r.coeff != 0)
+        return FALSE;
+    }
+    refs->Push(r);
+  } else if (opr == OPR_LDID || opr == OPR_STID) {
+    if (WN_Is_Volatile_Mem(wn))
+      return FALSE;
+    if (WN_class(wn) != CLASS_PREG && SYMBOL(wn) != SYMBOL(WN_index(loop)))
+      scalars->Push(wn);
+  } else if (OPERATOR_is_load(opr) || OPERATOR_is_store(opr) ||
+             OPERATOR_is_scf(opr))
+    return FALSE;
+  for (INT i = 0; i < WN_kid_count(wn); i++)
+    if (!Overlap_Gather(WN_kid(wn, i), loop, refs, scalars))
+      return FALSE;
+  return TRUE;
+}
+
+// The last value of the loop index as an expression, or NULL. *minus_one is
+// set if one must be subtracted.
+static WN *Overlap_Last_Index(WN *loop, BOOL *minus_one)
+{
+  WN *end = WN_end(loop);
+  SYMBOL index(WN_index(loop));
+  WN *var, *bound;
+  switch (WN_operator(end)) {
+  case OPR_LE: case OPR_LT:
+    var = WN_kid0(end); bound = WN_kid1(end); break;
+  case OPR_GE: case OPR_GT:
+    var = WN_kid1(end); bound = WN_kid0(end); break;
+  default:
+    return NULL;
+  }
+  if (WN_operator(var) != OPR_LDID || SYMBOL(var) != index ||
+      !Overlap_Is_Invariant(bound, loop, FALSE))
+    return NULL;
+  *minus_one = WN_operator(end) == OPR_LT || WN_operator(end) == OPR_GT;
+  return bound;
+}
+
+static WN *Overlap_Copy(WN *wn)
+{
+  WN *copy = LWN_Copy_Tree(wn, TRUE, LNO_Info_Map);
+  LWN_Copy_Def_Use(wn, copy, Du_Mgr);
+  return copy;
+}
+
+// A copy of wn with the loop index replaced by value (minus one).
+static WN *Overlap_Substitute(WN *wn, WN *loop, WN *value, BOOL minus_one)
+{
+  if (WN_operator(wn) == OPR_LDID && SYMBOL(wn) == SYMBOL(WN_index(loop))) {
+    TYPE_ID type = WN_rtype(wn);
+    WN *copy = Overlap_Copy(value);
+    if (MTYPE_byte_size(WN_rtype(copy)) != MTYPE_byte_size(type))
+      copy = LWN_Int_Type_Conversion(copy, type);
+    if (minus_one)
+      copy = LWN_CreateExp2(OPCODE_make_op(OPR_ADD, type, MTYPE_V), copy,
+               WN_CreateIntconst(OPCODE_make_op(OPR_INTCONST, type, MTYPE_V),
+                                 -1));
+    return copy;
+  }
+  if (WN_kid_count(wn) == 0)
+    return Overlap_Copy(wn);
+  WN *copy = WN_CopyNode(wn);
+  for (INT i = 0; i < WN_kid_count(wn); i++) {
+    WN_kid(copy, i) = Overlap_Substitute(WN_kid(wn, i), loop, value, minus_one);
+    LWN_Set_Parent(WN_kid(copy, i), copy);
+  }
+  return copy;
+}
+
+// The address of the first byte that a reference touches in the iteration
+// where the index is value, or of the byte after the last one if past_end.
+// This is plain arithmetic and not an ARRAY, because LNO describes an ARRAY in
+// terms of the loops around it.
+static WN *Overlap_Address(OVERLAP_REF *r, WN *loop, WN *value,
+                           BOOL minus_one, BOOL past_end)
+{
+  TYPE_ID type = Pointer_Size == 8 ? MTYPE_I8 : MTYPE_I4;
+  OPCODE add = OPCODE_make_op(OPR_ADD, type, MTYPE_V);
+  OPCODE mpy = OPCODE_make_op(OPR_MPY, type, MTYPE_V);
+  OPCODE icon = OPCODE_make_op(OPR_INTCONST, type, MTYPE_V);
+  INT dims = WN_num_dim(r->array);
+  WN *offset = NULL;
+  for (INT i = 0; i < dims; i++) {
+    WN *index = Overlap_Substitute(WN_array_index(r->array, i), loop, value,
+                                   minus_one);
+    if (MTYPE_byte_size(WN_rtype(index)) != MTYPE_byte_size(type))
+      index = LWN_Int_Type_Conversion(index, type);
+    if (offset == NULL)
+      offset = index;
+    else {
+      WN *dim = Overlap_Copy(WN_array_dim(r->array, i));
+      if (MTYPE_byte_size(WN_rtype(dim)) != MTYPE_byte_size(type))
+        dim = LWN_Int_Type_Conversion(dim, type);
+      offset = LWN_CreateExp2(add, LWN_CreateExp2(mpy, offset, dim), index);
+    }
+  }
+  INT64 bytes = WN_offset(r->ref);
+  if (past_end)
+    bytes += MTYPE_byte_size(WN_desc(r->ref));
+  offset = LWN_CreateExp2(mpy, offset,
+             WN_CreateIntconst(icon, WN_element_size(r->array)));
+  offset = LWN_CreateExp2(add, offset, WN_CreateIntconst(icon, bytes));
+  return LWN_CreateExp2(OPCODE_make_op(OPR_ADD, Pointer_type, MTYPE_V),
+                        Overlap_Copy(WN_array_base(r->array)), offset);
+}
+
+// Does the range of a end before the one of b begins?
+static WN *Overlap_Before(OVERLAP_REF *a, OVERLAP_REF *b, WN *loop, WN *last,
+                          BOOL minus_one)
+{
+  WN *first = WN_kid0(WN_start(loop));
+  BOOL a_up = a->coeff == 1, b_up = b->coeff == 1;
+  WN *a_end = Overlap_Address(a, loop, a_up ? last : first,
+                              a_up && minus_one, TRUE);
+  WN *b_begin = Overlap_Address(b, loop, b_up ? first : last,
+                                !b_up && minus_one, FALSE);
+  return LWN_CreateExp2(OPCODE_make_op(OPR_LE, Boolean_type, Pointer_type),
+                        a_end, b_begin);
+}
+
+static BOOL Overlap_Same_Range(OVERLAP_REF *a, OVERLAP_REF *b)
+{
+  return WN_offset(a->ref) == WN_offset(b->ref) &&
+         WN_desc(a->ref) == WN_desc(b->ref) && Tree_Equiv(a->array, b->array);
+}
+
+static void Overlap_Delete_Edges(VINDEX16 v1, VINDEX16 v2)
+{
+  EINDEX16 e;
+  while ((e = adg->Get_Edge(v1, v2)) != 0)
+    adg->Delete_Array_Edge(e);
+  while ((e = adg->Get_Edge(v2, v1)) != 0)
+    adg->Delete_Array_Edge(e);
+}
+
+// Can the loop be vectorized if the pairs of references are independent? Try
+// it on a copy. The copy has the same shape, so the references of the two can
+// be matched by position.
+static BOOL Overlap_Would_Help(WN *innerloop, OVERLAP_REF_STACK *refs,
+                               OVERLAP_PAIR_STACK *pairs)
+{
+  DO_LOOP_INFO *dli = Get_Do_Loop_Info(innerloop);
+  WN *copy = LWN_Copy_Tree(innerloop, TRUE, LNO_Info_Map);
+  Set_Do_Loop_Info(copy, CXX_NEW(DO_LOOP_INFO(dli, &LNO_default_pool),
+                                 &LNO_default_pool));
+  BOOL ok = adg->Add_Deps_To_Copy_Block(innerloop, copy, TRUE);
+  if (ok) {
+    STACK_OF_WN from(&SIMD_default_pool), to(&SIMD_default_pool);
+    LWN_ITER *it1 = LWN_WALK_TreeIter(WN_do_body(innerloop));
+    LWN_ITER *it2 = LWN_WALK_TreeIter(WN_do_body(copy));
+    for (; it1 && it2;
+         it1 = LWN_WALK_TreeNext(it1), it2 = LWN_WALK_TreeNext(it2)) {
+      OPERATOR opr = WN_operator(it1->wn);
+      if (opr == OPR_ILOAD || opr == OPR_ISTORE) {
+        from.Push(it1->wn);
+        to.Push(it2->wn);
+      }
+    }
+    for (INT i = 0; i < pairs->Elements(); i++) {
+      VINDEX16 v1 = 0, v2 = 0;
+      for (INT j = 0; j < from.Elements(); j++) {
+        if (from.Bottom_nth(j) == pairs->Bottom_nth(i).ref1)
+          v1 = adg->Get_Vertex(to.Bottom_nth(j));
+        if (from.Bottom_nth(j) == pairs->Bottom_nth(i).ref2)
+          v2 = adg->Get_Vertex(to.Bottom_nth(j));
+      }
+      if (v1 && v2)
+        Overlap_Delete_Edges(v1, v2);
+    }
+    ok = !Analyse_Dependencies(copy);
+  }
+  LNO_Erase_Dg_From_Here_In(copy, adg);
+  return ok;
+}
+
+// The loop has dependences that prevent vectorization. If they exist only
+// because pointers might overlap, put the loop under a test that they do not,
+// with a scalar copy in the else part, and remove the dependences.
+static BOOL SA_Version_Loop_For_Overlap(WN *innerloop)
+{
+  if (!LNO_Simd_Overlap || Do_Loop_Is_Mp(innerloop))
+    return FALSE;
+  DO_LOOP_INFO *dli = Get_Do_Loop_Info(innerloop);
+  if (!dli->Step->Is_Const() || dli->Step->Const_Offset != 1 ||
+      !Overlap_Is_Invariant(WN_kid0(WN_start(innerloop)), innerloop, FALSE))
+    return FALSE;
+  BOOL minus_one;
+  WN *last = Overlap_Last_Index(innerloop, &minus_one);
+  if (last == NULL)
+    return FALSE;
+
+  OVERLAP_REF_STACK refs(&SIMD_default_pool);
+  STACK_OF_WN scalars(&SIMD_default_pool);
+  if (!Overlap_Gather(WN_do_body(innerloop), innerloop, &refs, &scalars) ||
+      !Overlap_Gather(WN_kid0(WN_start(innerloop)), innerloop, &refs,
+                      &scalars) ||
+      !Overlap_Gather(last, innerloop, &refs, &scalars))
+    return FALSE;
+
+  // The test does not cover variables in memory, such as a global factor
+  for (INT i = 0; i < refs.Elements(); i++)
+    for (INT j = 0; j < scalars.Elements(); j++) {
+      WN *ref = refs.Bottom_nth(i).ref, *scalar = scalars.Bottom_nth(j);
+      if ((WN_operator(ref) == OPR_ISTORE || WN_operator(scalar) == OPR_STID) &&
+          Aliased(Alias_Mgr, ref, scalar) != NOT_ALIASED)
+        return FALSE;
+    }
+
+  OVERLAP_PAIR_STACK pairs(&SIMD_default_pool);  // dependences to remove
+  STACK<INT> test1(&SIMD_default_pool), test2(&SIMD_default_pool);
+  for (INT i = 0; i < refs.Elements(); i++)
+    for (INT j = i + 1; j < refs.Elements(); j++) {
+      OVERLAP_REF *a = &refs.Bottom_nth(i), *b = &refs.Bottom_nth(j);
+      if (WN_operator(a->ref) != OPR_ISTORE && WN_operator(b->ref) != OPR_ISTORE)
+        continue;
+      if (Tree_Equiv(WN_array_base(a->array), WN_array_base(b->array)) ||
+          (!adg->Get_Edge(a->vertex, b->vertex) &&
+           !adg->Get_Edge(b->vertex, a->vertex)))
+        continue;
+      OVERLAP_PAIR pair;
+      pair.ref1 = a->ref;
+      pair.ref2 = b->ref;
+      pairs.Push(pair);
+      BOOL found = FALSE;
+      for (INT k = 0; k < test1.Elements() && !found; k++) {
+        OVERLAP_REF *c = &refs.Bottom_nth(test1.Bottom_nth(k));
+        OVERLAP_REF *d = &refs.Bottom_nth(test2.Bottom_nth(k));
+        found = (Overlap_Same_Range(a, c) && Overlap_Same_Range(b, d)) ||
+                (Overlap_Same_Range(a, d) && Overlap_Same_Range(b, c));
+      }
+      if (found)
+        continue;
+      if (test1.Elements() == Overlap_Max_Tests)
+        return FALSE;
+      test1.Push(i);
+      test2.Push(j);
+    }
+  if (pairs.Elements() == 0 || !Overlap_Would_Help(innerloop, &refs, &pairs))
+    return FALSE;
+
+  OPCODE bior = OPCODE_make_op(OPR_BIOR, Boolean_type, MTYPE_V);
+  OPCODE band = OPCODE_make_op(OPR_BAND, Boolean_type, MTYPE_V);
+  WN *test = NULL;
+  for (INT k = 0; k < test1.Elements(); k++) {
+    OVERLAP_REF *a = &refs.Bottom_nth(test1.Bottom_nth(k));
+    OVERLAP_REF *b = &refs.Bottom_nth(test2.Bottom_nth(k));
+    WN *apart = LWN_CreateExp2(bior,
+                  Overlap_Before(a, b, innerloop, last, minus_one),
+                  Overlap_Before(b, a, innerloop, last, minus_one));
+    test = test ? LWN_CreateExp2(band, test, apart) : apart;
+  }
+
+  WN *stmt_before_loop = WN_prev(innerloop);
+  WN *parent_block = LWN_Get_Parent(innerloop);
+  WN *wn_if = Version_Loop(innerloop);
+  WN_if_test(wn_if) = test;
+  LWN_Insert_Block_After(parent_block, stmt_before_loop, wn_if);
+  LWN_Parentize(wn_if);
+  LWN_Set_Parent(wn_if, parent_block);
+
+  for (INT i = 0; i < pairs.Elements(); i++)
+    Overlap_Delete_Edges(adg->Get_Vertex(pairs.Bottom_nth(i).ref1),
+                         adg->Get_Vertex(pairs.Bottom_nth(i).ref2));
+  return TRUE;
+}
+
 static BOOL Simd_Analysis(WN *innerloop, char *verbose_msg, BOOL Is_256_bits)
 {
 
@@ -3387,7 +3795,8 @@ static BOOL Simd_Analysis(WN *innerloop, char *verbose_msg, BOOL Is_256_bits)
   }//end for
 
   //DEPENDENCE analysis
-  if(SA_Loop_Has_Dependence_Cycles(innerloop, verbose_msg))
+  if(SA_Loop_Has_Dependence_Cycles(innerloop, verbose_msg) &&
+     !SA_Version_Loop_For_Overlap(innerloop))
     return FALSE;
   
   //Bug 6644 - version loop if non-contiguous arrays may exist.
@@ -5256,6 +5665,13 @@ static void Simd_Vectorize_SimdOp_And_Kids(WN *simd_op, TYPE_ID vmtype, BOOL *in
 static void Simd_Finalize_Loops(WN *innerloop, WN *remainderloop, INT vect, WN *reduction_node)
 {
 
+    // Path64: the type of the comparison's result, which index_type is, may be
+    // too narrow to compute the bound of a 64-bit index.
+    TYPE_ID index_type = ::index_type;
+    if (MTYPE_byte_size(WN_desc(WN_end(innerloop))) == 8)
+      index_type = MTYPE_I8;
+    BOOL unsigned_index = MTYPE_is_unsigned(WN_desc(WN_end(innerloop)));
+
     SYMBOL symbol(WN_index(innerloop));
     OPCODE intconst_opc= OPCODE_make_op(OPR_INTCONST,index_type, MTYPE_V);
     OPCODE add_opc= OPCODE_make_op(OPR_ADD,index_type, MTYPE_V);
@@ -5381,7 +5797,7 @@ static void Simd_Finalize_Loops(WN *innerloop, WN *remainderloop, INT vect, WN *
                   WN_CreateIntconst(intconst_opc, 1)),
                 WN_CreateIntconst(intconst_opc, vect)),
               WN_CreateIntconst(intconst_opc, vect)),
-            WN_CreateIntconst(intconst_opc, -1)),
+            WN_CreateIntconst(intconst_opc, unsigned_index ? 0 : -1)),
           WN_kid0(loop_start_tmp));
 
       // Adjust loop lower bound for serial remainder loop (if any)
@@ -5469,7 +5885,7 @@ static void Simd_Finalize_Loops(WN *innerloop, WN *remainderloop, INT vect, WN *
                   WN_CreateIntconst(intconst_opc, 1)),
                 WN_CreateIntconst(intconst_opc, vect)),
               WN_CreateIntconst(intconst_opc, vect)),
-            WN_CreateIntconst(intconst_opc, -1)),
+            WN_CreateIntconst(intconst_opc, unsigned_index ? 0 : -1)),
           WN_kid0(loop_start_tmp));
       // Adjust loop lower bound for serial remainder loop (if any)
       WN *start = WN_start(remainderloop);
@@ -5486,6 +5902,13 @@ static void Simd_Finalize_Loops(WN *innerloop, WN *remainderloop, INT vect, WN *
             WN_CreateIntconst(intconst_opc, vect)),
           WN_kid0(loop_start_rloop_tmp));
     }
+
+    // Path64: with fewer than vect iterations from 0, the last index would be
+    // -1, which is not less than an unsigned index. Compare with the bound
+    // after it.
+    if (unsigned_index)
+      WN_set_opcode(loop_end, OPCODE_make_op(OPR_LT, WN_rtype(loop_end),
+                                             WN_desc(loop_end)));
 
     // Bug 2516 - eliminate redundant remainder loop if it is possible to
     // simplify the symbolic (non-constant) expression (loop_end - loop_start).

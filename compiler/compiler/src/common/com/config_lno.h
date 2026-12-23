@@ -306,6 +306,7 @@ typedef struct lno_flags {
   BOOL	  Run_simd_set;
   BOOL 	  Simd_Verbose;
   BOOL 	  Simd_Reduction;
+  BOOL 	  Simd_Overlap;
   BOOL 	  Simd_Avoid_Fusion;
   BOOL    Run_hoistif;
   BOOL    Ignore_Feedback;
@@ -546,6 +547,7 @@ extern LNO_FLAGS Initial_LNO;
 #define LNO_Run_Simd_Set		Current_LNO->Run_simd_set
 #define LNO_Simd_Verbose		Current_LNO->Simd_Verbose
 #define LNO_Simd_Reduction		Current_LNO->Simd_Reduction
+#define LNO_Simd_Overlap		Current_LNO->Simd_Overlap
 #define LNO_Simd_Avoid_Fusion		Current_LNO->Simd_Avoid_Fusion
 #define LNO_Run_hoistif                 Current_LNO->Run_hoistif
 #define LNO_Ignore_Feedback             Current_LNO->Ignore_Feedback
