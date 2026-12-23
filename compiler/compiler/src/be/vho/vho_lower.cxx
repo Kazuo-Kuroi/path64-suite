@@ -4642,12 +4642,29 @@ vho_lower_return_val (WN* wn, WN* block)
   return wn;
 } /* vho_lower_return_val */
 
+// Check if ISTORE wn stores just the field whose address its kid ILDA computes,
+// and not an element of it, or an object of another type through a cast.
+static BOOL
+vho_stores_ilda_field ( WN * wn, WN * ilda )
+{
+  if (WN_store_offset(wn) != 0 || WN_field_id(ilda) == 0)
+    return FALSE;
+  TY_IDX ty = WN_ty(ilda);
+  if (TY_kind(ty) != KIND_POINTER || TY_kind(TY_pointed(ty)) != KIND_STRUCT)
+    return FALSE;
+  UINT field_id = 0;
+  FLD_HANDLE fld = FLD_get_to_field (TY_pointed(ty), WN_field_id(ilda), field_id);
+  return !fld.Is_Null() && !FLD_is_bit_field(fld) &&
+         TY_mtype(FLD_type(fld)) == WN_desc(wn);
+}
+
 static WN *
 vho_lower_istore ( WN * wn, WN * block )
 {
   WN_kid0(wn) = vho_lower_expr ( WN_kid0(wn), block, NULL );
   WN *kid1 = WN_kid1(wn);
-  if (WN_operator(kid1) == OPR_ILDA && WN_field_id(wn) == 0) {
+  if (WN_operator(kid1) == OPR_ILDA && WN_field_id(wn) == 0 &&
+      vho_stores_ilda_field (wn, kid1)) {
     // Store through the address of a field (as in upstream Open64):
     // fold the ILDA's offset, type and field into the ISTORE.
     WN_kid0(kid1) = vho_lower_expr ( WN_kid0(kid1), block, NULL );

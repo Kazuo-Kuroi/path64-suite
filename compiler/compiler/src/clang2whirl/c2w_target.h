@@ -49,9 +49,6 @@ enum {
 };
 
 INT  AsmDecodeRegisterName(const char *s);
-BOOL AsmConstraintsByAddress(const char *s, const std::string *constraint_array);
-void AsmIUpdateOperand(INT *opnd_map, char *constraint_string);
-
 } // namespace wgen
 
 #endif /* CLANG2WHIRL_TARGET_H */

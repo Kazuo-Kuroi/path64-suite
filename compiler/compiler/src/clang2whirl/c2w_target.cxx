@@ -94,30 +94,4 @@ AsmDecodeRegisterName(const char *s) {
   return ASM_CLOBBER_REG;
 }
 
-BOOL
-AsmConstraintsByAddress(const char *s, const std::string *constraint_array) {
-  if (strchr(s, 'm') || strchr(s, 'g'))
-    return TRUE;
-  if (isdigit(*s)) {
-    Is_True(*s - '0' < MAX_ASM_OPERANDS, ("asm operands oob"));
-    const std::string ns = constraint_array[*s - '0'];
-    return AsmConstraintsByAddress(ns.c_str(), constraint_array);
-  }
-  return FALSE;
-}
-
-void
-AsmUpdateOperand(INT *opnd_map, char *constraint_string) {
-  char *p = constraint_string;
-  for (; *p != '\0'; ++p) {
-    if (*p >= '0' && *p <= '9') {
-      INT old_index = *p - '0';
-      INT new_index = opnd_map[old_index];
-      Is_True(new_index >= 0 && new_index <= old_index,
-              ("wrong index in opnd map"));
-      *p = new_index + '0';
-    }
-  }
-}
-
 } // namespace wgen

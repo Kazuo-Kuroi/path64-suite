@@ -28,6 +28,7 @@
 
 */
 
+#include "c2w_target.h"
 #include "c2w_sym.h"
 #include "c2w_builder.h"
 #include "c2w_tracer.h"
@@ -411,6 +412,19 @@ WhirlSymBuilder::ConvertVar(const VarDecl *decl) {
   if (odr && eclass != EXPORT_LOCAL) {
     Set_ST_is_weak_symbol(st);
     Set_ST_is_odr(st);
+  }
+  // register long x asm("r10"): keep the variable in this register, like wgen
+  const AsmLabelAttr *label = decl->getAttr<AsmLabelAttr>();
+  if (label && decl->isLocalVarDecl() && sclass == SCLASS_AUTO) {
+    INT reg = AsmDecodeRegisterName(label->getLabel().str().c_str());
+    PREG_NUM preg = reg >= 0 ? Map_Reg_To_Preg[reg] : -1;
+    FmtAssert(preg >= 0, ("cannot map register %s", label->getLabel().str().c_str()));
+    Set_TY_is_volatile(ty_idx);
+    Set_ST_type(st, ty_idx);
+    Set_ST_assigned_to_dedicated_preg(st);
+    ST_ATTR_IDX attr_idx;
+    ST_ATTR &attr = New_ST_ATTR(symtab, attr_idx);
+    ST_ATTR_Init(attr, ST_st_idx(st), ST_ATTR_DEDICATED_REGISTER, preg);
   }
   _builder->DstBuilder().CreateDstForVar(decl, ST_st_idx(st));
   return ST_st_idx(st);

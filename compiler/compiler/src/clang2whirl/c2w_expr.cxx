@@ -405,17 +405,29 @@ WhirlExprBuilder::ConvertArraySubscriptExpr(const ArraySubscriptExpr *expr) {
     return r;
   }
 
+  // obj_ty is the type of the object that the base was made from. The base can
+  // have been cast to another type, so it does not tell the size of an element.
+  // GNU C allows subscripts of void pointers, with a stride of one byte.
+  const UINT64 element_size = expr->getType()->isVoidType() ? 1 :
+    _builder->Context()->getTypeSizeInChars(expr->getType()).getQuantity();
+  const bool cpp_record = _builder->Lang_CPP() && expr->getType()->isRecordType();
+
   // handle non-array and vector type
   if (TY_kind(obj_ty) != KIND_ARRAY ||
-      TY_kind(ty) == KIND_ARRAY && TY_size(ty) >= TY_size(obj_ty)) {
-    // generate wn0 + wn2 * scale
+      TY_kind(ty) == KIND_ARRAY && TY_size(ty) >= TY_size(obj_ty) ||
+      TY_size(TY_etype(obj_ty)) != element_size &&
+      !(cpp_record && TY_kind(TY_etype(obj_ty)) == KIND_STRUCT)) {
+    // generate wn0 + wn2 * scale, at the width of a pointer
     WN *ofst;
     TYPE_ID rtyp = WN_rtype(wn2);
-    UINT64 element_size = TY_size(obj_ty);
-    if (_builder->Lang_CPP() && expr->getType()->isRecordType())
-      element_size = _builder->Context()->getTypeSizeInChars(expr->getType()).getQuantity();
+    if (MTYPE_byte_size(rtyp) < MTYPE_byte_size(Pointer_Mtype) &&
+        WN_operator(wn2) != OPR_INTCONST) {
+      TYPE_ID wide = MTYPE_is_signed(rtyp) ? MTYPE_I8 : MTYPE_U8;
+      wn2 = WN_Cvt(rtyp, wide, wn2);
+      rtyp = wide;
+    }
     if (WN_operator(wn2) == OPR_INTCONST)
-      ofst = WN_Intconst(rtyp, WN_const_val(wn2) * element_size);
+      ofst = WN_Intconst(Pointer_Mtype, WN_const_val(wn2) * element_size);
     else
       ofst = WN_Mpy(rtyp, wn2, WN_Intconst(rtyp, element_size));
     WN* ret = WN_Add(Pointer_Mtype, wn0, ofst);
@@ -480,8 +492,8 @@ WhirlExprBuilder::ConvertArraySubscriptExpr(const ArraySubscriptExpr *expr) {
 
   TY_IDX ety = TY_etype(obj_ty);
   WN_element_size(array_wn) = TY_size(ety);
-  if (_builder->Lang_CPP() && expr->getType()->isRecordType())
-    WN_element_size(array_wn) = _builder->Context()->getTypeSizeInChars(expr->getType()).getQuantity();
+  if (cpp_record)
+    WN_element_size(array_wn) = element_size;
   if (TY_align(obj_ty) < TY_align(ety))
     Set_TY_align(ety, TY_align(obj_ty));
 

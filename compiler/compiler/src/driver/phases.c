@@ -1465,7 +1465,8 @@ add_file_args (string_list_t *args, phases_t index)
             // constructing temporary file name for output
 
             current_phase = P_any_cpp;
-            input_source = construct_name(input_source,"i");
+            input_source = construct_name(input_source,
+                                          source_lang == L_as ? "s" : "i");
 
             add_string(args, "-o");
             add_string(args, input_source);
@@ -2734,7 +2735,9 @@ determine_phase_order (void)
 	}
 
 	/* determine which cpp to use */
-    if ((source_lang == L_cc || source_lang == L_CC) && is_psclang_enabled()) {
+    // (.S files need the same predefined macros as the C files.)
+    if ((source_lang == L_cc || source_lang == L_CC ||
+         source_lang == L_as) && is_psclang_enabled()) {
         cpp_phase = P_psclang_cpp;
     } else
 #ifdef PATH64_ENABLE_GNU_FRONTEND

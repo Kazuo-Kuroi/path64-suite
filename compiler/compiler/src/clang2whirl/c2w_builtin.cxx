@@ -1193,12 +1193,9 @@ WhirlExprBuilder::ConvertBuiltinExpr(const CallExpr *expr, const FunctionDecl *d
     return Result::nwNone();
 
   case Builtin::BI__builtin_assume:
-    {
-      WN *arg0 =  ConvertToNode(expr->getArg(0));
-      WN* wn = WN_CreateAffirm(arg0);
-      WN_Set_Linenum(wn, GetSrcPos());
-      return Result::nwNode(wn, ty);
-    }
+    // Only a hint, and Clang does not evaluate the condition if it has side
+    // effects. No phase after this one knows OPR_AFFIRM, so emit nothing.
+    return Result::nwNode(WN_CreateBlock(), 0);
 
   case Builtin::BI__builtin_addcb ... Builtin::BI__builtin_subcll: // multiprecision arithmetic
   case Builtin::BI__builtin_add_overflow ... Builtin::BI__builtin_smulll_overflow: // checked arithmetic

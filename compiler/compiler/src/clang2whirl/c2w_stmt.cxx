@@ -637,49 +637,185 @@ Append_label(LABEL_IDX label_idx, SRCPOS spos) {
   WN_Set_Linenum(wn, spos);
 }
 
+// Replace the names of operands, as in %[name], %b[name] or the constraint
+// "[name]", with their numbers.
+static std::string
+Number_Asm_Operands(const GCCAsmStmt *stmt, const std::string &str, bool constraint) {
+  std::string out;
+  for (size_t i = 0; i < str.size(); ) {
+    size_t open = i;
+    if (!constraint) {
+      if (str[i] != '%' || i + 1 == str.size()) {
+        out += str[i++];
+        continue;
+      }
+      if (str[i + 1] == '%') {
+        out += "%%";
+        i += 2;
+        continue;
+      }
+      ++open;
+      while (open < str.size() && isalpha((unsigned char)str[open]))
+        ++open;  // modifier
+    }
+    size_t close = std::string::npos;
+    if (open < str.size() && str[open] == '[')
+      close = str.find(']', open);
+    if (close == std::string::npos) {
+      out += str[i++];
+      continue;
+    }
+    INT number = stmt->getNamedOperand(str.substr(open + 1, close - open - 1));
+    FmtAssert(number >= 0, ("unknown asm operand %s", str.c_str()));
+    out += str.substr(i, open - i) + std::to_string(number);
+    i = close + 1;
+  }
+  return out;
+}
+
+// Check if the constraint of an output allows nothing but memory.
+static bool
+Is_Memory_Constraint(const std::string &str) {
+  return str.find_first_not_of("=+&%*?!#,moV<>") == std::string::npos;
+}
+
+// Remove the modifiers that WHIRL expresses in other ways, and the memory
+// alternatives: CG would take the operand for an address.
+static std::string
+Register_Constraint(const std::string &str, bool allow_imm) {
+  std::string out;
+  for (size_t i = 0; i < str.size(); ++i) {
+    if (strchr("+%moVgX<>", str[i]) == NULL)
+      out += str[i];
+    else if (str[i] == 'g' || str[i] == 'X')
+      out += allow_imm ? "ri" : "r";
+  }
+  if (out.find_first_not_of("=&*?!#,") == std::string::npos)
+    out += 'r';
+  return out;
+}
+
 WN *WhirlStmtBuilder::ConvertGCCAsmStmt(const GCCAsmStmt *stmt) {
   TRACE_FUNC();
   SRCPOS spos = SetSrcPos(getLocation(stmt));
+  WhirlExprBuilder expr_bldr(_builder);
+  const INT noutputs = stmt->getNumOutputs();
 
-  // track opnds and their constraints
-  INT opnd_map[MAX_ASM_OPERANDS];
-  memset(opnd_map, 0, sizeof(opnd_map));
-  std::string opnd_constraint[MAX_ASM_OPERANDS];
-  INT ninputs = stmt->getNumInputs();
+  // An operand keeps the number that it has in the source, because the asm
+  // string refers to it. Outputs in memory are inputs in WHIRL, with their
+  // address as the value. An output "+r" is an output "r" and an input that
+  // matches it. CG counts only the real outputs for matching constraints.
+  std::vector<WN *> inputs;
+  std::vector<std::string> output_constraint;  // empty for memory
+  std::vector<WN *> output_addr;
+  std::vector<INT> output_index;
+  INT nregs = 0;
 
-  INT i = 0;
-  // check output list and track output constraints
-  Is_True(stmt->getNumOutputs() < MAX_ASM_OPERANDS, ("TODO: incr limit"));
-  for (i = 0; i < stmt->getNumOutputs(); ++i) {
-    opnd_map[i] = i;
-    Is_True(!stmt->getOutputConstraint(i).empty(),
-            ("output constraint string is empty"));
-    opnd_constraint[i] = stmt->getOutputConstraint(i).str();
-  }
-  opnd_map[i] = -1;
-
-  // check if output constraints contains '+'
-  for (i = 0; i < stmt->getNumOutputs(); ++i) {
+  for (INT i = 0; i < noutputs; ++i) {
+    const Expr *expr = stmt->getOutputExpr(i);
     std::string str = stmt->getOutputConstraint(i).str();
-    if (strchr(str.c_str(), '+') ||
-        AsmConstraintsByAddress(str.c_str(), opnd_constraint))
-      ++ ninputs;
+    FmtAssert(!expr->refersToBitField(),
+              ("asm output to a bit-field is not supported"));
+    WN *addr = expr_bldr.ConvertExpr(expr).GetLValue();
+    Is_True(addr && OPERATOR_is_expression(WN_operator(addr)), ("bad wn"));
+    output_index.push_back(nregs);
+    if (Is_Memory_Constraint(str)) {
+      inputs.push_back(WN_CreateAsm_Input((char*)str.c_str(), i, addr));
+      output_constraint.push_back("");
+      output_addr.push_back(NULL);
+      continue;
+    }
+    if (WN_operator(addr) != OPR_LDA) {
+      // Compute the address once, and before the asm can change its operands.
+      TY_IDX ptr_ty = Make_Pointer_Type(MTYPE_To_TY(MTYPE_V));
+      ST *temp = Gen_Temp_Symbol(ptr_ty, ".asm.output");
+      WN *save = WN_Stid(Pointer_Mtype, 0, temp, ptr_ty, addr);
+      WN_Set_Linenum(save, spos);
+      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), save);
+      addr = WN_Ldid(Pointer_Mtype, 0, temp, ptr_ty);
+    }
+    output_constraint.push_back(Register_Constraint(str, false));
+    output_addr.push_back(addr);
+    ++nregs;
   }
 
-  // get asm string
-  std::string asm_str = stmt->getAsmString()->getString().str();
-  // generate asm stmt
+  for (INT i = 0; i < stmt->getNumInputs(); ++i) {
+    const Expr *expr = stmt->getInputExpr(i);
+    std::string str = Number_Asm_Operands(stmt, stmt->getInputConstraint(i).str(), true);
+    size_t digit = str.find_first_of("0123456789");
+    INT match = digit != std::string::npos ? atoi(str.c_str() + digit) : -1;
+    FmtAssert(match < noutputs, ("invalid matching constraint %s", str.c_str()));
+    WN *wn;
+    if (expr->isGLValue()) {
+      // Sema leaves an lvalue only where the operand has to be in memory.
+      wn = expr_bldr.ConvertExpr(expr).GetLValue();
+      if (match >= 0)
+        str = "m";
+    }
+    else {
+      wn = expr_bldr.ConvertToNode(expr);
+      if (match >= 0)
+        str = std::to_string(output_index[match]);
+      else
+        str = Register_Constraint(str, WN_operator(wn) == OPR_INTCONST &&
+                                       WN_const_val(wn) == (INT32)WN_const_val(wn));
+    }
+    Is_True(wn && OPERATOR_is_expression(WN_operator(wn)), ("bad expr"));
+    inputs.push_back(WN_CreateAsm_Input((char*)str.c_str(), noutputs + i, wn));
+  }
+
+  // The copy-out block, the copy-in of "+" outputs and the constraints.
+  static PREG_NUM asm_neg_preg = -2;
   WN *asm_block = WN_CreateBlock();
-  WN *asm_wn =  WN_CreateAsm_Stmt(ninputs + 2, (char*)asm_str.c_str());
+  WN *constraint_block = WN_CreateBlock();
+  for (INT i = 0; i < noutputs; ++i) {
+    WN *addr = output_addr[i];
+    if (addr == NULL)
+      continue;
+    TY_IDX ty = _builder->TB().ConvertType(stmt->getOutputExpr(i)->getType());
+    TYPE_ID mtype = TY_mtype(ty);
+    ST *preg_st = MTYPE_To_PREG(mtype);
+    WN *value = WN_Ldid(mtype, asm_neg_preg, preg_st, ty);
+    WN *load, *store;
+    if (WN_operator(addr) == OPR_LDA) {
+      load = WN_Ldid(mtype, WN_lda_offset(addr), WN_st(addr), ty);
+      store = WN_Stid(mtype, WN_lda_offset(addr), WN_st(addr), ty, value);
+    }
+    else {
+      load = WN_Iload(mtype, 0, ty, WN_COPY_Tree(addr));
+      store = WN_Istore(mtype, 0, Make_Pointer_Type(ty), addr, value);
+    }
+    WN_INSERT_BlockLast(asm_block, store);
+    WN_Set_Linenum(store, spos);
+    if (stmt->isOutputPlusConstraint(i))
+      inputs.push_back(WN_CreateAsm_Input(
+          (char*)std::to_string(output_index[i]).c_str(), i, load));
+
+    ST *cons_st = New_ST(CURRENT_SYMTAB);
+    ST_Init(cons_st, Str_To_Index(Save_Str(output_constraint[i].c_str()), Current_Strtab),
+            CLASS_NAME, SCLASS_UNKNOWN, EXPORT_LOCAL, TY_IDX_ZERO);
+    Set_ST_Srcpos(*cons_st, spos);
+    WN *pragma = WN_CreatePragma(WN_PRAGMA_ASM_CONSTRAINT, ST_st_idx(preg_st),
+                                 ST_st_idx(cons_st), asm_neg_preg, i);
+    WN_INSERT_BlockLast(constraint_block, pragma);
+    WN_Set_Linenum(pragma, spos);
+    --asm_neg_preg;
+  }
+
+  std::string asm_str =
+    Number_Asm_Operands(stmt, stmt->getAsmString()->getString().str(), false);
+  WN *asm_wn = WN_CreateAsm_Stmt(inputs.size() + 2, (char*)asm_str.c_str());
   WN_Set_Asm_Volatile(asm_wn);
-  WN_INSERT_BlockLast(asm_block, asm_wn);
+  WN_INSERT_BlockFirst(asm_block, asm_wn);
   WN_Set_Linenum(asm_wn, spos);
+  WN_kid1(asm_wn) = constraint_block;
+  for (size_t i = 0; i < inputs.size(); ++i)
+    WN_kid(asm_wn, i + 2) = inputs[i];
 
   // handle clobber list
   WN *clobber_block = WN_CreateBlock();
   WN_kid0(asm_wn) = clobber_block;
-  // handle clobber list
-  for (i = 0; i < stmt->getNumClobbers(); ++i) {
+  for (INT i = 0; i < stmt->getNumClobbers(); ++i) {
     std::string str = stmt->getClobber(i).str();
     INT reg = AsmDecodeRegisterName(str.c_str());
     if (reg == ASM_CLOBBER_CC) {
@@ -713,84 +849,6 @@ WN *WhirlStmtBuilder::ConvertGCCAsmStmt(const GCCAsmStmt *stmt) {
       }
       WN_INSERT_BlockLast(clobber_block, pragma);
       WN_Set_Linenum(pragma, spos);
-    }
-  }
-
-  WhirlExprBuilder expr_bldr(_builder);
-  INT input_index = 2;   // start from kid2
-  INT param_index = 0;
-  // handle output list
-  for (INT i = 0; i < stmt->getNumOutputs(); ++i) {
-    std::string str = stmt->getOutputConstraint(i).str();
-    if (AsmConstraintsByAddress(str.c_str(), opnd_constraint)) {
-      WN *wn = expr_bldr.ConvertToNode(stmt->getOutputExpr(i));
-      Is_True(wn && OPERATOR_is_expression(WN_operator(wn)),
-              ("bad wn"));
-      WN_kid(asm_wn, input_index) = WN_CreateAsm_Input((char*)str.c_str(),
-                                                       param_index, wn);
-      ++input_index;
-    }
-    ++param_index;
-  }
-  // handle input list
-  for (INT i = 0; i < stmt->getNumInputs(); ++i) {
-    std::string str = stmt->getInputConstraint(i).str();
-    WN *wn = expr_bldr.ConvertToNode(stmt->getInputExpr(i));
-    Is_True(wn && OPERATOR_is_expression(WN_operator(wn)),
-            ("bad expr"));
-    WN_kid(asm_wn, input_index) = WN_CreateAsm_Input((char*)str.c_str(),
-                                                     param_index, wn);
-    ++input_index;
-    ++param_index;
-  }
-  // handle constraint list
-  param_index = 0;
-  INT nonmem_opnd_index = 0;
-  static PREG_NUM asm_neg_preg = -2;
-  WN *constraint_block = WN_CreateBlock();
-  WN_kid1(asm_wn) = constraint_block;
-  for (INT i = 0; i < stmt->getNumOutputs(); ++i) {
-    std::string str = stmt->getOutputConstraint(i).str();
-    if (!AsmConstraintsByAddress(str.c_str(), opnd_constraint)) {
-      // convert output expr
-      TY_IDX ty = _builder->TB().ConvertType(stmt->getOutputExpr(i)->getType());
-      Result out = expr_bldr.ConvertExpr(stmt->getOutputExpr(i));
-      ST *preg_st = MTYPE_To_PREG(TY_mtype(ty));
-      // generate a store to output expr at first
-      WN *ldid = WN_Ldid(TY_mtype(ty), asm_neg_preg, preg_st, ty);
-      WN *store = WN_Istore(TY_mtype(ty), 0, Make_Pointer_Type(ty),
-                            out.GetLValue(), ldid);
-      WN_INSERT_BlockLast(asm_block, store);
-      WN_Set_Linenum(store, spos);
-      // handle '+'
-      const char *c_str = str.c_str();
-      if (strchr(c_str, '+') != NULL) {
-        // remove leading '+'
-        while (*c_str == '+')
-          ++c_str;
-        char input_cons[16];
-        snprintf(input_cons, 16, "%d", nonmem_opnd_index);
-        WN *wn = out.GetRValue();
-        Is_True(wn && OPERATOR_is_expression(WN_operator(wn)),
-                ("bad expr"));
-        WN_kid(asm_wn, input_index) = WN_CreateAsm_Input(input_cons, param_index, wn);
-        ++input_index;
-        ++param_index;
-      }
-      ++ nonmem_opnd_index;
-      // create asm constraint for ouput
-      ST *cons_st = New_ST(CURRENT_SYMTAB);
-      ST_Init(cons_st, Str_To_Index(Save_Str(c_str), Current_Strtab),
-              CLASS_NAME, SCLASS_UNKNOWN, EXPORT_LOCAL, TY_IDX_ZERO);
-      Set_ST_Srcpos(*cons_st, spos);
-      WN *pragma = WN_CreatePragma(WN_PRAGMA_ASM_CONSTRAINT,
-                                   ST_st_idx(preg_st),
-                                   ST_st_idx(cons_st),
-                                   asm_neg_preg,
-                                   param_index);
-      WN_INSERT_BlockLast(constraint_block, pragma);
-      WN_Set_Linenum(pragma, spos);
-      --asm_neg_preg;
     }
   }
 
