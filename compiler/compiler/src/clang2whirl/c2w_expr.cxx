@@ -3656,7 +3656,7 @@ WhirlExprBuilder::ConvertCXXDynamicCastExpr(const CXXDynamicCastExpr *expr) {
                                    ptr_ty,
                                    ptr_ty,
                                    ptr_ty,
-                                   Pointer_Mtype,
+                                   MTYPE_To_TY(Pointer_Mtype),
                                    TY_IDX_ZERO);
     }
     WN *call_wn = WN_Create(OPR_CALL, Pointer_Mtype, MTYPE_V, 4);

@@ -330,6 +330,9 @@ WhirlFuncBuilder::EmitCXXGlobalInitialization(ST_IDX st_idx, int priority_size) 
 
   // create entry
   WN *body = WhirlBlockUtil::nwBlock();
+  WN *preamble_end = WN_CreatePragma(WN_PRAGMA_PREAMBLE_END, (ST_IDX)0, 0, 0);
+  WN_INSERT_BlockLast(body, preamble_end);
+  WN_Set_Linenum(preamble_end, GetSrcPos());
   pu_tree = WN_CreateEntry(0, global_st_idx, body, NULL, NULL);
   WN_Set_Linenum(pu_tree, GetSrcPos());
 
@@ -428,6 +431,9 @@ WhirlFuncBuilder::EmitDtorPtr(QualType type, ST_IDX var_st,
   Set_PU_Info_pu_dst(tcf_pu_info, func_dst);
   WN *pu_tree = NULL;
   WN *body = WhirlBlockUtil::nwBlock();
+  WN *preamble_end = WN_CreatePragma(WN_PRAGMA_PREAMBLE_END, (ST_IDX)0, 0, 0);
+  WN_INSERT_BlockLast(body, preamble_end);
+  WN_Set_Linenum(preamble_end, GetSrcPos());
   pu_tree = WN_CreateEntry(1, dtor_st_idx, body, NULL, NULL);
   WN_Set_Linenum(pu_tree, GetSrcPos());
   // create ptr st
@@ -474,6 +480,9 @@ WhirlFuncBuilder::EmitCXXGlobalVarDeclInitialization(ST_IDX st_idx) {
 
   // create entry
   WN *body = WN_CreateBlock();
+  WN *preamble_end = WN_CreatePragma(WN_PRAGMA_PREAMBLE_END, (ST_IDX)0, 0, 0);
+  WN_INSERT_BlockLast(body, preamble_end);
+  WN_Set_Linenum(preamble_end, GetSrcPos());
   UINT num_of_param = 2;
   pu_tree = WN_CreateEntry(num_of_param, st_idx, body, NULL, NULL);
   WN_Set_Linenum(pu_tree, GetSrcPos());

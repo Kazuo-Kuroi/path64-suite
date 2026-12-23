@@ -419,6 +419,9 @@ char *IPA_lang = NULL;
 
 // 14839: Tell ipa_link which gcc linker to invoke.
 char *IPA_linker = NULL;
+
+// The -fuse-ld= argument for the final link after IPA.
+char *IPA_fuse_ld = NULL;
 #endif
 
 BOOL Indexed_Loads_Allowed = FALSE;
@@ -838,6 +841,8 @@ static OPTION_DESC Options_INTERNAL[] = {
       0, 0, 0,	&IPA_lang,	NULL },
     { OVK_NAME, OV_INTERNAL,	FALSE, "linker",		"",
       0, 0, 0,	&IPA_linker,	NULL },
+    { OVK_NAME, OV_INTERNAL,	FALSE, "fuse_ld",		"",
+      0, 0, 0,	&IPA_fuse_ld,	NULL },
 #endif
 
     { OVK_COUNT }		    /* List terminator -- must be last */

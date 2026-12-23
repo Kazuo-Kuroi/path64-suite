@@ -3783,7 +3783,10 @@ IPO_INLINE::Merge_EH_Typeinfo_Tables (void)
     }
     else
     {
-        initv_block_builder caller_tt_builder(caller_ttable);
+        // The table is a list of blocks, one for each type.
+        INITV_IDX last = INITO_val (caller_ttable);
+        while (INITV_next (last) != INITV_IDX_ZERO)
+            last = INITV_next (last);
 
         int filter = caller_typeinfos.size() + 1;
         for (PU::type_info_table::const_iterator i = callee_typeinfos.begin(); i != callee_typeinfos.end(); ++i)
@@ -3800,7 +3803,8 @@ IPO_INLINE::Merge_EH_Typeinfo_Tables (void)
                 
                 entry_builder.add_val(Enter_tcon (Host_To_Targ (MTYPE_U4, filter)));
 
-                caller_tt_builder.add_initv(entry_builder.result());
+                Set_INITV_next (last, entry_builder.result());
+                last = entry_builder.result();
 
                 filter++;
             }

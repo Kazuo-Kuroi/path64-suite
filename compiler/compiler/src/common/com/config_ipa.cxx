@@ -308,7 +308,10 @@ INT32 IPA_Output_File_Size = 0;
 /* enable devirtualization */
 BOOL IPA_Enable_Devirtualization = FALSE;
 
-BOOL IPA_Enable_Fast_Static_Analysis_VF = TRUE;
+/* Reserves a call site after each virtual call for a direct call to its
+   likely target. Nothing in IPA adds that call, so with this on the later
+   call sites of the function are matched with the wrong calls. */
+BOOL IPA_Enable_Fast_Static_Analysis_VF = FALSE;
 
 static OPTION_DESC Options_IPA[] = {
     { OVK_BOOL,	OV_VISIBLE,	FALSE, "addressing",	"",

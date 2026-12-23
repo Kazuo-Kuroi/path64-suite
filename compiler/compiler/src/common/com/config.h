@@ -771,6 +771,9 @@ extern char *IPA_lang;
 
 /* 14839: Tell ipa_link which gcc linker to invoke. */
 extern char *IPA_linker;
+
+// The -fuse-ld= argument for the final link after IPA.
+extern char *IPA_fuse_ld;
 #endif
 
 extern BOOL Scalar_Formal_Ref;		/* for fortran formal scalar refs */

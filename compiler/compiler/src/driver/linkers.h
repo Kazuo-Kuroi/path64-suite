@@ -21,6 +21,9 @@ extern void set_linker (const char *name);
 /* full path of the linker to run, or NULL after reporting an error */
 extern char *get_linker_path (void);
 
+/* the argument of -fuse-ld=, or NULL if it was not given */
+extern const char *get_fuse_ld_name (void);
+
 /* fit a GNU ld command line to the chosen linker */
 extern void adapt_linker_args (string_list_t *args);
 

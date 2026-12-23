@@ -1003,6 +1003,11 @@ _bfd_elf_merge_symbol (bfd *abfd,
      "ld -u".  */
   if ((ELF_ST_TYPE (sym->st_info) == STT_TLS || h->type == STT_TLS)
       && ELF_ST_TYPE (sym->st_info) != h->type
+#ifdef KEY
+      /* The symbols of WHIRL objects do not say that they are TLS.  */
+      && !ipa_is_whirl (abfd)
+      && (oldbfd == NULL || !ipa_is_whirl (oldbfd))
+#endif
       && oldbfd != NULL)
     {
       bfd *ntbfd, *tbfd;

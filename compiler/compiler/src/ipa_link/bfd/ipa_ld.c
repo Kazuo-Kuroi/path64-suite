@@ -1244,7 +1244,9 @@ ipa_symbol_sync(struct bfd_link_hash_entry *p_bfd_link_hash, PTR info)
 	result |= USED_IN_DSO;
     }
     if (p_elf_link_hash->def_dynamic) {
-	result |= DEF_IN_DSO;
+	/* The library's own references bind to our definition, such as a
+	   replaced operator delete or a type_info, so it must stay visible. */
+	result |= DEF_IN_DSO | USED_IN_DSO;
     }
     if (p_elf_link_hash->hidden) {
     }
@@ -1290,6 +1292,27 @@ hash_dummy(struct bfd_link_hash_entry *p_bfd_link_hash, PTR info)
 void
 cleanup_symtab_for_ipa (void)
 {
+    struct bfd_sym_chain *p_sym;
+
+    /* IPA must keep the entry point and the symbols given with -u: the
+       final link looks for them, though no object may refer to them.  */
+
+    for (p_sym = link_info.gc_sym_list; p_sym != NULL; p_sym = p_sym->next) {
+	struct elf_link_hash_entry *p_hash = (struct elf_link_hash_entry *)
+	    bfd_link_hash_lookup (link_info.hash, p_sym->name,
+				  FALSE, FALSE, TRUE);
+	if (p_hash != NULL)
+	    p_hash->ref_regular = 1;
+    }
+
+    /* The entry point's usual name, which the list does not have.  */
+    if (!link_info.shared) {
+	struct elf_link_hash_entry *p_hash = (struct elf_link_hash_entry *)
+	    bfd_link_hash_lookup (link_info.hash, "_start",
+				  FALSE, FALSE, TRUE);
+	if (p_hash != NULL)
+	    p_hash->ref_regular = 1;
+    }
 
     /* first, synch. up the symbol attributes with IPA's WHIRL symtab */
 

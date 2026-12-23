@@ -167,32 +167,90 @@ Compute_Return_Preg_Offset (WN *Callee, RETURN_PREG& rp,
 } // Compute_Return_Preg_Offset
 
 
-static inline void
-Fix_LDID_Of_Return_Preg (WN* stmt, const RETURN_PREG& rp)
+// Replace the reads of the return value of the call before wn. The calls
+// inside a comma expression have their own.
+static void
+Fix_LDID_Of_Return_Preg (WN* wn, const RETURN_PREG& rp)
 {
-    TREE_ITER iter (stmt);
-
-    while (iter.Wn () != NULL) {
-	WN* wn = iter.Wn ();
-	if (WN_operator (wn) == OPR_LDID) {
-	    // check is it's an LDID to a dedicated preg
-	    if (ST_sclass (WN_st (wn)) == SCLASS_REG) {
-		if (WN_offset (wn) == (PREG_IDX) -1) {
-		    if (WN_desc(wn) == MTYPE_M) {
-			WN_offset (wn) = 0;
-			WN_st_idx (wn) = ST_st_idx (rp.find_st ());
-		    } else {
-			WN_offset(wn) = rp.find (WN_offset (wn));
-			WN_st_idx (wn) =
-			    ST_st_idx (MTYPE_To_PREG (WN_desc (wn)));
-		    }
-		} else if (Preg_Is_Dedicated (WN_offset(wn)))
-		    WN_offset (wn) = rp.find (WN_offset (wn));
-	    }
+    switch (WN_operator (wn)) {
+    case OPR_LDID:
+	// check is it's an LDID to a dedicated preg
+	if (ST_sclass (WN_st (wn)) == SCLASS_REG) {
+	    if (WN_offset (wn) == (PREG_IDX) -1) {
+		if (WN_desc(wn) == MTYPE_M) {
+		    WN_offset (wn) = 0;
+		    WN_st_idx (wn) = ST_st_idx (rp.find_st ());
+		} else {
+		    WN_offset(wn) = rp.find (WN_offset (wn));
+		    WN_st_idx (wn) =
+			ST_st_idx (MTYPE_To_PREG (WN_desc (wn)));
+		}
+	    } else if (Preg_Is_Dedicated (WN_offset(wn)))
+		WN_offset (wn) = rp.find (WN_offset (wn));
 	}
-	++iter;
+	break;
+
+    case OPR_COMMA:
+    case OPR_BLOCK:
+	break;
+
+    case OPR_RCOMMA:
+	Fix_LDID_Of_Return_Preg (WN_kid0 (wn), rp);
+	break;
+
+    default:
+	for (INT i = 0; i < WN_kid_count (wn); ++i)
+	    if (WN_kid (wn, i))
+		Fix_LDID_Of_Return_Preg (WN_kid (wn, i), rp);
+	break;
     }
 } // Fix_LDID_Of_Return_Preg
+
+
+// The return value can be read until the next call. The read usually is in
+// the next statement, but Preopt may have moved it into a branch, and inlining
+// a call that takes the value as a parameter leaves other statements between.
+static void
+Fix_Reads_After_Call (WN* node, const RETURN_PREG& rp)
+{
+    for (; node != NULL; node = WN_next (node)) {
+	switch (WN_operator (node)) {
+	case OPR_PRAGMA:
+	case OPR_COMMENT:
+	    break;
+
+	case OPR_STID:
+	case OPR_STBITS:
+	case OPR_ISTORE:
+	case OPR_ISTBITS:
+	case OPR_MSTORE:
+	case OPR_EVAL:
+	    Fix_LDID_Of_Return_Preg (node, rp);
+	    break;
+
+	case OPR_RETURN_VAL:
+	case OPR_TRUEBR:
+	case OPR_FALSEBR:
+	case OPR_CALL:
+	case OPR_ICALL:
+	case OPR_INTRINSIC_CALL:
+	    Fix_LDID_Of_Return_Preg (node, rp);
+	    return;
+
+	case OPR_IF:
+	case OPR_SWITCH:
+	    Fix_LDID_Of_Return_Preg (WN_kid0 (node), rp);
+	    return;
+
+	case OPR_REGION:
+	    Fix_Reads_After_Call (WN_first (WN_region_body (node)), rp);
+	    return;
+
+	default:
+	    return;
+	}
+    }
+}
 
 
 // ======================================================================
@@ -232,21 +290,7 @@ Fix_Return_Pregs (WN *Call, const RETURN_PREG& rp)
 	    return;
 	}
 
-	for (INT i=0; i < rp.size (); ++i) {
-
-	    // loading of the return preg must immediately followed the call
-	    if (WN_operator (node) == OPR_STID
-#ifdef KEY
-	        // bug 13380: Due to fix to bug 11660, sometimes there may
-	        // not be an STID, but a direct RETURN_VAL of the value.
-	        || WN_operator (node) == OPR_RETURN_VAL
-#endif
-	       ) {
-		Fix_LDID_Of_Return_Preg (WN_kid0 (node), rp);
-		node = WN_next (node);
-	    } else
-		return;
-	}
+	Fix_Reads_After_Call (node, rp);
     } else {
 	// check to see if this is under a common node.
 	WN* parent = LWN_Get_Parent (Call);

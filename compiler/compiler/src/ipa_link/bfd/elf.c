@@ -2273,6 +2273,10 @@ bfd_section_from_shdr (bfd *abfd, unsigned int shindex)
 	    /* Otherwise it should be processed.  */
 	    return _bfd_elf_make_section_from_shdr (abfd, hdr, name, shindex);
 	}
+      else if (hdr->sh_type == SHT_RELR)
+	/* Current C libraries have these. Only the symbols of a shared
+	   object are needed here.  */
+	return _bfd_elf_make_section_from_shdr (abfd, hdr, name, shindex);
       else
 	/* FIXME: We should handle this section.  */
 	(*_bfd_error_handler)

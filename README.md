@@ -283,8 +283,10 @@ linker built this way. It needs x86-64 Linux with glibc.
 
 Limits:
 
-- `-ipa` always links with the binutils linker, and MIPS and IA-64 targets do
-  not support mold or illumos-ld.
+- MIPS and IA-64 targets do not support mold or illumos-ld.
+- With `-ipa`, the bundled `ipa_link` optimizes the program first and
+  `-fuse-ld=` chooses the linker for the final link. Large programs compile
+  faster with `-IPA:max_jobs=N`.
 - The driver translates the common GNU ld options for illumos-ld and passes on
   the rest. `-Wl,` options that it does not know must be illumos ones. GNU ld
   scripts are read only where they stand for a library, as glibc's `libc.so`.

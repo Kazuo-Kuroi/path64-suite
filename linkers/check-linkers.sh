@@ -77,7 +77,13 @@ echo '{ global: shown; local: *; };' > versioned.map
 "$bin/pathcc" -O2 -fPIC -c versioned.c 2>/dev/null
 "$bin/pathCC" -O2 -fPIC -c lib.cc 2>/dev/null
 "$bin/pathCC" -O2 -c main.cc 2>/dev/null
-for object in hello math start versioned lib main; do
+# With -ipa the objects hold the compiler's intermediate form.
+"$bin/pathcc" -O2 -ipa -c math.c -o math-ipa.o 2>/dev/null
+"$bin/pathCC" -O2 -ipa -c lib.cc -o lib-ipa.o 2>/dev/null
+"$bin/pathCC" -O2 -ipa -fPIC -c lib.cc -o libpic-ipa.o 2>/dev/null
+"$bin/pathCC" -O2 -ipa -c main.cc -o main-ipa.o 2>/dev/null
+for object in hello math start versioned lib main \
+              math-ipa lib-ipa libpic-ipa main-ipa; do
     [ -f $object.o ] || { echo "FAIL compiling $object" >&2; exit 1; }
 done
 
@@ -120,6 +126,18 @@ shared_library() {
     "$bin/pathCC" "$fuse" main.o -L. -llib -Wl,-rpath,. -o out
 }
 
+ipa_archive() {
+    rm -f libipa.a
+    ar cr libipa.a lib-ipa.o &&
+    "$bin/pathCC" "$fuse" -O2 -ipa main-ipa.o -L. -lipa -o out
+}
+
+ipa_shared_library() {
+    "$bin/pathCC" "$fuse" -O2 -ipa -fPIC -shared -Wl,-soname,libpic.so \
+        libpic-ipa.o -o libpic.so &&
+    "$bin/pathCC" "$fuse" -O2 -ipa main-ipa.o -L. -lpic -Wl,-rpath,. -o out
+}
+
 version_script() {
     "$bin/pathcc" "$fuse" -shared -Wl,--version-script=versioned.map \
         versioned.o -o libversioned.so || return 1
@@ -141,5 +159,13 @@ for linker; do
         "$bin/pathCC" "$fuse" -static main.o lib.o $static_libc -o out
     check "C++, shared library" "$cxx_output" 0 -- shared_library
     check "version script" versioned 0 -- version_script
+    check "C, -ipa" "4 3.000 0" 0 -- \
+        "$bin/pathcc" "$fuse" -O2 -ipa math-ipa.o -lm -o out
+    check "C++, -ipa" "$cxx_output" 0 -- \
+        "$bin/pathCC" "$fuse" -O2 -ipa main-ipa.o lib-ipa.o -o out
+    check "C++, -ipa with ordinary objects" "$cxx_output" 0 -- \
+        "$bin/pathCC" "$fuse" -O2 -ipa main-ipa.o lib.o -o out
+    check "C++, -ipa archive" "$cxx_output" 0 -- ipa_archive
+    check "C++, -ipa shared library" "$cxx_output" 0 -- ipa_shared_library
 done
 exit $failed

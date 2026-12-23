@@ -264,13 +264,19 @@ CGEMIT_Prn_Scn_In_Asm (FILE       *asm_file,
           !(scn_name && !strncmp(scn_name,".gnu.linkonce.r.",16)))
         *p++ = 'w';
 
+      // IPA marks these constant, but crtbegin.o and crtend.o have them
+      // writable, and not every linker joins sections whose flags differ.
+      if (!(scn_flags & SHF_WRITE) &&
+              (strcmp(scn_name, ".ctors") == 0 ||
+               strcmp(scn_name, ".dtors") == 0)) {
+        *p++ = 'w';
+      }
+
 #ifdef __sun
-      // .eh_frame, .ctors, .dtors sections should be writable on solaris
+      // .eh_frame should be writable on solaris
       // FIXME: check target os, not host
       if (!(scn_flags & SHF_WRITE) && 
-              (strcmp(scn_name, ".eh_frame") == 0 || 
-               strcmp(scn_name, ".ctors") == 0 ||
-               strcmp(scn_name, ".dtors") == 0)) {
+              strcmp(scn_name, ".eh_frame") == 0) {
         *p++ = 'w';
       }
 #endif // __sun

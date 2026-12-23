@@ -127,6 +127,16 @@ static const char* get_ipa_linker (int argc, char** argv)
   }
   return NULL;
 }
+
+// The driver passes on -fuse-ld=<name> as -INTERNAL:fuse_ld=<name>.
+static const char* get_ipa_fuse_ld (int argc, char** argv)
+{
+  for (INT i = 1; i < argc; ++i) {
+    if (!strncmp(argv[i], "-INTERNAL:fuse_ld=", 18))
+      return argv[i] + 18;
+  }
+  return NULL;
+}
 #endif
 
 static const char* get_linker_name(int argc, char** argv)
@@ -218,6 +228,11 @@ ipa_init_link_line (int argc, char** argv)
     free(buf);
 #endif
     ld_flags_part1->push_back (get_linker_name(arg_count, arg_vector));
+#ifdef KEY
+    const char* fuse_ld = get_ipa_fuse_ld (arg_count, arg_vector);
+    if (fuse_ld)
+      ld_flags_part1->push_back (concat_names("-fuse-ld=", fuse_ld));
+#endif
 #ifdef TARG_IA64
     ld_flags_part1->push_back (DYNAMIC_LINKER);
 #endif

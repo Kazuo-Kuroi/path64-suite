@@ -674,7 +674,11 @@ parse_args (unsigned argc, char **argv)
 
       // ipa_link will pass -static-libgcc and shared-libgcc directly to the
       // final linker.  In the meantime, change them to harmless -g.  Bug 11527.
-      else if (!strcmp(argv[i], "-static-libgcc") ||
+      // Likewise the options about startup files and libraries.
+      else if (!strcmp(argv[i], "-nostartfiles") ||
+	       !strcmp(argv[i], "-nodefaultlibs") ||
+	       !strcmp(argv[i], "-nostdlib") ||
+	       !strcmp(argv[i], "-static-libgcc") ||
 	       !strcmp(argv[i], "-shared-libgcc")) {
 	argv[i] = (char *) "-g";
       }

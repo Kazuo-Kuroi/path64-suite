@@ -5750,6 +5750,41 @@ vho_lower_do_loop ( WN * wn, WN *block )
 } /* vho_lower_do_loop */
 
 
+/* A loop test is evaluated by the calls at the end of test_block, but the loop
+ * keeps it apart from them: save the return value it reads, so that inlining
+ * the calls under IPA can find each read right after its call.
+ */
+static WN *
+vho_save_return_val ( WN * wn, WN * test_block )
+{
+  if (    WN_operator(wn) == OPR_LDID
+       && WN_st(wn) == Return_Val_Preg ) {
+
+    TYPE_ID desc = WN_desc(wn);
+
+    if (    desc == MTYPE_M
+         || MTYPE_is_complex(desc)
+         || MTYPE_is_vector(desc) )
+      return wn;
+
+    TYPE_ID  rtype   = WN_rtype(wn);
+    TY_IDX   ty_idx  = MTYPE_To_TY (rtype);
+    ST     * preg_st = MTYPE_To_PREG (rtype);
+    PREG_NUM preg    = Create_Preg (rtype, vho_lower_comma_name);
+    WN     * stid    = WN_CreateStid (OPR_STID, MTYPE_V, rtype, preg, preg_st,
+                                      ty_idx, wn);
+    WN_Set_Linenum ( stid, VHO_Srcpos );
+    WN_INSERT_BlockLast ( test_block, stid );
+    return WN_CreateLdid (OPR_LDID, rtype, rtype, preg, preg_st, ty_idx);
+  }
+
+  if ( OPERATOR_is_expression(WN_operator(wn)) )
+    for ( INT i = 0; i < WN_kid_count(wn); i++ )
+      WN_kid(wn,i) = vho_save_return_val ( WN_kid(wn,i), test_block );
+
+  return wn;
+}
+
 static WN *
 vho_lower_do_while ( WN * wn, WN *block )
 {
@@ -5774,6 +5809,8 @@ vho_lower_do_while ( WN * wn, WN *block )
 	0, LKIND_DEFAULT);
 
   test = vho_lower_expr ( WN_while_test(wn), test_block, &bool_info );
+  if ( test )
+    test = vho_save_return_val ( test, test_block );
 
   if (    bool_info.used_true_label
        || bool_info.used_false_label ) {
@@ -7265,6 +7302,8 @@ vho_lower_while_do ( WN * wn, WN *block )
 
   // Lower the loop test
   test = vho_lower_expr ( copy, test_block, &bool_info );
+  if ( test )
+    test = vho_save_return_val ( test, test_block );
 
   if (    bool_info.used_true_label
        || bool_info.used_false_label ) {
@@ -7429,6 +7468,7 @@ vho_lower_while_do ( WN * wn, WN *block )
 	WN_Set_Linenum( test_block, VHO_Srcpos );
 
 	test = vho_lower_expr( copy, test_block, &bool_info );
+	test = vho_save_return_val ( test, test_block );
       }
 
       WN *test_top = test;
@@ -7440,6 +7480,7 @@ vho_lower_while_do ( WN * wn, WN *block )
       WN_Set_Linenum ( test_block, VHO_Srcpos );
 
       test = vho_lower_expr ( test_original, test_block, &bool_info );
+      test = vho_save_return_val ( test, test_block );
 
       if ( vho_lower_labels_defined )
         vho_lower_rename_labels_defined ( test_block );

@@ -2304,9 +2304,22 @@ add_final_ld_args (string_list_t *args)
 		}
 	    }
 	}
-        // don't add standard libraries and paths to standard libraries if
-        // ipa is enabled because all standard libraries will be added by
-        // driver
+        // The final link adds the standard libraries itself, but IPA must
+        // know which symbols they use and define: ipa_link reads what comes
+        // after this option without passing it on.
+        if (shared != RELOCATABLE &&
+            !option_was_seen(O_nodefaultlibs) &&
+            !option_was_seen(O_nostdlib) &&
+            !option_was_seen(O_nostdlib__)) {
+            string_list_t *libs = get_runtime_libraries_ld_flags();
+            add_string(args, "-INTERNAL:runtime_libraries");
+#ifdef TARG_X8664
+            if (is_target_arch_X8664())
+                add_library(args, "psatomic");
+#endif
+            append_string_lists(args, libs);
+            free(libs);
+        }
         return;
     }
 
@@ -3362,6 +3375,15 @@ run_ld (void)
 	    phases_t ldphase_final = (invoked_lang == L_CC ? P_ldplus : P_ld);
 	    char *linker = get_full_phase_name(ldphase_final);
 	    add_string(args, concat_strings("-INTERNAL:linker=", linker));
+	    if (get_fuse_ld_name() != NULL)
+		add_string(args, concat_strings("-INTERNAL:fuse_ld=",
+						get_fuse_ld_name()));
+
+	    // The final link must not add what this one leaves out.
+	    if (option_was_seen(O_nostdlib))
+	      add_string(args, "-nostdlib");
+	    if (option_was_seen(O_nodefaultlibs))
+	      add_string(args, "-nodefaultlibs");
 
 	    // bug 14359: maintain source PU order under -g -ipa
 	    if (glevel > 1) {

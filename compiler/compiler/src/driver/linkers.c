@@ -121,8 +121,9 @@ find_program_in_path (const char *program)
 }
 
 
-char *
-get_linker_path (void)
+/* The linker that writes the output file, or NULL after an error. */
+static char *
+get_final_linker_path (void)
 {
     char *path;
 
@@ -132,15 +133,6 @@ get_linker_path (void)
         linker_chosen = FALSE;
     }
 #endif
-
-    if (ipa == TRUE) {
-        /* ipa_link runs the final link itself, with GNU ld's options. */
-        if (linker_chosen && linker_kind() != LINKER_GNU) {
-            error("-fuse-ld=%s cannot be used with -ipa", linker->name);
-            return NULL;
-        }
-        return get_full_phase_name(P_ipa_link);
-    }
 
 #ifdef TARG_X8664
     const boolean x86 = is_target_arch_X8664();
@@ -191,6 +183,26 @@ get_linker_path (void)
         error("cannot find %s for -fuse-ld=%s in %s",
               linker->program, linker->name, PSC_BINUTILS_DIR);
     return NULL;
+}
+
+
+char *
+get_linker_path (void)
+{
+    char *path = get_final_linker_path();
+
+    /* ipa_link takes GNU ld's options. It has the driver do the final link
+     * of what it has compiled, with the linker from get_fuse_ld_name(). */
+    if (ipa == TRUE && path != NULL)
+        return get_full_phase_name(P_ipa_link);
+    return path;
+}
+
+
+const char *
+get_fuse_ld_name (void)
+{
+    return linker_chosen ? linker->name : NULL;
 }
 
 

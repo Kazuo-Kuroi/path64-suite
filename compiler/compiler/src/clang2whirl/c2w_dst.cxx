@@ -264,6 +264,8 @@ WhirlDstBuilder::CreateDstForFunc(ST_IDX st, TY_IDX rtype) {
                                             false,                // prototyped
                                             true,                 // artificial
                                             true);                // internal
+  // IPA updates the symbols of those under the compile unit only.
+  DST_append_child(_builder->Scope().GlobalDst(), func_dst);
   return func_dst;
 }
 

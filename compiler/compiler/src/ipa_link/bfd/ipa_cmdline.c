@@ -710,6 +710,11 @@ ipa_search_command_line(int argc,
 		blank_arg(argv,i);
 	    	continue;
 	    }
+	    /* The libraries that the final link adds by itself follow.  */
+	    if ((strcmp (string, "-INTERNAL:runtime_libraries") == 0)) {
+		blank_arg(argv,i);
+		break;
+	    }
 	    if ((strncmp (string, "-INTERNAL:", strlen ("-INTERNAL:")) == 0)) {
 	    	ipa_opt(&argv[i]);
 		blank_arg(argv,i);

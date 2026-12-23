@@ -1643,6 +1643,11 @@ SUMMARIZE<program>::Process_procedure (WN* w)
 #endif
 	    Process_IO(w2);
 	    break;
+	case OPR_PREFETCH:
+	    // Keep calls to functions that only prefetch, as for OPR_IO.
+	    Direct_Mod_Ref = TRUE;
+	    proc->Set_has_side_effect ();
+	    break;
 	case OPR_ILDA:
 	case OPR_MLOAD:
 #ifdef KEY

@@ -73,6 +73,11 @@ if("${CMAKE_SYSTEM_NAME}" STREQUAL "SunOS")
     set(targ "i386-pc-solaris2.11")
 else()
     set(targ "${PSC_TARGET}")
+    # Red Hat's triplets, as x86_64-redhat-linux, lack the last part, which
+    # bfd's patterns need.
+    if("${targ}" MATCHES "-linux$")
+        set(targ "${targ}-gnu")
+    endif()
 endif()
 
 set_property(SOURCE ldmain.c PROPERTY COMPILE_DEFINITIONS DEFAULT_EMULATION="elf_${arch}";SCRIPTDIR="${INSTALL_DIR}/${PSC_TARGET}/lib";BINDIR="${INSTALL_DIR}/bin";TOOLBINDIR="${INSTALL_DIR}/${PSC_TARGET}/bin";TARGET="${targ}";TARGET_SYSTEM_ROOT="")

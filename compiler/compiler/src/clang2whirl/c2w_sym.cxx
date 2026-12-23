@@ -520,7 +520,7 @@ WhirlSymBuilder::EmitCXXPureVirtualST() {
   ty_idx = (TY_IDX) pu_idx;
   ST *st = New_ST(GLOBAL_SYMTAB);
   ST_Init (st, Save_Str("__cxa_pure_virtual"), CLASS_FUNC,
-           SCLASS_TEXT, EXPORT_LOCAL, ty_idx);
+           SCLASS_EXTERN, EXPORT_PREEMPTIBLE, ty_idx);
   return ST_st_idx(st);
 }
 
