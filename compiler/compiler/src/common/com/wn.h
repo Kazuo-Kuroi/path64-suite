@@ -817,6 +817,9 @@ WN_CreateStid(OPCODE opc, WN_OFFSET offset, ST *st, TY_IDX ty, WN *value, UINT f
 }
 
 extern WN *WN_CreatePrefetch( WN_OFFSET offset,  UINT32 flag, WN *addr);
+// A prefetch written in the source, as __builtin_prefetch: LOCALITY is from
+// 0 (not kept in the caches) to 3 (kept in all of them).
+extern WN *WN_CreateManualPrefetch (WN *addr, BOOL write, INT locality);
 extern WN *WN_CreatePrefetchx(UINT32 flag, WN *addr1, WN *addr2);
 
 extern WN *WN_CreateIo(IOSTATEMENT iostatement, mINT16 kid_count);

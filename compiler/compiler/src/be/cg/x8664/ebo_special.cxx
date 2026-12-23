@@ -2807,6 +2807,9 @@ BOOL Delete_Unwanted_Prefetches ( OP* op )
   // bug 10953: LNO tells me this prefetch must be kept
   if(PF_GET_KEEP_ANYWAY(WN_prefetch_flag(mem_wn)))
    return FALSE;
+  // This is to clean up what LNO generated; the user wants the others.
+  if (WN_pf_manual(mem_wn))
+    return FALSE;
 #endif  
   if (OP_find_opnd_use( op, OU_base ) >= 0)
     base = OP_opnd( op, OP_find_opnd_use( op, OU_base ));

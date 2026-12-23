@@ -1216,6 +1216,10 @@ Add_PregTNs_To_BB (PREG_LIST *prl0, BB *bb, BOOL prepend)
     CGSPILL_Append_Ops (bb, &ops);
 }
 
+#ifdef TARG_X8664
+static WN *Skip_Shift_Count_Mask (WN *expr);
+#endif
+
 /* Check if the parent WHIRL node can take an immediate operand
  * of the value const_val. If parent is NULL, return FALSE.
  */
@@ -3858,7 +3862,12 @@ Expand_Expr (
 
   default:
     for (i = 0; i < num_opnds; i++) {
-      opnd_tn[i] = Expand_Expr (WN_kid(expr, i), expr, NULL);
+      WN *kid = WN_kid(expr, i);
+#ifdef TARG_X8664
+      if (i == 1 && (opr == OPR_SHL || opr == OPR_LSHR || opr == OPR_ASHR))
+	kid = Skip_Shift_Count_Mask (expr);
+#endif
+      opnd_tn[i] = Expand_Expr (kid, expr, NULL);
       /* TODO: verify that the opnd_tn is the right type. */
       if (TN_has_value(opnd_tn[i])) {
 #if TODO_MONGOOSE
@@ -4582,6 +4591,66 @@ WHIRL_Compare_To_OP_variant (OPCODE opcode, BOOL invert)
   return variant;
 }
 
+#ifdef TARG_X8664
+/* The variants are for comparisons with a 32-bit result. The type of the result
+ * does not matter to a branch.
+ */
+static OPCODE
+Branch_Compare_Opcode (WN *condition)
+{
+  if (OPERATOR_is_compare(WN_operator(condition)) &&
+      (WN_rtype(condition) == MTYPE_I8 || WN_rtype(condition) == MTYPE_U8))
+    return OPCODE_make_op(WN_operator(condition), MTYPE_I4, WN_desc(condition));
+  return WN_opcode(condition);
+}
+
+/* Given __builtin_expect(x,c) != 0 where x is a comparison, return x. For
+ * __builtin_expect(x,c) == 0 return x too, and flip <invert>. Otherwise return
+ * <condition>. The probability is taken from the branch's WHIRL later on, see
+ * get_branch_confidence, so do not change that.
+ */
+static WN *
+Skip_Builtin_Expect (WN *condition, BOOL *invert)
+{
+  if (!WN_operator_is(condition, OPR_EQ) && !WN_operator_is(condition, OPR_NE))
+    return condition;
+  WN *expect = WN_kid0(condition);
+  WN *zero = WN_kid1(condition);
+  if (!WN_operator_is(zero, OPR_INTCONST) || WN_const_val(zero) != 0 ||
+      !WN_operator_is(expect, OPR_INTRINSIC_OP) ||
+      WN_intrinsic(expect) != INTRN_EXPECT)
+    return condition;
+
+  WN *value = WN_kid0(WN_kid0(expect));
+  // Widening the result of a comparison does not change it.
+  while (WN_operator_is(value, OPR_CVT) &&
+	 MTYPE_is_integral(WN_rtype(value)) && MTYPE_is_integral(WN_desc(value)))
+    value = WN_kid0(value);
+  if (!OPERATOR_is_compare(WN_operator(value)) ||
+      MTYPE_is_vector(WN_rtype(value)) || MTYPE_is_vector(WN_desc(value)) ||
+      WHIRL_Compare_To_OP_variant(Branch_Compare_Opcode(value), FALSE) == V_BR_NONE)
+    return condition;
+  if (WN_operator_is(condition, OPR_EQ))
+    *invert = !*invert;
+  return value;
+}
+
+/* The hardware uses only the low 5 or 6 bits of the count of shift <expr>. If
+ * all that the count's BAND does is to keep these, return the BAND's operand.
+ */
+static WN *
+Skip_Shift_Count_Mask (WN *expr)
+{
+  WN *count = WN_kid1(expr);
+  if (OP_NEED_PAIR(WN_rtype(expr)) || !WN_operator_is(count, OPR_BAND) ||
+      !WN_operator_is(WN_kid1(count), OPR_INTCONST) ||
+      WN_operator_is(WN_kid0(count), OPR_INTCONST))
+    return count;
+  const INT64 used = MTYPE_is_size_double(WN_rtype(expr)) ? 63 : 31;
+  return (WN_const_val(WN_kid1(count)) & used) == used ? WN_kid0(count) : count;
+}
+#endif
+
 /* Handle expansion of a TRUEBR and FALSEBR. */
 static void
 Handle_CONDBR (WN *branch)
@@ -4594,7 +4663,12 @@ Handle_CONDBR (WN *branch)
 
   condition = WN_kid0 (branch);
   invert = (WN_opcode(branch) == OPC_FALSEBR);
+#ifdef TARG_X8664
+  condition = Skip_Builtin_Expect (condition, &invert);
+  variant = WHIRL_Compare_To_OP_variant (Branch_Compare_Opcode(condition), invert);
+#else
   variant = WHIRL_Compare_To_OP_variant (WN_opcode(condition), invert);
+#endif
 
   if (variant != V_BR_NONE) {
     operand0 = Expand_Expr (WN_kid0(condition), condition, NULL);

@@ -584,14 +584,14 @@ void Expand_Branch ( TN *targ, TN *src1, TN *src2, VARIANT variant, OPS *ops)
 	  ? ( is_64bit ? TOP_comisd : TOP_comiss ) : TOP_fucomi;
 	break;
       case V_BR_QLE:
-        flip_opnds = false_br;
-	jmp_opcode = false_br ? TOP_jb : TOP_jbe;
+        flip_opnds = TRUE;	// jbe is also taken if the operands are unordered
+	jmp_opcode = false_br ? TOP_jb : TOP_jae;
 	cmp_opcode = TOP_fucomi;
 	break;
       case V_BR_FLE:
       case V_BR_DLE:
-        flip_opnds = false_br;
-	jmp_opcode = false_br ? TOP_jb : TOP_jbe;
+        flip_opnds = TRUE;
+	jmp_opcode = false_br ? TOP_jb : TOP_jae;
 	cmp_opcode = Is_Target_SSE2()
 	  ? ( is_64bit ? TOP_comisd : TOP_comiss ) : TOP_fucomi;
 	break;

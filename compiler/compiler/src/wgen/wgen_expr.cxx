@@ -7731,24 +7731,17 @@ WGEN_Expand_Expr (gs_t exp,
 		  // prefetch address
 		  gs_t pf_arg = gs_tree_operand (exp, 1);
 		  WN * pf_addr = WGEN_Expand_Expr (gs_tree_value (pf_arg));
-		  // Note 2nd/3rd argument optional
-		  // read/write access
+		  // 2nd (write) and 3rd (locality) argument optional
+		  int write = 0, locality = 3;
 		  pf_arg = gs_tree_chain (pf_arg);
-		  UINT32 pf_flag = 0;
-		  int access = 0;
 		  if (pf_arg && gs_tree_code (gs_tree_value (pf_arg)) == GS_INTEGER_CST)
-		    access = gs_get_integer_value (gs_tree_value (pf_arg));
-		  if (access == 0)
-		    PF_SET_READ (pf_flag);
-		  else // should be 1 (write access)
-		    PF_SET_WRITE (pf_flag);
-		  // Ignore 3rd argument which gives a measure of temporal
-		  // locality. LNO does analyze the temporal locality, but
-		  // not sure what is a good way to encode it in PREFETCH.
-		  PF_SET_MANUAL (pf_flag); // manual prefetch
-
-		  WGEN_Stmt_Append (WN_CreatePrefetch (0, pf_flag, pf_addr),
-		                   Get_Srcpos());
+		    write = gs_get_integer_value (gs_tree_value (pf_arg));
+		  if (pf_arg)
+		    pf_arg = gs_tree_chain (pf_arg);
+		  if (pf_arg && gs_tree_code (gs_tree_value (pf_arg)) == GS_INTEGER_CST)
+		    locality = gs_get_integer_value (gs_tree_value (pf_arg));
+		  WGEN_Stmt_Append (WN_CreateManualPrefetch (pf_addr, write, locality),
+		                    Get_Srcpos());
 		  whirl_generated = TRUE;
 		}
 		break;

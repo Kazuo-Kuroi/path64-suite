@@ -1373,6 +1373,25 @@ WN *WN_CreatePrefetch(WN_OFFSET offset, UINT32 flag, WN *addr)
   return(wn);
 }
 
+WN *WN_CreateManualPrefetch (WN *addr, BOOL write, INT locality)
+{
+  UINT32 flag = 0;
+  if (write)
+    PF_SET_WRITE (flag);
+  else
+    PF_SET_READ (flag);
+  // The strides are not known, only the level of the cache. A write always
+  // goes to the first level: there is no instruction for the others.
+  if (write || locality == 0 || locality == 3)
+    PF_SET_STRIDE_1L (flag, 1);
+  else
+    PF_SET_STRIDE_2L (flag, 1);
+  if (locality == 0)
+    PF_SET_NON_TEMPORAL (flag);
+  PF_SET_MANUAL (flag);
+  return WN_CreatePrefetch (0, flag, addr);
+}
+
 WN *WN_CreateIo(IOSTATEMENT iostatement, mINT16 kid_count)
 {
   WN *wn;

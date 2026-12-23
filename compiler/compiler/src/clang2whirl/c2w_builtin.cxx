@@ -936,8 +936,14 @@ WhirlExprBuilder::ConvertBuiltinExpr(const CallExpr *expr, const FunctionDecl *d
       WN *addr = ConvertToNode(expr->getArg(0));
       Is_True(addr && OPERATOR_is_expression(WN_operator(addr)),
               ("wrong prefetch address"));
-      // TODO: handle prefetch flags
-      WN *wn = WN_CreatePrefetch(0, 0, addr);
+      // The optional arguments are constants: write, and locality.
+      const ASTContext &ctx = *_builder->Context();
+      const unsigned n = expr->getNumArgs();
+      const bool write =
+        n > 1 && expr->getArg(1)->EvaluateKnownConstInt(ctx) != 0;
+      const INT locality =
+        n > 2 ? expr->getArg(2)->EvaluateKnownConstInt(ctx).getSExtValue() : 3;
+      WN *wn = WN_CreateManualPrefetch(addr, write, locality);
       WN_Set_Linenum(wn, GetSrcPos());
       return Result::nwNode(wn, 0);
     }
@@ -1349,7 +1355,9 @@ WhirlExprBuilder::ConvertTargetBuiltinExpr(const CallExpr *expr, const FunctionD
   if (full.startswith("__builtin_ia32_"))
     name = full.drop_front(sizeof("__builtin_ia32_") - 1).str();
   else if (full == "_mm_prefetch") {
-    WN *wn = WN_CreatePrefetch(0, 0, ConvertToNode(expr->getArg(0)));
+    const INT hint = expr->getArg(1)->EvaluateKnownConstInt(
+      *_builder->Context()).getSExtValue();
+    WN *wn = WN_CreateManualPrefetch(ConvertToNode(expr->getArg(0)), FALSE, hint);
     WN_Set_Linenum(wn, GetSrcPos());
     return Result::nwNode(wn, 0);
   }

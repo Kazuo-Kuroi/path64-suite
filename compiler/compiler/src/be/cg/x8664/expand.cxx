@@ -9813,7 +9813,7 @@ BOOL
 Target_Has_Immediate_Operand (WN *parent, WN *expr)
 {
   OPERATOR opr = WN_operator(parent);
-  return opr == OPR_ADD || opr == OPR_SUB || opr == OPR_EQ ||
+  return opr == OPR_ADD || opr == OPR_SUB || opr == OPR_EQ || opr == OPR_NE ||
          opr == OPR_BAND || opr == OPR_BIOR || opr == OPR_BXOR ||
          opr == OPR_LT || opr == OPR_LE || opr == OPR_GT || opr == OPR_GE ||
          opr == OPR_LSHR || opr == OPR_ASHR || opr == OPR_SHL;
