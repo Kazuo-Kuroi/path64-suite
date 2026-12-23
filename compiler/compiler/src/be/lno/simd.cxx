@@ -5666,6 +5666,217 @@ static void Simd_Finalize_Loops(WN *innerloop, WN *remainderloop, INT vect, WN *
   adg->Fission_Dep_Update(innerloop, 1);
 }
 
+// Path64: sums of products of 16-bit integers,
+//
+//   int s;  short a[], b[];
+//   s += a[i] * b[i];
+//
+// The products are 32 bits wide but the operands are not, so the general code
+// below, which gives a statement a single element size, cannot vectorize this.
+// PMADDWD multiplies eight pairs of signed 16-bit values and adds the products
+// pairwise into four 32-bit sums. The order of the additions does not matter,
+// because they wrap.
+
+// The 32-bit expression without conversions between I4 and U4.
+static WN *Madd_Skip_Cvt(WN *wn)
+{
+  while (WN_operator(wn) == OPR_CVT &&
+         MTYPE_is_integral(WN_desc(wn)) && MTYPE_is_integral(WN_rtype(wn)) &&
+         MTYPE_byte_size(WN_desc(wn)) == 4 && MTYPE_byte_size(WN_rtype(wn)) == 4)
+    wn = WN_kid0(wn);
+  return wn;
+}
+
+static BOOL Madd_Is_Int32(WN *wn)
+{
+  return WN_rtype(wn) == MTYPE_I4 || WN_rtype(wn) == MTYPE_U4;
+}
+
+// Is every variable in the address either the loop index or invariant, and is
+// nothing loaded through a pointer?
+static BOOL Madd_Good_Address(WN *wn, WN *loop)
+{
+  if (WN_operator(wn) == OPR_LDID)
+    return SYMBOL(wn) == SYMBOL(WN_index(loop)) || Is_Invariant_Ldid(wn, loop);
+  if (OPERATOR_is_load(WN_operator(wn)))
+    return FALSE;
+  for (INT i = 0; i < WN_kid_count(wn); i++)
+    if (!Madd_Good_Address(WN_kid(wn, i), loop))
+      return FALSE;
+  return TRUE;
+}
+
+// A load of consecutive signed 16-bit elements that store does not change?
+static BOOL Madd_Good_Load(WN *wn, WN *loop, WN *store)
+{
+  if (WN_operator(wn) != OPR_ILOAD || WN_desc(wn) != MTYPE_I2 ||
+      !Madd_Is_Int32(wn) || WN_Is_Volatile_Mem(wn) ||
+      WN_operator(WN_kid0(wn)) != OPR_ARRAY ||
+      ABS(WN_element_size(WN_kid0(wn))) != 2)
+    return FALSE;
+  ACCESS_ARRAY *aa = (ACCESS_ARRAY*)WN_MAP_Get(LNO_Info_Map, WN_kid0(wn));
+  if (aa == NULL || aa->Too_Messy)
+    return FALSE;
+  INT depth = Do_Loop_Depth(loop);
+  for (INT i = 0; i < aa->Num_Vec(); i++) {
+    ACCESS_VECTOR *av = aa->Dim(i);
+    if (av->Too_Messy || av->Contains_Non_Lin_Symb() ||
+        av->Loop_Coeff(depth) != (i == aa->Num_Vec() - 1 ? 1 : 0))
+      return FALSE;
+  }
+  return Madd_Good_Address(WN_kid0(wn), loop) &&
+         Aliased(Alias_Mgr, store, wn) == NOT_ALIASED;
+}
+
+// A signed 16-bit value that is the same in every iteration?
+static BOOL Madd_Good_Invariant(WN *wn, WN *loop)
+{
+  if (WN_operator(wn) == OPR_INTCONST)
+    return WN_const_val(wn) >= -32768 && WN_const_val(wn) <= 32767;
+  return WN_operator(wn) == OPR_LDID && WN_desc(wn) == MTYPE_I2 &&
+         Madd_Is_Int32(wn) && !WN_Is_Volatile_Mem(wn) &&
+         Is_Invariant_Ldid(wn, loop);
+}
+
+// Can the term be computed with PMADDWD? It is a sum of 16-bit elements and
+// products of two 16-bit values.
+static BOOL Madd_Good_Term(WN *wn, WN *loop, WN *store)
+{
+  wn = Madd_Skip_Cvt(wn);
+  if (!Madd_Is_Int32(wn))
+    return FALSE;
+  if (WN_operator(wn) == OPR_ADD || WN_operator(wn) == OPR_SUB)
+    return Madd_Good_Term(WN_kid0(wn), loop, store) &&
+           Madd_Good_Term(WN_kid1(wn), loop, store);
+  if (WN_operator(wn) == OPR_MPY) {
+    WN *x = Madd_Skip_Cvt(WN_kid0(wn));
+    WN *y = Madd_Skip_Cvt(WN_kid1(wn));
+    BOOL load_x = Madd_Good_Load(x, loop, store);
+    BOOL load_y = Madd_Good_Load(y, loop, store);
+    return (load_x || load_y) &&
+           (load_x || Madd_Good_Invariant(x, loop)) &&
+           (load_y || Madd_Good_Invariant(y, loop));
+  }
+  return Madd_Good_Load(wn, loop, store);
+}
+
+// Is stmt a sum that can be computed with PMADDWD? Returns the kid of the
+// addition that loads the sum, or -1.
+static INT Madd_Reduction_Kid(WN *stmt, WN *loop)
+{
+  if (WN_operator(stmt) != OPR_STID ||
+      (WN_desc(stmt) != MTYPE_I4 && WN_desc(stmt) != MTYPE_U4) ||
+      WN_Is_Volatile_Mem(stmt) ||
+      curr_simd_red_manager->Which_Reduction(stmt) != RED_ADD)
+    return -1;
+  WN *add = WN_kid0(stmt);
+  if (!Madd_Is_Int32(add) ||
+      (WN_operator(add) != OPR_ADD && WN_operator(add) != OPR_SUB))
+    return -1;
+  for (INT k = 0; k < (WN_operator(add) == OPR_ADD ? 2 : 1); k++) {
+    WN *load = WN_kid(add, k);
+    if (WN_operator(load) == OPR_LDID && SYMBOL(load) == SYMBOL(stmt) &&
+        (WN_desc(load) == MTYPE_I4 || WN_desc(load) == MTYPE_U4) &&
+        curr_simd_red_manager->Which_Reduction(load) == RED_ADD &&
+        Madd_Good_Term(WN_kid(add, 1 - k), loop, stmt))
+      return k;
+  }
+  return -1;
+}
+
+static BOOL Madd_Good_Loop(WN *loop)
+{
+  if (!LNO_Simd_Reduction || curr_simd_red_manager == NULL ||
+      Do_Loop_Is_Mp(loop))
+    return FALSE;
+  DO_LOOP_INFO *dli = Get_Do_Loop_Info(loop);
+  if (dli->Est_Num_Iterations < 16 ||
+      !dli->Step->Is_Const() || dli->Step->Const_Offset != 1)
+    return FALSE;
+  WN *body = WN_do_body(loop);
+  if (WN_first(body) == NULL)
+    return FALSE;
+  for (WN *stmt = WN_first(body); stmt; stmt = WN_next(stmt)) {
+    if (Madd_Reduction_Kid(stmt, loop) < 0)
+      return FALSE;
+    for (WN *prev = WN_first(body); prev != stmt; prev = WN_next(prev))
+      if (SYMBOL(prev) == SYMBOL(stmt))
+        return FALSE;
+  }
+  return TRUE;
+}
+
+static WN *Madd_Vector_Const(INT value)
+{
+  TCON tcon = Host_To_Targ(MTYPE_I4, value);
+  ST *sym = New_Const_Sym(Enter_tcon(tcon), Be_Type_Tbl(MTYPE_I2));
+  return WN_CreateConst(OPR_CONST, MTYPE_V16I2, MTYPE_V, sym);
+}
+
+// The vector of 16-bit values for an operand of a product.
+static WN *Madd_Vectorize_Operand(WN *wn)
+{
+  wn = Madd_Skip_Cvt(wn);
+  if (WN_operator(wn) == OPR_INTCONST)
+    return Madd_Vector_Const((INT) WN_const_val(wn));
+  if (WN_operator(wn) == OPR_LDID)
+    return LWN_CreateExp1(OPCODE_make_op(OPR_REPLICATE, MTYPE_V16I2, MTYPE_I2),
+                          wn);
+  WN_set_desc(wn, MTYPE_V16I2);
+  WN_set_rtype(wn, MTYPE_V16I2);
+  return wn;
+}
+
+// The vector of four 32-bit sums for a term.
+static WN *Madd_Vectorize_Term(WN *wn)
+{
+  wn = Madd_Skip_Cvt(wn);
+  if (WN_operator(wn) == OPR_ADD || WN_operator(wn) == OPR_SUB) {
+    WN_kid0(wn) = Madd_Vectorize_Term(WN_kid0(wn));
+    WN_kid1(wn) = Madd_Vectorize_Term(WN_kid1(wn));
+    WN_set_rtype(wn, MTYPE_V16I4);
+    return wn;
+  }
+  WN *x, *y;
+  if (WN_operator(wn) == OPR_MPY) {
+    x = Madd_Vectorize_Operand(WN_kid0(wn));
+    y = Madd_Vectorize_Operand(WN_kid1(wn));
+  } else {
+    x = Madd_Vectorize_Operand(wn);
+    y = Madd_Vector_Const(1);
+  }
+  WN *kids[2];
+  kids[0] = WN_CreateParm(MTYPE_V16I2, x, Be_Type_Tbl(MTYPE_V16I2),
+                          WN_PARM_BY_VALUE);
+  kids[1] = WN_CreateParm(MTYPE_V16I2, y, Be_Type_Tbl(MTYPE_V16I2),
+                          WN_PARM_BY_VALUE);
+  return WN_Create_Intrinsic(OPR_INTRINSIC_OP, MTYPE_V16I4, MTYPE_V,
+                             INTRN_PMADDWD, 2, kids);
+}
+
+static void Simd_Multiply_Add(WN *innerloop)
+{
+  index_type = WN_rtype(WN_end(innerloop));
+  WN *remainderloop = Simd_Create_Remainder_Loop(innerloop);
+  WN *last_reduction = NULL;
+  WN *next;
+  for (WN *stmt = WN_first(WN_do_body(innerloop)); stmt; stmt = next) {
+    next = WN_next(stmt);
+    INT kid = Madd_Reduction_Kid(stmt, innerloop);
+    FmtAssert(kid >= 0, ("Simd_Multiply_Add: not a sum of products"));
+    WN *add = WN_kid0(stmt);
+    WN_kid(add, 1 - kid) = Madd_Vectorize_Term(WN_kid(add, 1 - kid));
+    LWN_Parentize(add);
+    WN *red = Simd_Vectorize_Scalar_Reduction(WN_kid(add, kid), stmt, add,
+                                              innerloop, MTYPE_V16I4, kid);
+    WN_set_rtype(add, MTYPE_V16I4);
+    // each one is inserted right after the loop, so the first ends up last
+    if (last_reduction == NULL)
+      last_reduction = red;
+  }
+  Simd_Finalize_Loops(innerloop, remainderloop, 8, last_reduction);
+}
+
 // Vectorize an innerloop
 static INT Simd(WN* innerloop, BOOL Is_256_bits)
 {
@@ -5677,7 +5888,7 @@ static INT Simd(WN* innerloop, BOOL Is_256_bits)
   char verbose_msg[128];
   if(!Simd_Pre_Analysis(innerloop, verbose_msg)){
      if (debug || LNO_Simd_Verbose || LNO_Lno_Verbose){
-         LNO_Trace( LNO_VECTORIZE_EVENT, 
+         LNO_Trace( LNO_VECTORIZE_EVENT,
                  Src_File_Name,
                  Srcpos_To_Line(WN_Get_Linenum(innerloop)),
                  ST_name(WN_entry_name(Current_Func_Node)),
@@ -5693,20 +5904,32 @@ static INT Simd(WN* innerloop, BOOL Is_256_bits)
 	Last_Vectorizable_Loop_Id == LNO_Simd_Loop_Skip_Equal)
       return 0;
   }
- 
+
   MEM_POOL_Push(&SIMD_default_pool);
   {
   DO_LOOP_INFO* dli=Get_Do_Loop_Info(innerloop);
   WN *stmt, *simd_op, *istore;
   WN *body = WN_do_body(innerloop);
   BOOL save_simp_state = WN_Simplifier_Enable(FALSE);
-  Simd_Mark_Code(WN_do_body(innerloop)); 
+  Simd_Mark_Code(WN_do_body(innerloop));
   WN_Simplifier_Enable(save_simp_state);
+
+  if (!Is_256_bits && Madd_Good_Loop(innerloop)) {
+    Simd_Multiply_Add(innerloop);
+    MEM_POOL_Pop(&SIMD_default_pool);
+    if (debug || LNO_Simd_Verbose || LNO_Lno_Verbose)
+      LNO_Trace( LNO_VECTORIZE_EVENT,
+                 Src_File_Name,
+                 Srcpos_To_Line(WN_Get_Linenum(innerloop)),
+                 ST_name(WN_entry_name(Current_Func_Node)),
+                 "loop was vectorized", "");
+    return 1;
+  }
 
   if(!Simd_Analysis(innerloop,verbose_msg, Is_256_bits)){
     MEM_POOL_Pop(&SIMD_default_pool);
     if (debug || LNO_Simd_Verbose || LNO_Lno_Verbose){
-        LNO_Trace( LNO_VECTORIZE_EVENT, 
+        LNO_Trace( LNO_VECTORIZE_EVENT,
                  Src_File_Name,
                  Srcpos_To_Line(WN_Get_Linenum(innerloop)),
                  ST_name(WN_entry_name(Current_Func_Node)),
