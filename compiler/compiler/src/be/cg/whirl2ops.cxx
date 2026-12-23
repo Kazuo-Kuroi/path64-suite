@@ -4792,6 +4792,23 @@ static void Handle_Trap(WN *trap)
 }
 
 
+// Find the load of PREG_NUM in the expression tree WN, or return NULL.
+static WN*
+Find_Preg_Load (WN* wn, PREG_NUM preg_num)
+{
+  if (OPERATOR_is_load(WN_operator(wn)) &&
+      WN_has_sym(wn) &&
+      WN_class(wn) == CLASS_PREG &&
+      WN_offset(wn) == preg_num)
+    return wn;
+  for (INT i = 0; i < WN_kid_count(wn); i++) {
+    WN* load = Find_Preg_Load(WN_kid(wn, i), preg_num);
+    if (load != NULL)
+      return load;
+  }
+  return NULL;
+}
+
 // Try to find the load/store following the asm that matches
 // the out parameter index.  Return NULL if not found.
 // TODO:  search past first stmt for matching store.
@@ -4820,6 +4837,11 @@ Find_Asm_Out_Parameter_Load (const WN* stmt, PREG_NUM preg_num, ST** ded_st)
           break;
         }
       }
+      // The optimizer may have made the output part of a larger expression,
+      // such as a COMPOSE_BITS that puts it into a struct kept in a preg.
+      load = Find_Preg_Load(WN_kid0(stmt), preg_num);
+      if (load != NULL)
+        return load;
     }
   }
   if (ret_load) {

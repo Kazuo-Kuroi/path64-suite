@@ -1440,16 +1440,6 @@ WGEN_Lhs_Of_Modify_Expr(gs_code_t assign_code,
         preg    = Create_Preg (Pointer_Mtype, NULL);
         wn      = WN_Stid (Pointer_Mtype, preg, preg_st, address_ty_idx, addr_wn);
         WGEN_Set_ST_Addr_Saved (addr_wn);
-#ifdef KEY
-	// Handle function calls for asm input-output constraints
-	// see torture test 990130-1.c
-	WN *body = WGEN_Stmt_Top();
-	if (body &&		// Do prepend only for asm's.  Bug 4732.
-	    WN_last(body) &&
-	    WN_operator(WN_last(body)) == OPR_ASM_STMT) {
-	  WGEN_Stmt_Prepend_Last (wn, Get_Srcpos());
-	} else
-#endif /* KEY */
         WGEN_Stmt_Append (wn, Get_Srcpos());
         addr_wn = WN_Ldid (Pointer_Mtype, preg, preg_st, address_ty_idx);
       }

@@ -1255,6 +1255,42 @@ static PREG_NUM asm_neg_preg = -2;
 
 static const int flag_bad_asm_constraint_kills_stmt = 0;
 
+// Expand the asm output operand LVALUE, which is copied out of the negative
+// PREG_NUM.  Side effects of the operand, as in "+r" (*p++), are appended to
+// the current block, so they happen once and before the asm.  The statements
+// that have to follow the asm, normally just the store, are left in
+// COPY_OUT.  Returns an rvalue for the operand's value before the asm.
+static WN *
+expand_copy_out_operand (gs_t lvalue, PREG_NUM preg_num, WN **copy_out)
+{
+  WGEN_Stmt_Push (WN_CreateBlock (), wgen_stmk_comma, Get_Srcpos ());
+  // Always ask for the result: that makes an address with side effects get
+  // computed into a preg rather than as part of the store.
+  WN *rvalue = WGEN_Lhs_Of_Modify_Expr (GS_MODIFY_EXPR,
+					lvalue,
+					TRUE,       // need result
+					(TY_IDX) 0, // component type
+					(INT64) 0,  // component offset
+					(UINT32) 0, // field ID
+					FALSE,      // is bit field?
+					NULL,       // dummy rhs kid
+					preg_num,
+					FALSE,      // is realpart
+					FALSE);     // is imagpart
+  WN *block = WGEN_Stmt_Pop (wgen_stmk_comma);
+
+  WN *store = WN_last (block);
+  if (store != NULL &&
+      (WN_operator (store) == OPR_STID || WN_operator (store) == OPR_ISTORE)) {
+    while (WN_first (block) != store) {
+      WN *stmt = WN_EXTRACT_FromBlock (block, WN_first (block));
+      WGEN_Stmt_Append (stmt, Get_Srcpos ());
+    }
+  }
+  *copy_out = block;
+  return rvalue;
+}
+
 void
 Wgen_Expand_Asm_Operands (gs_t  string,
 			 gs_t  outputs,
@@ -1437,9 +1473,11 @@ Wgen_Expand_Asm_Operands (gs_t  string,
 
   i = 2;
 
-  // Expand the by-address output operands before appending the
-  // ASM_STMT node so side effects of these operands occur in the
-  // right place.
+  // Expand the output operands before appending the ASM_STMT node so
+  // side effects of these operands occur in the right place.
+  WN *copy_out[MAX_RECOG_OPERANDS];	// what to append after the asm
+  WN *copy_in[MAX_RECOG_OPERANDS];	// value before the asm
+  PREG_NUM copy_out_preg[MAX_RECOG_OPERANDS];
   UINT32 opnd_num = 0;
 
   for (tail = outputs;
@@ -1472,6 +1510,13 @@ Wgen_Expand_Asm_Operands (gs_t  string,
 	  opnd_num_map[j]--;
 	}
 #endif
+      }
+      else {
+	// This operand is copy-in/copy-out.
+	copy_out_preg[opnd_num] = asm_neg_preg--;
+	copy_in[opnd_num] = expand_copy_out_operand (gs_tree_value (tail),
+						     copy_out_preg[opnd_num],
+						     &copy_out[opnd_num]);
       }
       ++opnd_num;
     }
@@ -1579,8 +1624,7 @@ Wgen_Expand_Asm_Operands (gs_t  string,
   // Is Get_Srcpos the right thing to use?
   WGEN_Stmt_Append (asm_wn, Get_Srcpos ());
 
-  // Side effects of copy-out operands occur after the asm. Kind of
-  // weird, but that's what GCC does.
+  // Describe the copy-out operands and store them.
   opnd_num = 0;
 #ifdef KEY 
   // Bug 5622
@@ -1627,23 +1671,13 @@ Wgen_Expand_Asm_Operands (gs_t  string,
 #ifdef KEY
 	nonmem_opnd_num ++;
 #endif
-	WN *output_rvalue_wn = WGEN_Lhs_Of_Modify_Expr (GS_MODIFY_EXPR,
-						       gs_tree_value (tail),
-						       plus_modifier,
-						       (TY_IDX) 0, // component type
-						       (INT64) 0,  // component offset
-						       (UINT32) 0, // field ID
-						       FALSE,      // is bit field?
-						       NULL,       // dummy rhs kid
-						       asm_neg_preg, // preg num
-						       FALSE,      // is realpart
-						       FALSE);     // is imagpart
+	WGEN_Stmt_Append (copy_out[opnd_num], Get_Srcpos ());
 	if (plus_modifier)
 	  {
 	    WN_kid (asm_wn, i) =
 	      WN_CreateAsm_Input (input_opnd_constraint,
 				  opnd_num,
-				  output_rvalue_wn);
+				  copy_in[opnd_num]);
 	    ++i;
 	  }
 
@@ -1666,13 +1700,12 @@ Wgen_Expand_Asm_Operands (gs_t  string,
 	  WN_CreatePragma (WN_PRAGMA_ASM_CONSTRAINT,
 			   (ST_IDX) ST_st_idx(preg_st),
 			   (INT32) ST_st_idx(constraint_st),
-			   asm_neg_preg,
+			   copy_out_preg[opnd_num],
 			   opnd_num);
 
 	WN_INSERT_BlockAfter (output_constraint_block,
 			      WN_last (output_constraint_block),
 			      constraint_pragma);
-	--asm_neg_preg;
       }
     }
 
