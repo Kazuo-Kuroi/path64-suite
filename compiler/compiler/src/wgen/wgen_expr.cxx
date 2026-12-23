@@ -7693,12 +7693,13 @@ WGEN_Expand_Expr (gs_t exp,
 		intrinsic_op = TRUE;
 		break;
 	      case GSBI_BUILT_IN_CLZL:
-	        // INTRN_CLZ calls library routine regardless of ABI
-	        iopc = TARGET_64BIT ? INTRN_CLZ : INTRN_CLZ32;
+		// INTRN_CLZ calls library routine regardless of ABI;
+		// INTRN_CLZ32 is a bsr of the operand's width
+	        iopc = INTRN_CLZ32;
 		intrinsic_op = TRUE;
 		break;
 	      case GSBI_BUILT_IN_CLZLL:
-	        iopc = INTRN_CLZ;
+	        iopc = TARGET_64BIT ? INTRN_CLZ32 : INTRN_CLZ;
 		intrinsic_op = TRUE;
 		break;
 

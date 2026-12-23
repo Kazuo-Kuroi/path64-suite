@@ -67,11 +67,14 @@ WhirlExprBuilder::InitializeBuiltinTable() {
   BuiltinTable[BI__builtin_clzs]  = INTRN_CLZ32;
   BuiltinTable[BI__builtin_clz]   = INTRN_CLZ32;
   BuiltinTable[BI__builtin_clzl]  = INTRN_CLZ32;
-  BuiltinTable[BI__builtin_clzll] = INTRN_CLZ;
+  // INTRN_CLZ and INTRN_CTZ64 call the library. The others are expanded
+  // inline, for the width of the operand; 32-bit targets have no
+  // instruction for 64 bits.
+  BuiltinTable[BI__builtin_clzll] = TARGET_64BIT ? INTRN_CLZ32 : INTRN_CLZ;
   BuiltinTable[BI__builtin_ctzs]  = INTRN_CTZ;
   BuiltinTable[BI__builtin_ctz]   = INTRN_CTZ;
   BuiltinTable[BI__builtin_ctzl]  = INTRN_CTZ;
-  BuiltinTable[BI__builtin_ctzll] = INTRN_CTZ64;
+  BuiltinTable[BI__builtin_ctzll] = TARGET_64BIT ? INTRN_CTZ : INTRN_CTZ64;
 
 
   BuiltinTable[BI__builtin_isgreater]      = INTRN_ISGREATER;
@@ -85,6 +88,9 @@ WhirlExprBuilder::InitializeBuiltinTable() {
   BuiltinTable[BI__builtin_popcount]   = INTRN_I4POPCNT;
   BuiltinTable[BI__builtin_popcountl]  = INTRN_I8POPCNT;
   BuiltinTable[BI__builtin_popcountll] = INTRN_I8POPCNT;
+  BuiltinTable[BI__builtin_parity]   = INTRN_PARITY;
+  BuiltinTable[BI__builtin_parityl]  = INTRN_PARITY;
+  BuiltinTable[BI__builtin_parityll] = INTRN_PARITY;
 
 
   // the back end gives the target's register number, as for wgen
@@ -100,6 +106,15 @@ WhirlExprBuilder::InitializeBuiltinTable() {
   BuiltinTable[BIstrcpy]  = INTRN_STRCPY;
   BuiltinTable[BIstrlen]  = INTRN_STRLEN;
   BuiltinTable[BIstrncpy] = INTRN_STRNCPY;
+  BuiltinTable[BImemmove] = INTRN_MEMMOVE;
+  BuiltinTable[BI__builtin_memcmp]  = INTRN_MEMCMP;
+  BuiltinTable[BI__builtin_memcpy]  = INTRN_MEMCPY;
+  BuiltinTable[BI__builtin_memmove] = INTRN_MEMMOVE;
+  BuiltinTable[BI__builtin_memset]  = INTRN_MEMSET;
+  BuiltinTable[BI__builtin_strcmp]  = INTRN_STRCMP;
+  BuiltinTable[BI__builtin_strcpy]  = INTRN_STRCPY;
+  BuiltinTable[BI__builtin_strlen]  = INTRN_STRLEN;
+  BuiltinTable[BI__builtin_strncpy] = INTRN_STRNCPY;
 
   // __sync_xxx builtin table
   // always use _I1 and adjust intrinsic op according to the pointee size
@@ -466,6 +481,12 @@ WhirlExprBuilder::ConvertBuiltinExpr(const CallExpr *expr, const FunctionDecl *d
 #undef C2W_ARG
       return Result::nwNode(WGEN_CreateComma(vmt, blk, val), ty);
     }
+
+  case Builtin::BI__builtin_fabs:
+  case Builtin::BI__builtin_fabsf:
+  case Builtin::BI__builtin_fabsl:
+    return Result::nwNode(WN_Unary(OPR_ABS, ret_mtype,
+                                   ConvertToNode(expr->getArg(0))), ty);
 
   // Math functions as wgen gives them to the back end, as intrinsics it
   // can combine (sin and cos into sincos), simplify under -ffast-math or

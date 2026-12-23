@@ -1256,13 +1256,9 @@ static INT32 compute_alignment(WN *tree, INT64 offset)
 
 extern BOOL lower_is_aliased(WN *wn1, WN *wn2, INT64 size)
 {
-  if (alias_manager &&
-      Valid_alias(alias_manager, wn1) &&
-      Valid_alias(alias_manager, wn2) &&
-      (Aliased(alias_manager, wn1, wn2) == NOT_ALIASED))
-  {
-    return FALSE;
-  }
+  // Do not ask the alias manager about WN1 and WN2: they are the addresses,
+  // not the accesses. For two pointer variables it would tell that the
+  // variables are distinct, not that what they point to is.
 
   if (WN_operator_is(wn1, OPR_LDA) && WN_operator_is(wn2, OPR_LDA)) {
     ST	*sym1 = WN_st(wn1);

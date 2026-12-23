@@ -885,11 +885,13 @@ Gen_wn_for_add_and_sub(BinaryOperatorKind opcode, TY_IDX ty_idx, TY_IDX lhs_ty, 
     UINT64 ty_size = TY_mtype(pointed_ty) == MTYPE_V ? 1 : TY_size(pointed_ty);
     if (object_size)
       ty_size = object_size;
+    // The index can be negative: extend it to the width of a pointer.
+    if (WN_operator(adjust) != OPR_INTCONST &&
+        MTYPE_byte_size(WN_rtype(adjust)) < MTYPE_byte_size(WN_rtype(base)))
+      adjust = WN_Cvt(WN_rtype(adjust),
+                      MTYPE_is_signed(WN_rtype(adjust)) ? MTYPE_I8 : MTYPE_U8,
+                      adjust);
     if (vla_size) {
-      if (MTYPE_byte_size(WN_rtype(adjust)) < MTYPE_byte_size(WN_rtype(base)))
-        adjust = WN_Cvt(WN_rtype(adjust),
-                        MTYPE_is_signed(WN_rtype(adjust)) ? MTYPE_I8 : MTYPE_U8,
-                        adjust);
       lhs = base;
       rhs = WN_Mpy(WN_rtype(base), adjust, vla_size);
     } else

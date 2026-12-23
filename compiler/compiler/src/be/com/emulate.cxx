@@ -3871,9 +3871,11 @@ static WN *em_memcpy(WN *block, WN *tree, WN *dst, WN *src, WN *size)
 
 /*
  *  memmov does indeed handle overlaping cases.
- *  We generate mload/mstore only when we can prove there is no overlap
- *  or the user forces us to.
+ *  We generate a single mload/mstore only when we can prove there is no
+ *  overlap or the user forces us to. Otherwise a small block is copied by
+ *  way of a temporary, so that all of it is read before any is written.
  */
+#define MAX_MEMMOVE_VIA_TEMP 32
 static WN *em_memmove(WN *block, WN *tree, WN *dst, WN *src, WN *size)
 {
   if (check_size(size, src, dst))
@@ -3886,6 +3888,22 @@ static WN *em_memmove(WN *block, WN *tree, WN *dst, WN *src, WN *size)
         WN_INSERT_BlockLast(block, em);
         return WN_COPY_Tree(dst);
       }
+    }
+    else if (Is_Integer_Constant(size) &&
+	     WN_const_val(size) > 0 &&
+	     WN_const_val(size) <= MAX_MEMMOVE_VIA_TEMP)
+    {
+      TY_IDX ty = Make_Array_Type(MTYPE_U1, 1, WN_const_val(size));
+      Set_TY_align(ty, MTYPE_alignment(Max_Uint_Mtype));
+      ST *temp = Gen_Temp_Symbol(ty, ".memmove");
+      WN *to_temp = aux_memcpy(block, src, WN_Lda(Pointer_type, 0, temp),
+			       WN_COPY_Tree(size));
+      WN *from_temp = aux_memcpy(block, WN_Lda(Pointer_type, 0, temp),
+				 dst, size);
+      WN_INSERT_BlockLast(block, to_temp);
+      WN_INSERT_BlockLast(block, from_temp);
+      aux_memory_msg("memmove()", tree, from_temp);
+      return WN_COPY_Tree(dst);
     }
   }
   return NULL;
