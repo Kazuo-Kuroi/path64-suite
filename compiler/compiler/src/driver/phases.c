@@ -187,7 +187,8 @@ add_implied_string (string_list_t *list, int iflag, int flag, phases_t phase)
 	//we intercept -Wp,<option> and pass <option>
         //this should be done if we call cc142 explicitly
         //common case is like -Wp,-MD,scripts/basic/.fixdep.d
-	if (!strncmp(iname, "-Wp,", 4)) {
+        // (Clang takes -Wp, as it is, and turns -Wp,-MD,file into -MD -MF.)
+	if (!strncmp(iname, "-Wp,", 4) && phase != P_psclang_cpp) {
 	    // cut away -Wp, prefix and split the rest in pieces at each ","
 	    int i, prev;
 	    char *s;
@@ -1147,6 +1148,79 @@ void add_psclang_language_args(string_list_t *args) {
 }
 
 
+// Returns the default name of the file that -MD and -MMD write: the output
+// file, or else the source file in the current directory, with the suffix .d.
+static char *
+default_dependency_file (void)
+{
+	const char *name = outfile;
+	const char *base, *dot;
+	char *result = NULL;
+
+	// Several sources that are linked into one output need a file each.
+	if (name == NULL || multiple_source_files)
+		name = drop_path(source_file);
+	base = strrchr(name, '/');
+	base = base != NULL ? base + 1 : name;
+	dot = strrchr(base, '.');
+	if (dot == NULL || dot == base)
+		dot = base + strlen(base);
+	asprintf(&result, "%.*s.d", (int) (dot - name), name);
+	return result;
+}
+
+// Adds the options for generating dependencies to a preprocessor command.
+// -MT, -MQ, -MP and -MG are not handled here, because the OPTIONS table
+// passes them to all preprocessors.
+//
+// psclang is Clang's driver and takes the options of "gcc". cc142 is a
+// compiler proper, where -MD and -MMD take the name of the file.
+static void
+add_dependency_args (string_list_t *args, boolean clang)
+{
+	boolean with_output = option_was_seen(O_MD) || option_was_seen(O_MMD);
+	boolean wp_option = FALSE;
+	char *file = dependency_file;
+	string_item_t *p;
+
+	// -M and -MM replace the output of the preprocessor.
+	if (option_was_seen(O_M))
+		add_string(args, "-M");
+	else if (option_was_seen(O_MM))
+		add_string(args, "-MM");
+
+	if (with_output) {
+		if (file == NULL)
+			file = default_dependency_file();
+		add_string(args, option_was_seen(O_MD) ? "-MD" : "-MMD");
+#ifdef PATH64_ENABLE_PSCRUNTIME
+		if (!clang)
+			add_string(args, file);
+#endif
+	}
+
+	if (file != NULL) {
+		add_string(args, "-MF");
+		add_string(args, file);
+	}
+
+	for (p = args->head; p != NULL; p = p->next)
+		if (strncmp(p->name, "-Wp,-MD,", 8) == 0 ||
+		    strncmp(p->name, "-Wp,-MMD,", 9) == 0)
+			wp_option = TRUE;
+
+	// The preprocessor writes to a temporary file, so it cannot tell what
+	// the target is.
+	if ((with_output || wp_option) && dependency_target == NULL) {
+		add_string(args, "-MQ");
+		if (outfile != NULL && !multiple_source_files &&
+		    last_phase != P_any_cpp)
+			add_string(args, outfile);
+		else
+			add_string(args, change_suffix(drop_path(source_file), "o"));
+	}
+}
+
 static void
 add_file_args (string_list_t *args, phases_t index)
 {
@@ -1316,7 +1390,8 @@ add_file_args (string_list_t *args, phases_t index)
 		    add_string(args, outfile);
 		  }
 		} else
-		if (option_was_seen(O_E) && outfile != NULL) {
+		if ((option_was_seen(O_E) || option_was_seen(O_M) ||
+		     option_was_seen(O_MM)) && outfile != NULL) {
 			add_string(args, "-o");
 			add_string(args, outfile);
 		}
@@ -1335,62 +1410,14 @@ add_file_args (string_list_t *args, phases_t index)
 
 		// processing options for generating dependencies
 
-		if(option_was_seen(O_M))
-			add_string(args, "-M");
+		add_dependency_args(args, FALSE);
 
-		if(option_was_seen(O_MD)) {
-			add_string(args, "-MD");
-#ifdef PATH64_ENABLE_PSCRUNTIME
-			if (!previous_mf_exists (args)) {
-			    if (outfile) {
-				add_string(args, change_suffix(outfile, "d"));
-				add_string(args, "-MQ");
-				add_string(args, outfile);
-			    } else {
-				add_string(args, change_suffix(drop_path(source_file), "d"));
-			    }
-			} else {
-			    add_string(args, dependency_file);
-			}
-#endif
-		}
-
-		if(dependency_file != NULL) {
-			remove_previous_mf (args);
-			add_string(args, "-MF");
-			add_string(args, dependency_file);
-		}
-
-		if(option_was_seen(O_MM))
-			add_string(args, "-MM");
-
-		if(option_was_seen(O_MMD)) {
-			add_string(args, "-MMD");
-#ifdef PATH64_ENABLE_PSCRUNTIME
-			if (!previous_mf_exists (args)) {
-			    if (outfile) {
-				add_string(args, change_suffix(outfile, "d"));
-				add_string(args, "-MQ");
-				add_string(args, outfile);
-			    } else {
-				add_string(args, change_suffix(drop_path(source_file), "d"));
-			    }
-			} else {
-			    add_string(args, dependency_file);
-			}
-#endif
-		}
-		
 		break;
 
     case P_psclang_cpp:
         // psclang preprocessor
 
-        if(option_was_seen(O_M) || option_was_seen(O_MM)) {
-            add_string(args, "-Eonly");
-        } else {
-            add_string(args, "-E");
-        }
+        add_string(args, "-E");
 
         add_abi(args);
         
@@ -1426,37 +1453,7 @@ add_file_args (string_list_t *args, phases_t index)
 
         // processing options for generating dependencies
 
-        if(option_was_seen(O_M) || option_was_seen(O_MM) ||
-           option_was_seen(O_MD) || option_was_seen(O_MMD)) {
-
-            add_string(args, "-dependency-file");
-
-            // determining dependency file name
-            if(dependency_file != NULL) {
-                // using user defined file name
-                add_string(args, dependency_file);
-            } else if(option_was_seen(O_MD) || option_was_seen(O_MMD)) {
-                // using source name with .d suffix
-                char *dep_file = change_suffix(drop_path(input_source), "d");
-                add_string(args, dep_file);
-                free(dep_file);
-            } else {
-                // printing dependencies to stdout
-                add_string(args, "-");
-            }
-
-            if(option_was_seen(O_M) || option_was_seen(O_MD)) {
-                // system headers should be added to list of dependencies
-                add_string(args, "-sys-header-deps");
-            }
-
-            // setting dependency target
-            if(dependency_target == NULL)
-                dependency_target = change_suffix(drop_path(input_source), "o");
-
-            add_string(args, "-MT");
-            add_string(args, dependency_target);
-        }
+        add_dependency_args(args, TRUE);
 
         // output
         if (last_phase == P_any_cpp && outfile != NULL) {
@@ -1725,7 +1722,7 @@ add_file_args (string_list_t *args, phases_t index)
         // psclang front-end
 
         if (show_version) {
-        	add_string(args, "-version");
+		add_string(args, "-v");
         }
         
         add_abi(args);
