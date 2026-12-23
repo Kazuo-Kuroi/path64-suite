@@ -321,8 +321,11 @@ WhirlExprBuilder::ConvertArraySubscriptExpr(const ArraySubscriptExpr *expr) {
   const Expr *index = expr->getIdx();
 
   Result base_r = ConvertExpr(base);
+  // Path64: a cast of &x to the type that it has already leaves the type of x
+  // in the result, as in reinterpret_cast<char *>(&c)[0]. The base expression
+  // itself is a pointer.
   Is_True(base->isGLValue() || TY_kind(base_r.Ty()) == KIND_POINTER ||
-          TY_kind(base_r.Ty()) == KIND_ARRAY,
+          TY_kind(base_r.Ty()) == KIND_ARRAY || base->getType()->isPointerType(),
           ("base is not pointer"));
   if (isa<ArrayInitIndexExpr>(index)) {
     if (base->isGLValue())
@@ -342,7 +345,11 @@ WhirlExprBuilder::ConvertArraySubscriptExpr(const ArraySubscriptExpr *expr) {
   TY_IDX base_ty = _builder->TB().ConvertType(base->getType());
 
   TY_IDX obj_ty = base_r.Ty();
-  if (TY_kind(obj_ty) == KIND_POINTER) {
+  if (!base->isGLValue() && base->getType()->isPointerType() &&
+      TY_kind(obj_ty) != KIND_POINTER && TY_kind(obj_ty) != KIND_ARRAY &&
+      TY_kind(base_ty) == KIND_POINTER)
+    obj_ty = TY_pointed(base_ty);
+  else if (TY_kind(obj_ty) == KIND_POINTER) {
     obj_ty = TY_pointed(obj_ty);
     if (base_r.isNode() && WN_operator(base_r.Node()) == OPR_LDID) {
       ST *st = WN_st(base_r.Node());

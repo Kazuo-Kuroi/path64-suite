@@ -214,6 +214,10 @@ static WN *lower_landing_pad_entry(WN *);
 static WN *lower_eval(WN *, WN *, LOWER_ACTIONS);
 static WN *lower_copy_tree(WN *, LOWER_ACTIONS);
 static WN *lower_emulation(WN *, WN *, LOWER_ACTIONS, BOOL &intrinsic_lowered);
+static BOOL Is_Small_Mstore(WN *);
+static BOOL Is_Small_Struct_Copy(WN *);
+static WN *lower_small_mstore(WN *, LOWER_ACTIONS);
+static inline TY_IDX struct_memop_type(TYPE_ID, TY_IDX);
 static WN *lower_mstore(WN *, WN *, LOWER_ACTIONS);
 static WN *lower_nary_madd(WN *, WN *, LOWER_ACTIONS);
 static WN *lower_madd(WN *, WN *, LOWER_ACTIONS);
@@ -6724,6 +6728,13 @@ static WN *lower_store(WN *block, WN *tree, LOWER_ACTIONS actions)
       return eval;
     }
 
+    if (Action(LOWER_SMALL_MSTORE) && Is_Small_Struct_Copy(tree)) {
+      WN *rhs = WN_kid0(tree);
+      WN_kid0(tree) = WN_operator_is(rhs, OPR_LDID) ?
+	lower_mldid(block, rhs, actions) : lower_miload(block, rhs, actions);
+      return lower_mistore(block, tree, actions);
+    }
+
     if (Action(LOWER_MLDID_MSTID) && WN_desc(tree) == MTYPE_M)
       return lower_mistore(block, tree, actions);
 
@@ -6994,6 +7005,13 @@ static WN *lower_store(WN *block, WN *tree, LOWER_ACTIONS actions)
       WN_Delete(tree);
 
       return eval;
+    }
+
+    if (Action(LOWER_SMALL_MSTORE) && Is_Small_Struct_Copy(tree)) {
+      WN *rhs = WN_kid0(tree);
+      WN_kid0(tree) = WN_operator_is(rhs, OPR_LDID) ?
+	lower_mldid(block, rhs, actions) : lower_miload(block, rhs, actions);
+      return lower_mstid(block, tree, actions);
     }
 
     if (Action(LOWER_MLDID_MSTID) && WN_desc(tree) == MTYPE_M)
@@ -7290,6 +7308,10 @@ static WN *lower_store(WN *block, WN *tree, LOWER_ACTIONS actions)
       tree = improve_Malignment(tree, WN_kid1(tree), WN_kid2(tree),
 				WN_store_offset(tree));
     }
+
+    if (Action(LOWER_SMALL_MSTORE) && !WN_StoreIsUnused(WN_kid1(tree)) &&
+	Is_Small_Mstore(tree))
+      return lower_small_mstore(tree, actions);
 
     if (Action(LOWER_MSTORE))
     {
@@ -7589,6 +7611,148 @@ GenerateMstoreAction(WN *size, INT32 offset, TYPE_ID quantum, WN *expr)
   }
 
   return action;
+}
+
+/* The largest block that LOWER_SMALL_MSTORE expands */
+#define MAX_SMALL_MSTORE 32
+
+/* The type to copy a small block in. That is the alignment, so that the pieces
+ * are likely to be the fields of a struct, but do not copy an array of
+ * characters by the byte if the target can do better.
+ */
+static TYPE_ID Small_Mstore_Quantum(INT32 alignment)
+{
+#ifdef TARG_X8664
+  if (alignment < 4)
+    return Is_Target_64bit() ? MTYPE_U8 : MTYPE_U4;
+#endif
+  return compute_copy_quantum(alignment);
+}
+
+/* ====================================================================
+ *
+ * Should LOWER_SMALL_MSTORE expand <mstore>? It is done before the main
+ * optimizer, which can then keep the copied values in registers and delete the
+ * stores to a temporary. It does neither for an MSTORE.
+ *
+ * ==================================================================== */
+static BOOL Is_Small_Mstore(WN *mstore)
+{
+  WN *load = WN_kid0(mstore);
+  WN *size = WN_kid2(mstore);
+
+  if (!WN_operator_is(size, OPR_INTCONST) ||
+      WN_const_val(size) <= 0 || WN_const_val(size) > MAX_SMALL_MSTORE ||
+      !WN_operator_is(load, OPR_MLOAD) ||
+      WN_field_id(mstore) != 0 || WN_field_id(load) != 0)
+    return FALSE;
+
+  TY_IDX dst = TY_pointed(Ty_Table[WN_ty(mstore)]);
+  TY_IDX src = TY_pointed(Ty_Table[WN_ty(load)]);
+  if (TY_is_volatile(dst) || TY_is_volatile(src))
+    return FALSE;
+
+  TYPE_ID quantum =
+    Small_Mstore_Quantum(compute_copy_alignment(src, dst,
+						WN_store_offset(mstore)));
+  return GenerateMstoreAction(size, 0, quantum, load) == MSTORE_aggregate;
+}
+
+/* Is <tree> a copy of a small struct that LOWER_SMALL_MSTORE should turn into
+ * an MSTORE first, so that it can be expanded?
+ */
+static BOOL Is_Small_Struct_Copy(WN *tree)
+{
+  WN *rhs = WN_kid0(tree);
+  if (WN_desc(tree) != MTYPE_M || WN_field_id(tree) != 0 ||
+      WN_rtype(rhs) != MTYPE_M || WN_field_id(rhs) != 0)
+    return FALSE;
+  if (!WN_operator_is(rhs, OPR_ILOAD) &&
+      !(WN_operator_is(rhs, OPR_LDID) && ST_class(WN_st(rhs)) == CLASS_VAR))
+    return FALSE;
+
+  TY_IDX ty;
+  if (WN_operator_is(tree, OPR_STID)) {
+    if (ST_class(WN_st(tree)) != CLASS_VAR)
+      return FALSE;
+    ty = WN_ty(tree);
+  }
+  else
+    ty = TY_pointed(Ty_Table[WN_ty(tree)]);
+  return TY_size(ty) > 0 && TY_size(ty) <= MAX_SMALL_MSTORE &&
+    TY_size(ty) == TY_size(WN_ty(rhs)) &&
+    !TY_is_volatile(ty) && !TY_is_volatile(WN_ty(rhs));
+}
+
+/* ====================================================================
+ *
+ * Expand an MSTORE for which Is_Small_Mstore is true. All is loaded before
+ * any is stored. Variables are accessed directly rather than by an address in
+ * a preg, so that the optimizer sees which part of them each access refers to.
+ *
+ * ==================================================================== */
+static WN *lower_small_mstore(WN *mstore, LOWER_ACTIONS actions)
+{
+  WN *load = WN_kid0(mstore);
+  WN *addr[2] = { WN_kid0(load), WN_kid1(mstore) };
+  WN_OFFSET base[2] = { WN_load_offset(load), WN_store_offset(mstore) };
+  ST *var[2] = { NULL, NULL };
+  PREG_NUM addr_preg[2];
+  TY_IDX ty[2] = { TY_pointed(Ty_Table[WN_ty(load)]),
+		   TY_pointed(Ty_Table[WN_ty(mstore)]) };
+  TYPE_ID quantum =
+    Small_Mstore_Quantum(compute_copy_alignment(ty[0], ty[1], base[1]));
+  INT64 size = WN_const_val(WN_kid2(mstore));
+  WN *newblock = WN_CreateBlock();
+  WN *stores = WN_CreateBlock();
+
+  for (INT i = 0; i < 2; i++) {
+    if (WN_operator_is(addr[i], OPR_LDA) &&
+	ST_class(WN_st(addr[i])) == CLASS_VAR) {
+      var[i] = WN_st(addr[i]);
+      base[i] += WN_lda_offset(addr[i]);
+    }
+    else
+      addr_preg[i] = AssignExpr(newblock, WN_COPY_Tree(addr[i]),
+				WN_rtype(addr[i]));
+  }
+
+  for (INT64 offset = 0; offset < size; ) {
+    while (MTYPE_byte_size(quantum) > size - offset)
+      quantum = Mtype_prev_alignment(quantum);
+
+    TYPE_ID rtype = Mtype_comparison(quantum);
+    WN *value;
+    if (var[0])
+      value = WN_CreateLdid(OPR_LDID, rtype, quantum, base[0] + offset, var[0],
+			    MTYPE_To_TY(quantum));
+    else {
+      TY_IDX src_ty = struct_memop_type(quantum, ty[0]);
+      value = WN_CreateIload(OPR_ILOAD, rtype, quantum, base[0] + offset,
+			     src_ty, Make_Pointer_Type(src_ty),
+			     WN_LdidPreg(Pointer_type, addr_preg[0]));
+      lower_copy_maps(load, value, actions);
+    }
+    value = WN_LdidPreg(rtype, AssignExpr(newblock, value, rtype));
+
+    WN *store;
+    if (var[1])
+      store = WN_CreateStid(OPR_STID, MTYPE_V, quantum, base[1] + offset,
+			    var[1], MTYPE_To_TY(quantum), value);
+    else {
+      TY_IDX dst_ty = struct_memop_type(quantum, ty[1]);
+      store = WN_CreateIstore(OPR_ISTORE, MTYPE_V, quantum, base[1] + offset,
+			      Make_Pointer_Type(dst_ty), value,
+			      WN_LdidPreg(Pointer_type, addr_preg[1]));
+      lower_copy_maps(mstore, store, actions);
+    }
+    WN_Set_Linenum(store, current_srcpos);
+    WN_INSERT_BlockLast(stores, store);
+    offset += MTYPE_byte_size(quantum);
+  }
+  WN_INSERT_BlockLast(newblock, stores);
+  WN_DELETE_Tree(mstore);
+  return lower_block(newblock, actions);
 }
 
 // If the size of the mtype (used in load/store) is the same as the size of 
@@ -13743,6 +13907,7 @@ const char * LOWER_ACTIONS_name(LOWER_ACTIONS actions)
   case LOWER_BIT_FIELD_ID:		return "LOWER_BIT_FIELD_ID";
   case LOWER_BITS_OP:			return "LOWER_BITS_OP";
   case LOWER_TO_MEMLIB:                 return "LOWER_TO_MEMLIB";
+  case LOWER_SMALL_MSTORE:		return "LOWER_SMALL_MSTORE";
 
   default:				return "<unrecognized>";
   }

@@ -407,5 +407,7 @@ void Dump_alias_mgr(const struct ALIAS_MANAGER *, const  WN *, FILE *fp);
 #endif
 
 extern void PU_adjust_addr_flags(ST*, WN*);
+extern void Recompute_addr_saved_stmt(WN *);
+extern void Set_addr_saved_stmt(WN *, BOOL);
 
 #endif /* opt_alias_interface.h include */

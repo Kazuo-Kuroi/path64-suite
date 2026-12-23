@@ -91,6 +91,7 @@ typedef INT64 LOWER_ACTIONS;
 #define LOWER_TO_MEMLIB           0x040000000000ll
 #define LOWER_FAST_EXP            0x080000000000ll
 
+#define LOWER_SMALL_MSTORE	  0x100000000000ll	// see Is_Small_Mstore
 #define LOWER_TO_CG		  0x800000000000ll
 
 

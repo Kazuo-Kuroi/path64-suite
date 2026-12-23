@@ -336,6 +336,7 @@
 #include "opt_util.h"
 #include "opt_alias_mgr.h"
 #include "opt_alias_interface.h"	/* for Verify_alias() */
+#include "symtab_utils.h"		/* for Clear_local_symtab_addr_flags() */
 #include "opt_vn.h"                     /* Global value numbering (gvn) */
 
 #include "config_lno.h"
@@ -1198,7 +1199,22 @@ Pre_Optimizer(INT32 phase, PU *pu, WN *wn_tree, DU_MANAGER *du_mgr,
     else
 	actions |= LOWER_BITS_OP;
     actions |= LOWER_TO_MEMLIB; // add memlib transformation
+    actions |= LOWER_SMALL_MSTORE;
     wn_tree = WN_Lower(pu, wn_orig, actions, alias_mgr, "Pre_Opt");
+
+    // LOWER_SMALL_MSTORE has removed calls that were passed the address of a
+    // local variable. If LNO is run, the addr_saved flags have been
+    // computed when the calls were still there, see bug 7741 in be/driver.cxx.
+    // Compute them again, or the stores to such a variable are never dead.
+    if (Run_lno && WN_opcode(wn_tree) == OPC_FUNC_ENTRY &&
+	!PU_is_nested_func(Get_Current_PU()) && !PU_uplevel(Get_Current_PU()) &&
+	!PU_mp(Get_Current_PU()) && !PU_has_mp(Get_Current_PU())) {
+      Clear_local_symtab_addr_flags(Scope_tab[CURRENT_SYMTAB]);
+      Recompute_addr_saved_stmt(wn_tree);
+      if (!PU_ftn_lang(Get_Current_PU()))
+	Set_addr_saved_stmt(wn_tree, CXX_Alias_Const ||
+	  (OPT_IPA_addr_analysis && PU_ipa_addr_analysis(Get_Current_PU())));
+    }
 
 #ifdef TARG_X8664
     BOOL target_64bit = Is_Target_64bit();

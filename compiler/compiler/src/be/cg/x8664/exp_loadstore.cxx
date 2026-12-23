@@ -1357,12 +1357,24 @@ void Exp_Prefetch (TOP opc, TN* src1, TN* src2, VARIANT variant, OPS* ops)
 }
 
 /* ======================================================================
+ * Build_Temp_TN_For_Bits - a temporary for an operation on <rtype> with the
+ * result <tgt_tn>. The latter can be smaller than <rtype>, but a temporary
+ * that is could lose its upper half in a copy or a spill.
+ * ======================================================================*/
+static TN* Build_Temp_TN_For_Bits (TN *tgt_tn, TYPE_ID rtype)
+{
+  if (!OP_NEED_PAIR(rtype) && TN_size(tgt_tn) < MTYPE_byte_size(rtype))
+    return Build_TN_Of_Mtype (rtype);
+  return Build_TN_Like (tgt_tn);
+}
+
+/* ======================================================================
  * Exp_Extract_Bits
  * ======================================================================*/
 void Exp_Extract_Bits (TYPE_ID rtype, TYPE_ID desc, UINT bit_offset, UINT bit_size,
 		       TN *tgt_tn, TN *src_tn, OPS *ops)
 {
-  TN *tmp1_tn = Build_TN_Like (tgt_tn);
+  TN *tmp1_tn = Build_Temp_TN_For_Bits(tgt_tn, rtype);
   UINT pos = (!Target_Is_Little_Endian || CG_emit_non_gas_syntax)
 	     ? MTYPE_bit_size(desc)-bit_offset-bit_size : bit_offset;
   if (pos == 0 && bit_size <= 16 && ! MTYPE_signed(rtype)) {
@@ -1418,7 +1430,7 @@ void Exp_Set_Bits(TYPE_ID rtype, TYPE_ID desc, UINT bit_offset, UINT bit_size,
       ISA_LC_Value_In_Class(bitmask, LC_simm32))
     tmp1_tn = Gen_Literal_TN(bitmask, MTYPE_byte_size(rtype));
   else {
-    tmp1_tn = Build_TN_Like(tgt_tn);
+    tmp1_tn = Build_Temp_TN_For_Bits(tgt_tn, rtype);
     if( Is_Target_32bit()           &&
 	MTYPE_is_size_double(rtype) &&
 	Get_TN_Pair(tmp1_tn) == 0 )
@@ -1453,7 +1465,7 @@ void Exp_Deposit_Bits2(TYPE_ID rtype, TYPE_ID desc, UINT bit_offset, UINT bit_si
   }
 
   // prepare r.h.s. value
-  TN *tmp1_tn = Build_TN_Like(tgt_tn);
+  TN *tmp1_tn = Build_Temp_TN_For_Bits(tgt_tn, rtype);
   int shift_amt = MTYPE_bit_size(rtype) - bit_size;
   Expand_Shift( tmp1_tn, src2_tn, Gen_Literal_TN(shift_amt, 4),
 		rtype, shift_left, ops );
@@ -1470,7 +1482,7 @@ void Exp_Deposit_Bits2(TYPE_ID rtype, TYPE_ID desc, UINT bit_offset, UINT bit_si
       ISA_LC_Value_In_Class(bitmask, LC_simm32))
     tmp2_tn = Gen_Literal_TN(bitmask, MTYPE_byte_size(rtype));
   else {
-    tmp2_tn = Build_TN_Like(tgt_tn);
+    tmp2_tn = Build_Temp_TN_For_Bits(tgt_tn, rtype);
     if( Is_Target_32bit()           &&
 	MTYPE_is_size_double(rtype) &&
 	Get_TN_Pair(tmp2_tn) == 0 )
@@ -1501,7 +1513,7 @@ void Exp_Deposit_Bits (TYPE_ID rtype, TYPE_ID desc, UINT bit_offset, UINT bit_si
   if (!Target_Is_Little_Endian) {
     targ_bit_offset = MTYPE_bit_size(desc) - bit_offset - bit_size;
   }
-  TN *tmp1_tn = Build_TN_Like(tgt_tn);
+  TN *tmp1_tn = Build_Temp_TN_For_Bits(tgt_tn, rtype);
 
   Expand_Shift( tmp1_tn, src1_tn, Gen_Literal_TN(targ_bit_offset,4),
 		rtype, shift_lright, ops );
