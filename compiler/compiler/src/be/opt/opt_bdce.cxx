@@ -1101,6 +1101,11 @@ BITWISE_DCE::Redundant_cvtl(BOOL sign_xtd, INT32 to_bit, INT32 from_bit,
     if (MTYPE_size_min(opnd->Dsctyp()) < 32 && to_bit == 64) 
       return !sign_xtd && !opnd->Is_sign_extd() && 
 	     from_bit >= MTYPE_size_min(opnd->Dsctyp());
+    // an I4 load is sign-extended when it is used as a 64-bit value, so a
+    // zero extension of it has to stay
+    if (! sign_xtd && to_bit == 64 && MTYPE_size_min(dtyp) == 32 &&
+	MTYPE_is_signed(dtyp))
+      return FALSE;
 #endif
     if (sign_xtd == opnd->Is_sign_extd())
       return from_bit >= MTYPE_size_min(opnd->Dsctyp());
@@ -1118,6 +1123,11 @@ BITWISE_DCE::Redundant_cvtl(BOOL sign_xtd, INT32 to_bit, INT32 from_bit,
     if (MTYPE_size_min(opnd->Dsctyp()) < 32 && to_bit == 64)
       return !sign_xtd && !opnd->Is_sign_extd() &&
 	     from_bit >= MTYPE_size_min(opnd->Dsctyp());
+    // an I4 load is sign-extended when it is used as a 64-bit value, so a
+    // zero extension of it has to stay
+    if (! sign_xtd && to_bit == 64 && MTYPE_size_min(dtyp) == 32 &&
+	MTYPE_is_signed(dtyp))
+      return FALSE;
 #endif
     if (sign_xtd == opnd->Is_sign_extd())
       return from_bit >= MTYPE_size_min(opnd->Dsctyp());

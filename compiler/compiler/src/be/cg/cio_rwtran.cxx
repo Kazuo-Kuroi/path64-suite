@@ -2159,6 +2159,53 @@ CIO_RWTRAN::Write_Candidate_Op( OP *op )
 }
 
 
+// Path64: a definite arc says that both OPs access the same address, not that
+// nothing else accesses it between them. The omega of another arc is the
+// smallest distance at which its OPs may conflict, which gives the instance of
+// the other OP that is the most likely to be in between.
+
+// May a store other than the pred of <arc> write what the succ, a load, reads,
+// after the pred and before the succ?
+static BOOL
+Store_May_Intervene( ARC *arc )
+{
+  OP *pred = ARC_pred( arc );
+  for ( ARC_LIST *arcs = OP_preds( ARC_succ( arc ) );
+	arcs != NULL; arcs = ARC_LIST_rest( arcs ) ) {
+    ARC *other = ARC_LIST_first( arcs );
+    OP *store = ARC_pred( other );
+    if ( ARC_kind( other ) != CG_DEP_MEMIN || store == pred ) continue;
+    if ( ARC_omega( other ) < ARC_omega( arc ) ||
+	 ( ARC_omega( other ) == ARC_omega( arc ) &&
+	   OP_Precedes( pred, store ) ) )
+      return TRUE;
+  }
+  return FALSE;
+}
+
+// May another OP read or write what the pred of <arc>, a store, writes, after
+// the pred and before the succ, which overwrites it?
+static BOOL
+Access_May_Intervene( ARC *arc )
+{
+  OP *pred = ARC_pred( arc );
+  OP *succ = ARC_succ( arc );
+  for ( ARC_LIST *arcs = OP_succs( pred );
+	arcs != NULL; arcs = ARC_LIST_rest( arcs ) ) {
+    ARC *other = ARC_LIST_first( arcs );
+    OP *op = ARC_succ( other );
+    if ( ( ARC_kind( other ) != CG_DEP_MEMIN &&
+	   ARC_kind( other ) != CG_DEP_MEMOUT ) ||
+	 op == pred || op == succ ) continue;
+    if ( ARC_omega( other ) < ARC_omega( arc ) ||
+	 ( ARC_omega( other ) == ARC_omega( arc ) &&
+	   OP_Precedes( op, succ ) ) )
+      return TRUE;
+  }
+  return FALSE;
+}
+
+
 inline BOOL
 CIO_RWTRAN::Read_Candidate_Arc( ARC *arc )
 {
@@ -2167,7 +2214,8 @@ CIO_RWTRAN::Read_Candidate_Arc( ARC *arc )
 	   && ARC_is_definite( arc )
 	   && ARC_pred( arc ) != ARC_succ( arc )
 	   && ARC_omega( arc ) <= CIO_rw_max_omega
-	   && ARC_omega( arc ) < MAX_OMEGA );
+	   && ARC_omega( arc ) < MAX_OMEGA
+	   && ! Store_May_Intervene( arc ) );
 }
 
 
@@ -2178,7 +2226,8 @@ CIO_RWTRAN::Write_Candidate_Arc( ARC *arc )
 	   && ARC_is_definite( arc )
 	   && ARC_pred( arc ) != ARC_succ( arc )
 	   && ARC_omega( arc ) <= CIO_rw_max_omega 
-	   && ARC_omega( arc ) < MAX_OMEGA );
+	   && ARC_omega( arc ) < MAX_OMEGA
+	   && ! Access_May_Intervene( arc ) );
 }
 
 

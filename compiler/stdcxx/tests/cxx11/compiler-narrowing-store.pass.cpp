@@ -28,6 +28,9 @@ NOINLINE Z partial(int a, int c, U* m) { if (c) m[1] = a; return m[1]; }
 NOINLINE Z partial_signed(Z a, Z b, T* t)
 { if (a & 1) t->p = a; if (b & 1) t->p = (Z)(U)t->p + 1; return (Z)(U)t->p + 1; }
 
+// one load for a signed and an unsigned variable, both read as unsigned
+NOINLINE Z load_both(U* m) { int v = m[1]; return (Z)m[1] + (Z)(U)v; }
+
 // conditional move
 NOINLINE Z select_reg(Z a, int c) { U v = 0; if (c) v = a; g1 = a; return v; }
 NOINLINE Z select_shift(L a) { U v = 0; if (a >> 4) v = a + (Z)a; return (Z)v << 2; }
@@ -69,6 +72,9 @@ int main()
   assert(partial(-1, 0, m) == 0xffffffffUL);
   assert(partial_signed(0x1ffffffffUL, 0, &t) == 0x100000000UL);
   assert(partial_signed(0x1ffffffffUL, 1, &t) == 1);
+
+  m[1] = 0xfffffff8U;
+  assert(load_both(m) == 0x1fffffff0UL);
 
   assert(select_reg(0xf00000001UL, 1) == 1);
   assert(select_reg(0xf00000001UL, 0) == 0);

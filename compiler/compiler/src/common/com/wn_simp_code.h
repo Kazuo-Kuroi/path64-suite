@@ -2894,7 +2894,7 @@ static simpnode  simp_div( OPCODE opc,
      if( SIMP_Int_ConstVal(k0) == 0 ){
        SHOW_RULE(" 0 / x	");
        SIMP_DELETE(k0);
-       SIMP_DELETE(k1);
+       SIMP_DELETE_TREE(k1);
        return SIMP_INTCONST(ty,0);
      }
    }
@@ -4154,6 +4154,8 @@ static simpnode  simp_shift( OPCODE opc,
 	    if (c1 >= SIMP_TYPE_SIZE(rty)) {
 	       SHOW_RULE("short >> large c1 = 0");
 	       r = SIMP_INTCONST(ty,0);
+	       SIMP_DELETE_TREE(k0);
+	       SIMP_DELETE(k1);
 	    }
 	 }
       }
