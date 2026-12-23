@@ -34,8 +34,18 @@ NOINLINE L sign_extend_again(U x)
     return (L)(int)(L)(U)(a * 3);
 }
 
+// The two shifts become one operation that extracts bits, on a choice of two
+// constants.
+NOINLINE L shift_choice(int x)
+{
+    int a = 0;
+    if (x) a = 3;
+    return (L)((unsigned long long)a << 2) >> 3;
+}
+
 int main()
 {
+    assert(shift_choice(0) == 0 && shift_choice(1) == 1);
     assert(sign_extend_again(0) == -300);
     assert(sign_extend_again(200) == 300);
     assert(zero_extend_sum(0) == 4294967197LL);

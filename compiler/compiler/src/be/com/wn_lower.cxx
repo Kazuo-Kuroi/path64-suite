@@ -8781,8 +8781,8 @@ static WN *lower_mstore(WN * /*block*/, WN *mstore, LOWER_ACTIONS actions)
 	    WN_operator(expr) == WN_operator(addr) && 
 	    WN_st_idx(expr) == WN_st_idx(addr)) {
 	  WN_OFFSET diff = abs(WN_lda_offset(expr) - WN_lda_offset(addr));
-	  if (diff < MTYPE_byte_size(quantum) && diff != 0)
-  	    quantum = Mtype_AlignmentClass(diff, MTYPE_CLASS_UNSIGNED_INTEGER);
+	  while (diff < MTYPE_byte_size(quantum) && diff != 0)
+	    quantum = Mtype_prev_alignment(quantum);
 	}
 #endif
         srcPreg = AssignExpr(newblock, expr, WN_rtype(expr));
@@ -8793,22 +8793,24 @@ static WN *lower_mstore(WN * /*block*/, WN *mstore, LOWER_ACTIONS actions)
 	break;
 
       case MSTORE_aggregate:
-#ifdef KEY // if the source and dest overlap, use smaller quantum
-        if (! UnweaveCopyForStructs &&
-	    (WN_operator(expr) == OPR_LDA || WN_operator(expr) == OPR_ILDA) &&
-	    WN_operator(expr) == WN_operator(addr) &&
-	    WN_st_idx(expr) == WN_st_idx(addr)) {
-	  WN_OFFSET diff = abs(WN_lda_offset(expr) - WN_lda_offset(addr));
-	  if (diff < MTYPE_byte_size(quantum) && diff != 0)
-  	    quantum = Mtype_AlignmentClass(diff, MTYPE_CLASS_UNSIGNED_INTEGER);
+	{
+	  // If the source and the destination overlap, load all before storing any.
+	  const BOOL save_unweave = UnweaveCopyForStructs;
+	  if ((WN_operator(expr) == OPR_LDA || WN_operator(expr) == OPR_ILDA) &&
+	      WN_operator(expr) == WN_operator(addr) &&
+	      WN_st_idx(expr) == WN_st_idx(addr)) {
+	    WN_OFFSET diff = abs(WN_lda_offset(expr) - WN_lda_offset(addr));
+	    if (diff < WN_const_val(size) && diff != 0)
+	      UnweaveCopyForStructs = TRUE;
+	  }
+	  srcPreg = AssignExpr(newblock, expr, WN_rtype(expr));
+	  dstPreg = AssignExpr(newblock, addr, Pointer_type);
+	  copy_aggregate(newblock, srcTY, dstTY, 0, WN_const_val(size),
+			 quantum,
+			 srcPreg, dstPreg, load, mstore,
+			 copy_alignment, actions);
+	  UnweaveCopyForStructs = save_unweave;
 	}
-#endif
-        srcPreg = AssignExpr(newblock, expr, WN_rtype(expr));
-        dstPreg = AssignExpr(newblock, addr, Pointer_type);
-	copy_aggregate(newblock, srcTY, dstTY, 0, WN_const_val(size),
-		       quantum, 
-                       srcPreg, dstPreg, load, mstore,
-		       copy_alignment, actions);
 	break;
       }
     }

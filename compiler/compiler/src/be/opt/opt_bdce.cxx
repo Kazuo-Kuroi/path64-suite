@@ -1213,7 +1213,7 @@ BITWISE_DCE::Redundant_cvtl(BOOL sign_xtd, INT32 to_bit, INT32 from_bit,
       //  U4CVTL 8                         
 #ifdef TARG_X8664
       // special case due to zero-extension to high 32 bits of signed 32-bit int
-      if (dtyp = MTYPE_I4 && to_bit >= 32)
+      if (dtyp == MTYPE_I4 && to_bit >= 32)
 	return FALSE;
 #endif
       if (opnd->Op_bit_size() <= from_bit) {

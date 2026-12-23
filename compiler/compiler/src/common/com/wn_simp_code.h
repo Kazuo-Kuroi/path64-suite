@@ -5506,7 +5506,10 @@ simpnode SIMPNODE_SimplifyExp1(OPCODE opc, simpnode k0)
     * OP (SELECT(X,c1,c2)) ->
     * SELECT(X,OP(c1),OP(C2))
     */
-   if (SIMPNODE_operator(k0) == OPR_SELECT && op != OPR_PARM) {
+   if (op == OPR_EXTRACT_BITS) {
+      /* The offset and the size of the bits are not known here, and would be lost
+       * if the operation was created again. */
+   } else if (SIMPNODE_operator(k0) == OPR_SELECT && op != OPR_PARM) {
       k1 = SIMPNODE_kid1(k0);
       k2 = SIMPNODE_kid(k0,2);
       /* Check for and do the simplification 

@@ -45,6 +45,28 @@ template <int N> void check_move_ints() {
   }
 }
 
+// Within one array and by a constant distance, which the compiler can see.
+template <int To, int From, int N> NOINLINE void check_move_within() {
+  unsigned char a[64], want[64];
+  for (int i = 0; i < 64; ++i)
+    a[i] = want[i] = static_cast<unsigned char>(i * 7 + 1);
+  for (int i = 0; i < N; ++i)
+    want[To + i] = static_cast<unsigned char>((From + i) * 7 + 1);
+  std::memmove(a + To, a + From, N);
+  for (int i = 0; i < 64; ++i)
+    assert(a[i] == want[i]);
+}
+template <int Distance> void check_distance() {
+  check_move_within<Distance, 0, 1>();
+  check_move_within<0, Distance, 1>();
+  check_move_within<Distance, 0, 8>();
+  check_move_within<0, Distance, 8>();
+  check_move_within<Distance, 0, 23>();
+  check_move_within<0, Distance, 23>();
+  check_move_within<Distance, 0, 40>();
+  check_move_within<0, Distance, 40>();
+}
+
 NOINLINE char* add(char* p, int n) { return p + n; }
 NOINLINE char* add_reversed(char* p, int n) { return n + p; }
 NOINLINE char* subtract(char* p, int n) { return p - n; }
@@ -77,6 +99,15 @@ int main() {
   check_move_ints<5>();
   check_move_ints<8>();
   check_move_ints<16>();
+
+  check_distance<1>();
+  check_distance<3>();
+  check_distance<4>();
+  check_distance<5>();
+  check_distance<6>();
+  check_distance<7>();
+  check_distance<8>();
+  check_distance<13>();
 
   char chars[64];
   int ints[64];
