@@ -2537,12 +2537,15 @@ static void Simd_Mark_Code (WN* wn)
       Simd_Mark_Code(WN_kid(wn, kid));
 }
 
-static INT Simd_Compute_Best_Align (INT offset, INT fn, INT size, INT align_bytes)
+static INT Simd_Compute_Best_Align (INT offset, INT fn, INT size, INT align_bytes,
+                                    BOOL down = FALSE)
 {
   INT A0, A;
 
   A0 = offset;
   A = (A0 + fn*size)%align_bytes;
+  if (down) // each iteration peeled lowers the address
+    return A/size;
   return (A == 0 ? A : ((align_bytes - A)/size));
 }
 
@@ -3813,7 +3816,9 @@ static INT Simd_Align_Analysis(INT init_align, WN *load_store,
 
         if(!is_store || !var_base){ // load should always do this
           ty_iload0 = ST_type(base_st);
-          alignment = Simd_Compute_Best_Align(offset, fn, size, align_bytes);
+          alignment = Simd_Compute_Best_Align(offset, fn, size, align_bytes,
+              aa0->Dim(aa0->Num_Vec()-1)->Loop_Coeff(Do_Loop_Depth(innerloop))
+                == -1);
            Set_TY_align_exp (ty_iload0, (Target_AVX? 5 : 4));
            // ARRAYs within COMMON blocks that are not padded to align
            Base_Symbol_And_Offset(WN_st(array_base),

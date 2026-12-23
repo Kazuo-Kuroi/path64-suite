@@ -72,7 +72,26 @@ void test_invariant() {
   }
 }
 
+// Counting down from a constant: the vectorizer peeled iterations as if the
+// address went up, and then used aligned stores on unaligned addresses.
+int down_a[64], down_b[64];
+double down_d[64];
+template <int N> __attribute__((noinline)) void down() {
+  for (int i = N - 1; i >= 0; i--) down_a[i] = down_b[i] + 1;
+  for (int i = N - 1; i >= 0; i--) down_d[i] = down_d[i] + 1;
+}
+template <int N> void test_down() {
+  for (int i = 0; i < 64; ++i) { down_a[i] = -i; down_b[i] = i * 3; down_d[i] = i; }
+  down<N>();
+  for (int i = 0; i < 64; ++i) {
+    assert(down_a[i] == (i < N ? i * 3 + 1 : -i));
+    assert(down_d[i] == (i < N ? i + 1 : i));
+  }
+}
+
 int main() {
+  test_down<16>(); test_down<17>(); test_down<18>(); test_down<19>();
+  test_down<37>(); test_down<40>();
   int x[40];
   for (int i = 0; i < 40; ++i) x[i] = i * 7 - 50;
   for (int m = 0; m <= 32; ++m) {
