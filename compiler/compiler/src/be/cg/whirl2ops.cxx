@@ -1611,6 +1611,20 @@ Handle_LDID (WN *ldid,
     }
 #endif
 
+#ifdef TARG_X8664
+    // The rest of CG relies on the upper half being zero, but in a register
+    // set by a caller or a callee the ABI leaves it undefined.
+    if (Is_Target_64bit() &&
+	WN_desc(ldid) == MTYPE_U4 && MTYPE_is_integral(WN_rtype(ldid)) &&
+	TN_is_dedicated(ldid_result) &&
+	TN_register_class(ldid_result) == ISA_REGISTER_CLASS_integer) {
+      if (result == NULL) result = Allocate_Result_TN (ldid, NULL);
+      Expand_Convert_Length (result, ldid_result, Gen_Literal_TN(32, 4),
+			     MTYPE_U8, FALSE, &New_OPs);
+      return result;
+    }
+#endif
+
 #ifdef ENABLE_64_BITS
     FmtAssert(result == NULL || TN_size(result) == MTYPE_bsize(OPCODE_rtype(opcode)), ("Unexpected result size for LDID"));
 

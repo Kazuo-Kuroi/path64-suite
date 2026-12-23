@@ -252,6 +252,13 @@ No_truncation_by_value_size(MTYPE     to_mtype,
       CODEREP *rhs_new = stmt->Rhs();
       INT signess = 0;
       INT vsize = Actual_data_size( rhs_new, opt_stab, signess );
+      // Loading a small variable extends it according to its own type, no
+      // matter how the value was extended before it was stored.
+      if ( MTYPE_is_integral(rhs->Dsctyp()) && rhs->Dsctyp() != MTYPE_BS &&
+	   MTYPE_size_min(rhs->Dsctyp()) < MTYPE_size_min(rhs->Dtyp()) &&
+	   (vsize <= 0 || vsize >= MTYPE_size_min(rhs->Dsctyp())) )
+	return MTYPE_size_min(rhs->Dsctyp()) <= MTYPE_size_min(to_mtype) &&
+	  !sign_extd == !MTYPE_signed(rhs->Dsctyp());
       if ( vsize > 0 && vsize <= MTYPE_size_min( to_mtype ) &&
 	  (sign_extd && (signess & SIGN_1_EXTD) ||
 	   !sign_extd && (signess & SIGN_0_EXTD)) ) return TRUE;

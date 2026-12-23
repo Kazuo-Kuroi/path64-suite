@@ -3165,6 +3165,8 @@ int main()
                      TOP_UNDEFINED);
 
   /* ==== commutative x86-style instructions ==== */
+  /* Not maxss, minss, etc.: they return the second operand if one is NaN or
+     both are zero. */
   commutative = ISA_Property_Create ("commutative");
   Instruction_Group( commutative,
 		     TOP_test32,
@@ -3244,22 +3246,14 @@ int main()
 		     TOP_xorpd,
 		     TOP_orps,
 		     TOP_orpd,
-		     TOP_fmax128v32,
-		     TOP_fmax128v64,
-		     TOP_fmin128v32,
-		     TOP_fmin128v64,
 		     TOP_fmul128v32,
 		     TOP_fmul128v64,
 		     TOP_addsd,
 		     TOP_addss,
 		     TOP_mulsd,
 		     TOP_mulss,
-		     TOP_minss,
-		     TOP_minsd,
 		     TOP_min64v8,
 		     TOP_min64v16,
-		     TOP_maxss,
-		     TOP_maxsd,
 		     TOP_max64v8,
 		     TOP_max64v16,
 		     TOP_fadd,

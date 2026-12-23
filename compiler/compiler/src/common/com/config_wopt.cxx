@@ -231,7 +231,7 @@ INT32  WOPT_Enable_Simple_If_Conv = 1;   /* simple if-conversion at CFG build ti
 INT32 WOPT_Enable_If_Conv_Limit = 6;    /* max number of leaf nodes allowed in a
 					   simple expr in simple if conv */
 BOOL  WOPT_Enable_If_Conv_For_Istore = TRUE;   /* if-conversion is applied if lhs is istore */
-BOOL  WOPT_Enable_Early_If_Conv = FALSE; /* do if-conversion in LNO's preopt */
+BOOL  WOPT_Enable_Early_If_Conv = TRUE;  /* do if-conversion in LNO's preopt */
 BOOL  WOPT_Enable_Speculation_Defeats_LFTR = TRUE;
 BOOL  WOPT_Enable_Str_Red_Use_Context = TRUE; /* use loop content in SR decision */
 BOOL  WOPT_Enable_SSA_Minimization = TRUE; /* SSA minimization in SSAPRE */

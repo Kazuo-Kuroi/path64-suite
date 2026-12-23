@@ -1482,7 +1482,9 @@ static simpnode  simp_neg(OPCODE opc, simpnode k0, simpnode k1,
       r = SIMPNODE_kid0(k0);
       SIMP_DELETE(k0);
 
-   } else if (SIMPNODE_operator(k0) == OPR_SUB) {
+   } else if (SIMPNODE_operator(k0) == OPR_SUB &&
+	      (!SIMP_IS_TYPE_FLOATING(ty) || // sign of a zero result
+	       IEEE_Arithmetic >= IEEE_INEXACT)) {
       SHOW_RULE("-(x-y)");
       r = SIMPNODE_SimpCreateExp2(SIMPNODE_opcode(k0),SIMPNODE_kid1(k0),
 				  SIMPNODE_kid0(k0));
@@ -2054,7 +2056,9 @@ static simpnode  simp_add_sub(OPCODE opc,
 	 ((SIMP_Is_Int_Constant(k0) && SIMP_Int_ConstVal(k0)==0) ||
 	  (SIMP_Is_Str_Constant(k0) &&
 	   Targ_To_Host(SIMP_Str_ConstVal(k0))==0))) ||
-        (SIMP_IS_TYPE_FLOATING(ty) && is_floating_equal(k0,0.0)))) {
+        // 0.0 - 0.0 is 0.0, not -0.0
+        (SIMP_IS_TYPE_FLOATING(ty) && is_floating_equal(k0,0.0) &&
+	 IEEE_Arithmetic >= IEEE_INEXACT))) {
       SHOW_RULE(" 0 - x ");
       r = SIMPNODE_SimpCreateExp1(negop,k1);
       SIMP_DELETE(k0);
@@ -2072,7 +2076,8 @@ static simpnode  simp_add_sub(OPCODE opc,
             r = SIMPNODE_ConstantFold1(negop,k1);
 	    r = SIMPNODE_SimpCreateExp2(subop,r,SIMPNODE_kid0(k0));
 	    SIMP_DELETE(k0);
-	 } else {
+	 } else if (!SIMP_IS_TYPE_FLOATING(ty) ||
+		    IEEE_Arithmetic >= IEEE_INEXACT) { // sign of a zero result
 	    SHOW_RULE(" -x - y ");
 	    r = SIMPNODE_SimpCreateExp1(negop,
 			      SIMPNODE_SimpCreateExp2(addop,SIMPNODE_kid0(k0),k1));
@@ -5509,6 +5514,10 @@ simpnode SIMPNODE_SimplifyExp1(OPCODE opc, simpnode k0)
    if (op == OPR_EXTRACT_BITS) {
       /* The offset and the size of the bits are not known here, and would be lost
        * if the operation was created again. */
+   } else if (SIMPNODE_operator(k0) == OPR_SELECT &&
+	      (MTYPE_is_vector(OPCODE_rtype(opc)) ||
+	       MTYPE_is_vector(SIMPNODE_rtype(k0)))) {
+      /* A shuffle would have to be applied to X too. */
    } else if (SIMPNODE_operator(k0) == OPR_SELECT && op != OPR_PARM) {
       k1 = SIMPNODE_kid1(k0);
       k2 = SIMPNODE_kid(k0,2);

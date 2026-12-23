@@ -296,6 +296,17 @@ void
 CANON_EXPR::Canon_expr(CODEREP *cr, CODEMAP *htable)
 {
   Set_expr(cr);
+  if (cr->Kind() == CK_OP && MTYPE_is_float(cr->Dtyp()) &&
+      IEEE_Arithmetic < IEEE_INEXACT) {
+    // Taking the sign out of a floating-point sum changes the sign of a
+    // zero result.
+    cr->Set_isop_flag(ISOP_CANON_VISITED);
+    Set_nonconst(cr);
+    Set_sign(1);
+    Set_constval(0);
+    return;
+  }
+
   switch (cr->Kind()) {
   case CK_RCONST:
   case CK_LDA:

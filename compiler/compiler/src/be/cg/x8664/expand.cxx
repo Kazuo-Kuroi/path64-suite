@@ -58,6 +58,7 @@
 
 #define __STDC_LIMIT_MACROS
 #include <stdint.h>
+#include <cmath>
 #include "defs.h"
 #include "config.h"
 #include "erglob.h"
@@ -2988,6 +2989,9 @@ static void Expand_Float_To_Long_m32( TN* dest,
 }
 
 
+// Note: the predicates for GE and GT are "not less than" and "not less or
+// equal", which hold if an operand is NaN.  Call Swap_Float_Compare first where
+// that matters.
 static TN* Generate_Cmp_Ctrl_TN( OPERATOR compare )
 {
   int imm8 = 0;
@@ -3006,6 +3010,17 @@ static TN* Generate_Cmp_Ctrl_TN( OPERATOR compare )
   return Gen_Literal_TN( imm8, 4 );
 }
 
+
+// SSE has no GT and GE: turn them into LT and LE, which are false on NaN
+static void Swap_Float_Compare( OPERATOR* compare, TN** kid1, TN** kid2 )
+{
+  if( *compare != OPR_GT && *compare != OPR_GE )
+    return;
+  *compare = ( *compare == OPR_GT ) ? OPR_LT : OPR_LE;
+  TN* tmp = *kid1;
+  *kid1 = *kid2;
+  *kid2 = tmp;
+}
 
 static void Expand_Unsigned_Float_To_Int_m32( TN* result,
 					      TN* src,
@@ -4600,11 +4615,12 @@ Exp_Stid_And_VComp(
             MTYPE_is_vector(rtype) && MTYPE_is_vector(desc),
             ("Exp_Stid_And_VComp: comparison type not handled")); 
 
-  const OPERATOR compare_opr = OPCODE_operator(compare);
+  OPERATOR compare_opr = OPCODE_operator(compare);
   if (MTYPE_is_float(desc)) {
+    Swap_Float_Compare( &compare_opr, &cmp_kid1, &cmp_kid2 );
     TN* ctrl = Generate_Cmp_Ctrl_TN( compare_opr );  
 
-      Build_OP( (OPCODE_desc(compare) == MTYPE_V16I8 ) ? TOP_cmppd : TOP_cmpps,
+      Build_OP( (desc == MTYPE_V16F8 ) ? TOP_cmppd : TOP_cmpps,
 		 result, cmp_kid1, cmp_kid2, ctrl, ops);
   }
   else {
@@ -4655,7 +4671,8 @@ Exp_Select_And_VLdid(
 {
   OPS new_ops = OPS_EMPTY;
   const TYPE_ID select_type = OPCODE_rtype(select);
-  FmtAssert( select_type == MTYPE_V16F4 || select_type == MTYPE_V16F8,
+  FmtAssert( select_type == MTYPE_V16F4 || select_type == MTYPE_V16F8 ||
+	     select_type == MTYPE_V16I4,
                  ("Exp_Select_And_VLdid: select type not handled"));
 
   BOOL is_rsize_double = (select_type == MTYPE_V16F8) ? TRUE : FALSE;
@@ -4721,7 +4738,7 @@ Exp_Select_And_Condition (
   const TYPE_ID select_type = OPCODE_rtype(select);
   BOOL is_rsize_double = MTYPE_is_size_double(select_type);
   BOOL is_ssize_double = MTYPE_is_size_double(desc);
-  const OPERATOR compare_opr = OPCODE_operator(compare);
+  OPERATOR compare_opr = OPCODE_operator(compare);
 
   /* Fix bug#1325
      Before expanding, make sure <result> is none of its operands.
@@ -4809,6 +4826,30 @@ Exp_Select_And_Condition (
       is_ssize_double = MTYPE_is_size_double(select_type);
     }
 
+    if( MTYPE_is_float(desc) )
+      Swap_Float_Compare( &compare_opr, &cmp_kid1, &cmp_kid2 );
+
+    // a < b ? a : b is what minss returns and a < b ? b : a what maxss does,
+    // also for NaN and zeros, with the operands in the right order.
+    if( desc == select_type && compare_opr == OPR_LT && !Target_AVX &&
+	true_tn != false_tn &&
+	( ( true_tn == cmp_kid1 && false_tn == cmp_kid2 ) ||
+	  ( true_tn == cmp_kid2 && false_tn == cmp_kid1 ) ) ){
+      const BOOL is_min = ( true_tn == cmp_kid1 );
+      TOP top = TOP_UNDEFINED;
+      switch( select_type ){
+      case MTYPE_F4:	top = is_min ? TOP_minss : TOP_maxss; break;
+      case MTYPE_F8:	top = is_min ? TOP_minsd : TOP_maxsd; break;
+      case MTYPE_V16F4:	top = is_min ? TOP_fmin128v32 : TOP_fmax128v32; break;
+      case MTYPE_V16F8:	top = is_min ? TOP_fmin128v64 : TOP_fmax128v64; break;
+      }
+      if( top != TOP_UNDEFINED ){
+	Build_OP( top, result, true_tn, false_tn, &new_ops );
+	OPS_Append_Ops( ops, &new_ops );
+	return;
+      }
+    }
+
     TN* tmp1 = Build_TN_Like( cmp_kid1 );
     TN* tmp2 = Build_TN_Like( result );
     TN* tmp3 = Build_TN_Like( result );
@@ -4825,10 +4866,11 @@ Exp_Select_And_Condition (
 	ST* st = WN_st(home);
 	TCON tcon = STC_val(st);
 	TYPE_ID ty = TCON_ty(tcon);
+	// not -0.0
 	if (((ty == MTYPE_F4 || ty == MTYPE_V16F4) &&
-	     TCON_R4(tcon) == 0.0) ||
+	     TCON_R4(tcon) == 0.0 && !std::signbit(TCON_R4(tcon))) ||
 	    ((ty == MTYPE_F8 || ty == MTYPE_V16F8) &&
-	     TCON_R8(tcon) == 0.0))
+	     TCON_R8(tcon) == 0.0 && !std::signbit(TCON_R8(tcon))))
 	  zero_tn = TRUE;
       }
     }
@@ -7576,8 +7618,8 @@ void Expand_Intrinsic_Imm_Param_2result(TOP opc, struct tn* result, struct tn* r
 // The scalar SSE intrinsics (_mm_add_ss, _mm_cvtsi32_ss, _mm_move_sd,
 // ...) compute the low element and keep the others of their first
 // operand. The instructions expanded for them below are those of ordinary
-// float arithmetic, which leave the upper elements undefined (TOP_addss,
-// TOP_minss are commutative, TOP_movss is a one-operand copy, the
+// float arithmetic, which leave the upper elements undefined (TOP_addss
+// is commutative, TOP_movss is a one-operand copy, the
 // conversions write a fresh register). So the low element is computed in
 // a temporary and merged into the first operand: for 4 floats with two
 // SHUFPS, for 2 doubles with SHUFPD. Returns 4, 8, or 0 if ID is not one

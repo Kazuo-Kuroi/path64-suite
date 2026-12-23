@@ -3411,9 +3411,17 @@ vho_lower_cselect ( WN * wn_cselect, WN * block, BOOL_INFO * bool_info )
 #endif
 #endif
 
+        // The operands of MAX and MIN may be swapped, but which one a
+        // conditional returns if one is NaN or both are zero depends on their
+        // order.  CG knows how to use maxss and minss for it.  Similarly
+        // these conditionals return a zero with a sign, unlike abs.
+        BOOL exact = ! MTYPE_is_float(WN_rtype(wn)) ||
+                     IEEE_Arithmetic >= IEEE_INEXACT;
+
         /* x > 0 ? x : -x => abs(x) */
 
-        if (    (    WN_operator(test) == OPR_GT
+        if (    exact
+             && (    WN_operator(test) == OPR_GT
                   || WN_operator(test) == OPR_GE )
              && VHO_WN_is_zero(WN_kid1(test))
              && WN_Simp_Compare_Trees ( WN_kid0(test), lwn ) == 0
@@ -3438,9 +3446,24 @@ vho_lower_cselect ( WN * wn_cselect, WN * block, BOOL_INFO * bool_info )
           }
         }
 
+        // Tell CG by a SELECT; it uses maxss and minss where they fit.
+        if (    ! exact
+             && MTYPE_is_float(WN_desc(test))
+             && (    WN_operator(test) == OPR_GT || WN_operator(test) == OPR_GE
+                  || WN_operator(test) == OPR_LT || WN_operator(test) == OPR_LE )
+             && ! MTYPE_is_quad(WN_rtype(wn))
+             && ( (    WN_Simp_Compare_Trees ( WN_kid0(test), lwn ) == 0
+                    && WN_Simp_Compare_Trees ( WN_kid1(test), rwn ) == 0 )
+                  || (    WN_Simp_Compare_Trees ( WN_kid0(test), rwn ) == 0
+                       && WN_Simp_Compare_Trees ( WN_kid1(test), lwn ) == 0 ) ) )
+          return WN_CreateExp3 ( OPCODE_make_op ( OPR_SELECT, WN_rtype(wn),
+                                                  MTYPE_V ),
+                                 test, lwn, rwn );
+
         /* x >= y ? x : y => max(x) */
 
-        if (    (    WN_operator(test) == OPR_GT
+        if (    exact
+             && (    WN_operator(test) == OPR_GT
                   || WN_operator(test) == OPR_GE )
              && WN_Simp_Compare_Trees ( WN_kid0(test), lwn ) == 0
              && WN_Simp_Compare_Trees ( WN_kid1(test), rwn ) == 0 ) {
@@ -3462,7 +3485,8 @@ vho_lower_cselect ( WN * wn_cselect, WN * block, BOOL_INFO * bool_info )
 
         /* x <= y ? x : y => min(x) */
 
-        if (    (    WN_operator(test) == OPR_LT
+        if (    exact
+             && (    WN_operator(test) == OPR_LT
                   || WN_operator(test) == OPR_LE )
              && WN_Simp_Compare_Trees ( WN_kid0(test), lwn ) == 0
              && WN_Simp_Compare_Trees ( WN_kid1(test), rwn ) == 0 ) {
@@ -7696,80 +7720,12 @@ vho_lower_if ( WN * wn, WN *block )
     }
   }
 
-  // If-Convert:
-  //   if <compare>
-  //     a[i] = <expr>
-  //   endif
-  // to:
+  // Note: "if <compare> a[i] = <expr>" is not converted to
   //   a[i] = <compare> ? <expr> : a[i]
-  // If this select is not vectorized then the scalar form will be
-  // converted back to the If-then form to avoid the overhead associated with
-  // if-conversion.
-  if (VHO_Enable_Simple_If_Conv &&
-      WN_first(WN_then(wn)) && !WN_next(WN_first(WN_then(wn))) &&
-      !WN_first(WN_else(wn)) &&
-      WN_operator(WN_first(WN_then(wn))) == OPR_ISTORE &&
-      WN_operator(WN_kid1(WN_first(WN_then(wn)))) == OPR_ARRAY &&
-      MTYPE_is_float(WN_desc(WN_first(WN_then(wn)))) &&
-      OPCODE_is_compare(WN_opcode(test)) &&
-      ((WN_operator(WN_kid0(test)) == OPR_ILOAD && 
-	WN_operator(WN_kid0(WN_kid0(test))) == OPR_ARRAY) ||
-       (WN_operator(WN_kid1(test)) == OPR_ILOAD && 
-	WN_operator(WN_kid0(WN_kid1(test))) == OPR_ARRAY)) &&
-#ifndef KEY // bug 14738
-      MTYPE_is_float(WN_desc(test)) && 
-#endif
-      MTYPE_is_integral(WN_rtype(test)) &&
-#ifndef KEY // bug 14738
-      WN_desc(WN_first(WN_then(wn))) == WN_desc(test) &&
-#endif
-      Opcodes_Can_Be_Speculated_Vectorized(WN_kid0(WN_first(WN_then(wn)))) &&
-      (Ifconv_Overhead(WN_kid0(WN_first(WN_then(wn))))*
-       MTYPE_byte_size(WN_desc(test))/16) < VHO_Enable_If_Conv_Limit) {
-    WN* istore = WN_first(WN_then(wn));
-    WN* t1 = WN_COPY_Tree(WN_kid0(istore));
-    WN* t2 = WN_CreateIload(OPR_ILOAD, WN_desc(istore), WN_desc(istore), 
-			    WN_store_offset(istore), 
-			    TY_pointed(WN_ty(istore)), 
-			    WN_ty(istore),
-			    WN_COPY_Tree(WN_kid1(istore)),
-			    WN_field_id(istore));
-    wn = WN_COPY_Tree(istore);
-    WN_kid0(wn) = 
-      WN_CreateExp3(OPR_SELECT, MTYPE_id(WN_desc(istore)), MTYPE_V, test, t1, t2);
-    return wn;		       
-  }
-
-  //bug 13853: if_conv for one stmt in then that is scalar store
-  if (VHO_Enable_Simple_If_Conv &&
-      WN_first(WN_then(wn)) && !WN_next(WN_first(WN_then(wn))) &&
-      !WN_first(WN_else(wn)) &&
-      WN_operator(WN_first(WN_then(wn))) == OPR_STID &&
-      WN_operator(WN_kid0(WN_first(WN_then(wn)))) != OPR_CONST && //bug 14163
-      MTYPE_is_float(WN_desc(WN_first(WN_then(wn)))) &&
-      OPCODE_is_compare(WN_opcode(test)) &&
-#ifndef KEY // bug 14738
-      MTYPE_is_float(WN_desc(test)) && 
-#endif
-      MTYPE_is_integral(WN_rtype(test)) &&
-#ifndef KEY // bug 14738
-      WN_desc(WN_first(WN_then(wn))) == WN_desc(test)                    &&
-#endif
-      Opcodes_Can_Be_Speculated_Vectorized(WN_kid0(WN_first(WN_then(wn)))) &&
-      (Ifconv_Overhead(WN_kid0(WN_first(WN_then(wn))))*
-       MTYPE_byte_size(WN_desc(test))/16) < VHO_Enable_If_Conv_Limit) {
-      WN* stid = WN_first(WN_then(wn));
-      WN* t1 = WN_COPY_Tree(WN_kid0(stid));
-      WN* t2 = WN_CreateLdid(OPR_LDID, WN_desc(stid), WN_desc(stid),
-                            WN_store_offset(stid),
-                            WN_st(stid),
-                            WN_ty(stid),
-                            WN_field_id(stid));
-    wn = WN_COPY_Tree(stid);
-    WN_kid0(wn) =
-      WN_CreateExp3(OPR_SELECT, MTYPE_id(WN_desc(stid)), MTYPE_V, test, t1, t2);
-    return wn;
-  }
+  // because that writes a[i] where the program does not: a[i] may be
+  // read-only, or another thread may be updating it.  The same goes for a
+  // scalar (bug 13853), unless it is private to the function, which is not
+  // known yet: that case is left to CFG::Lower_if_stmt in the pre-optimizer.
 
   // If-Convert:
   //   if <compare>

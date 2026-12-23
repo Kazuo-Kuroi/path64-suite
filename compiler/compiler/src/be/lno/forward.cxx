@@ -209,6 +209,84 @@ static BOOL FS_Is_Inside_If(WN* wn_use,
 }
 
 //-----------------------------------------------------------------------
+// NAME: FS_Value_Fits
+// FUNCTION: Is the value of 'wn' unchanged by storing it as a 'desc' and
+//   loading it again? 
+//-----------------------------------------------------------------------
+static BOOL FS_Value_Fits(WN* wn, TYPE_ID desc)
+{
+  INT bits = MTYPE_byte_size(desc) * 8; 
+  BOOL is_signed = MTYPE_is_signed(desc); 
+  OPERATOR opr = WN_operator(wn); 
+  if (OPCODE_is_compare(WN_opcode(wn)))
+    return TRUE; 
+  if (opr == OPR_LDID || opr == OPR_ILOAD) { 
+    TYPE_ID ldesc = WN_desc(wn); 
+    INT lbits = MTYPE_byte_size(ldesc) * 8; 
+    return MTYPE_is_integral(ldesc) && 
+      (MTYPE_is_signed(ldesc) == is_signed && lbits <= bits ||
+       !MTYPE_is_signed(ldesc) && lbits < bits); 
+  } 
+  if (opr == OPR_CVTL) 
+    return MTYPE_is_signed(WN_rtype(wn)) == is_signed 
+      && WN_cvtl_bits(wn) <= bits ||
+      !MTYPE_is_signed(WN_rtype(wn)) && WN_cvtl_bits(wn) < bits; 
+  if (opr == OPR_INTCONST || 
+      opr == OPR_BAND && WN_operator(WN_kid1(wn)) == OPR_INTCONST) { 
+    INT64 val = WN_const_val(opr == OPR_BAND ? WN_kid1(wn) : wn); 
+    INT64 limit = 1ll << (is_signed ? bits - 1 : bits); 
+    return val < limit && 
+      (val >= 0 || opr == OPR_INTCONST && is_signed && val >= -limit); 
+  } 
+  return FALSE; 
+}
+
+//-----------------------------------------------------------------------
+// NAME: FS_Keep_Truncation
+// FUNCTION: 'wn_copy' has replaced a load of type 'desc'. The store that 
+//   went away truncated the value, and the load extended it again. If that 
+//   can make a difference, do the same with a CVTL. 
+//   'wn_exp' is the expression that was stored. 
+//-----------------------------------------------------------------------
+static void FS_Keep_Truncation(WN* wn_copy, 
+			       WN* wn_exp, 
+			       TYPE_ID desc)
+{
+  if (!MTYPE_is_integral(desc) || !MTYPE_is_integral(WN_rtype(wn_copy))
+      || MTYPE_is_vector(desc) || MTYPE_is_vector(WN_rtype(wn_copy)))
+    return; 
+  INT size = MTYPE_byte_size(desc); 
+  // A conversion took care of a 4-byte variable, unless both the expression 
+  // and the load have 8 bytes 
+  if (size >= 4 && (size != 4 || MTYPE_byte_size(WN_rtype(wn_exp)) != 8
+      || MTYPE_byte_size(WN_rtype(wn_copy)) != 8))
+    return; 
+  if (FS_Value_Fits(wn_copy, desc))
+    return; 
+  WN* wn_parent = LWN_Get_Parent(wn_copy); 
+  // Nobody sees the upper bits if the value is only stored again 
+  if (OPERATOR_is_store(WN_operator(wn_parent)) 
+      && WN_kid0(wn_parent) == wn_copy 
+      && MTYPE_is_integral(WN_desc(wn_parent)) 
+      && MTYPE_byte_size(WN_desc(wn_parent)) <= size)
+    return; 
+  INT k; 
+  for (k = 0; k < WN_kid_count(wn_parent); k++) 
+    if (WN_kid(wn_parent, k) == wn_copy)
+      break; 
+  FmtAssert(k < WN_kid_count(wn_parent), ("broken parent pointer")); 
+  TYPE_ID type = Mtype_TransferSign(desc, WN_rtype(wn_copy)); 
+  BOOL simp_state_save = WN_Simplifier_Enable(FALSE); 
+  WN* wn_cvtl = WN_CreateCvtl(OPCODE_make_op(OPR_CVTL, type, MTYPE_V), 
+    size * 8, wn_copy); 
+  WN_Simplifier_Enable(simp_state_save); 
+  WN_kid(wn_parent, k) = wn_cvtl; 
+  LWN_Set_Parent(wn_copy, wn_cvtl); 
+  LWN_Set_Parent(wn_cvtl, wn_parent); 
+  LWN_Copy_Frequency(wn_cvtl, wn_copy); 
+}
+
+//-----------------------------------------------------------------------
 // NAME: FS_Substitute 
 // FUNCTION: Substitute the right-hand-side of 'wn_orig' for every 
 //   use that reaches its definition. 
@@ -252,6 +330,7 @@ static void FS_Substitute(WN* wn_orig,
       } 
     } 
     BOOL added_convert = FALSE; 
+    TYPE_ID use_desc = WN_desc(use); 
     WN* wn_copy = Replace_Wnexp_With_Exp_Copy(use, WN_kid0(wn_orig), du,
       &added_convert);
 #ifdef KEY
@@ -273,6 +352,7 @@ static void FS_Substitute(WN* wn_orig,
     WN* wn_true_copy = added_convert ? WN_kid0(wn_copy) : wn_copy; 
     Fix_Access_Arrays_In_Copy_Block(wn_true_copy); 
     Fix_Deps_In_Copy_Block(loop_ls, WN_kid0(wn_orig), wn_true_copy, position); 
+    FS_Keep_Truncation(wn_copy, WN_kid0(wn_orig), use_desc); 
   } 
 # if 0
   if (LNO_Verbose || LNO_Lno_Verbose)
@@ -1313,6 +1393,7 @@ static void FS_Array_Substitute(WN* wn_def,
     } 
   } 
   BOOL added_convert = FALSE;
+  TYPE_ID use_desc = WN_desc(wn_use); 
   WN* wn_copy = Replace_Wnexp_With_Exp_Copy(wn_use, WN_kid0(wn_def), du,
     &added_convert); 
   LWN_Set_Frequency_Tree(wn_copy, count);
@@ -1323,6 +1404,7 @@ static void FS_Array_Substitute(WN* wn_def,
     ("FS_Array_Substitute: Counts do not match"));
   Fix_Access_Arrays_In_Copy_Block(wn_true_copy); 
   Fix_Deps_In_Copy_Block(loop_ls, WN_kid0(wn_def), wn_true_copy, position); 
+  FS_Keep_Truncation(wn_copy, WN_kid0(wn_def), use_desc); 
 }
 
 //-----------------------------------------------------------------------

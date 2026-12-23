@@ -75,6 +75,8 @@ static char *rcs_id = 	opt_cfg_CXX"$Revision: 1.30 $";
 #include "config_opt.h"		// For Instrumentation_Enabled
 #include "region_util.h"
 #include "fb_whirl.h"		// For TP_FEEDBACK_CFG
+#include "be_symtab.h"
+#include "const.h"
 #include "opt_cfg.h"
 #include "opt_exc.h"
 #include "opt_htable.h"
@@ -1245,48 +1247,6 @@ CFG::Is_simple_expr(WN *wn) {
 }
 
 // ====================================================================
-// copy the address expression tree recursively
-// ====================================================================
-static WN *Copy_addr_expr(WN *wn, ALIAS_CLASSIFICATION *ac)
-{
-  if (wn == NULL)
-    return NULL;
-  WN *new_wn = WN_CopyNode(wn);
-  if (OPERATOR_has_aux(WN_operator(wn)))
-    WN_set_aux(new_wn, WN_aux(wn)); // setting mapping to indicate ST_is_aux
-  else if (OPERATOR_is_load(WN_operator(wn)) || WN_operator(wn) == OPR_LDA) {
-    ac->Copy_alias_class(wn, new_wn);
-    IDTYPE ip_alias_class = WN_MAP32_Get(WN_MAP_ALIAS_CLASS, wn);
-    if (ip_alias_class != OPTIMISTIC_AC_ID)
-      WN_MAP32_Set(WN_MAP_ALIAS_CLASS, new_wn, ip_alias_class);
-  }
-  for (INT i = 0; i < WN_kid_count(wn); i++) {
-    WN *kid = WN_kid(wn, i);
-    if (kid)
-      WN_kid(new_wn, i) = Copy_addr_expr(kid, ac);
-    else WN_kid(new_wn, i) = NULL;
-  }
-  return new_wn;
-}
-
-// ====================================================================
-// check if the address expression has an LDA base that is a read-only symbol
-// ====================================================================
-static BOOL Address_read_only(WN *wn, OPT_STAB *opt_stab)
-{
-  if (WN_operator(wn) == OPR_LDA) {
-    ST *st = opt_stab->St(WN_aux(wn));
-    if (ST_sclass(st) == SCLASS_FORMAL_REF || ST_is_const_var(st))
-      return TRUE;
-    return FALSE;
-  }
-  for (INT i = 0; i < WN_kid_count(wn); i++)
-    if (Address_read_only(WN_kid(wn, i), opt_stab))
-      return TRUE;
-  return FALSE;
-}
-
-// ====================================================================
 // check if the two address expressions are the same; only handle common 
 // operators in address expressions; use WN_aux (not WN_st) field for LDID nodes
 // ====================================================================
@@ -1357,30 +1317,6 @@ static BOOL Same_addr_expr(WN *wn1, WN *wn2)
 }
 
 // ====================================================================
-// find if there is an ILOAD in the expression wn with the same address expr
-// ====================================================================
-static BOOL Has_iload_with_same_addr_expr(WN *addr_expr, WN *wn)
-{
-  if (WN_operator(wn) == OPR_CAND || WN_operator(wn) == OPR_CIOR ||
-      WN_operator(wn) == OPR_CSELECT)
-    return FALSE;
-  if (WN_operator(wn) == OPR_ILOAD) {
-    if (Same_addr_expr(WN_kid0(wn), addr_expr))
-      return TRUE;
-  }
-  else if (WN_operator(wn) == OPR_ISTORE) {
-    if (Same_addr_expr(WN_kid1(wn), addr_expr))
-      return TRUE;
-  }
-  for (INT i = 0; i < WN_kid_count(wn); i++) {
-    WN *kid = WN_kid(wn, i);
-    if (Has_iload_with_same_addr_expr(addr_expr, kid))
-      return TRUE;
-  }
-  return FALSE;
-}
-
-// ====================================================================
 // wn1 and wn2 are store nodes; check if they are storing to identical targets
 // ====================================================================
 static BOOL Same_store_target(WN *wn1, WN *wn2)
@@ -1407,6 +1343,180 @@ static BOOL Same_store_target(WN *wn1, WN *wn2)
        WN_bit_size(wn1) != WN_bit_size(wn2)))
     return FALSE;
   return Same_addr_expr(WN_kid1(wn1), WN_kid1(wn2));
+}
+
+// ====================================================================
+// Is st a local variable that no other thread can see?  Only such a variable
+// may be written where the program does not write it: writing the old value
+// back to anything else faults if it is read-only and loses a concurrent
+// update if it is shared.
+// ====================================================================
+static BOOL Store_can_be_speculated(ST *st)
+{
+  if (st == NULL)
+    return FALSE;
+  if (ST_sclass(st) == SCLASS_REG)
+    return TRUE;
+  return (ST_sclass(st) == SCLASS_AUTO || ST_sclass(st) == SCLASS_FORMAL) &&
+	 ST_level(st) == CURRENT_SYMTAB &&
+	 ! ST_is_const_var(st) &&
+	 ! ST_addr_saved(st) && ! BE_ST_addr_passed(st);
+}
+
+// ====================================================================
+// can stmt change the value of the address expression addr?
+// ====================================================================
+static BOOL Stmt_may_change_addr(WN *stmt, WN *addr, OPT_STAB *opt_stab)
+{
+  OPERATOR opr = WN_operator(addr);
+  if (OPERATOR_is_load(opr)) {
+    if (opr != OPR_LDID)
+      return TRUE;
+    if (OPERATOR_is_scalar_istore(WN_operator(stmt)))
+      return ! Store_can_be_speculated(opt_stab->St(WN_aux(addr)));
+    return opt_stab->St(WN_aux(stmt)) == opt_stab->St(WN_aux(addr));
+  }
+  for (INT i = 0; i < WN_kid_count(addr); i++)
+    if (Stmt_may_change_addr(stmt, WN_kid(addr, i), opt_stab))
+      return TRUE;
+  return FALSE;
+}
+
+// ====================================================================
+// does wn always load what the ILOAD node load does?
+// ====================================================================
+static BOOL Always_loads_same(WN *load, WN *wn)
+{
+  OPERATOR opr = WN_operator(wn);
+  if (opr == OPR_CAND || opr == OPR_CIOR || opr == OPR_CSELECT)
+    return FALSE;
+  if (opr == OPR_ILOAD && WN_desc(wn) == WN_desc(load) &&
+      WN_load_offset(wn) == WN_load_offset(load) &&
+      Same_addr_expr(WN_kid0(wn), WN_kid0(load)))
+    return TRUE;
+  for (INT i = 0; i < WN_kid_count(wn); i++)
+    if (Always_loads_same(load, WN_kid(wn, i)))
+      return TRUE;
+  return FALSE;
+}
+
+// ====================================================================
+// Used when if-converting ahead of LNO.  Can wn, which is evaluated only if
+// if_test goes one way, be evaluated always?  prev is the statement ahead of
+// the IF.  Return the number of leaf nodes, 0 if it cannot.  A load qualifies
+// if the same location is loaded anyway.
+// ====================================================================
+static INT Speculative_leaves(WN *wn, WN *if_test, WN *prev, 
+			      OPT_STAB *opt_stab)
+{
+  switch (WN_operator(wn)) {
+    case OPR_INTCONST: case OPR_CONST:
+      return 1;
+    case OPR_LDID:
+      return (opt_stab->Safe_to_speculate(WN_aux(wn)) &&
+	      ! opt_stab->Is_volatile(WN_aux(wn))) ? 1 : 0;
+    case OPR_ILOAD:
+      if (TY_is_volatile(WN_ty(wn)) || TY_is_volatile(WN_load_addr_ty(wn)))
+	return 0;
+      if (Always_loads_same(wn, if_test))
+	return 1;
+      for (INT i = 0; i < 4 && prev != NULL; i++, prev = WN_prev(prev)) {
+	if (WN_operator(prev) != OPR_STID &&
+	    ! OPERATOR_is_scalar_istore(WN_operator(prev)))
+	  return 0;
+	if (Stmt_may_change_addr(prev, WN_kid0(wn), opt_stab))
+	  return 0;
+	if (Always_loads_same(wn, prev))
+	  return 1;
+      }
+      return 0;
+    case OPR_NEG: case OPR_ABS: case OPR_CVT: case OPR_CVTL:
+      return Speculative_leaves(WN_kid0(wn), if_test, prev, opt_stab);
+    case OPR_ADD: case OPR_SUB: case OPR_MPY:
+    case OPR_BAND: case OPR_BIOR: case OPR_BXOR: {
+      INT l = Speculative_leaves(WN_kid0(wn), if_test, prev, opt_stab);
+      if (l == 0)
+	return 0;
+      INT r = Speculative_leaves(WN_kid1(wn), if_test, prev, opt_stab);
+      return r == 0 ? 0 : l + r;
+    }
+    default:
+      return 0;
+  }
+}
+
+// ====================================================================
+// Used when if-converting ahead of LNO, for a store to a variable under a
+// condition with nothing on the other side.  Rewrite
+//	if (c) s = s + x	to	s = s + (c ? x : 0)
+//	if (x > m) m = x	to	m = MAX(m, x)
+// which LNO knows as reductions.  Return the new right-hand side, or NULL.
+// ====================================================================
+static WN *Conditional_reduction(WN *stmt, WN *if_test, BOOL in_then, 
+				 WN *prev, OPT_STAB *opt_stab)
+{
+  MTYPE desc = WN_desc(stmt);
+  WN *rhs = WN_kid0(stmt);
+  MTYPE rtype = WN_rtype(rhs);
+  OPERATOR opr = WN_operator(rhs);
+
+#define IS_VAR(x) (WN_operator(x) == OPR_LDID && WN_desc(x) == desc && \
+		   WN_aux(x) == WN_aux(stmt))
+
+  if ((opr == OPR_ADD || opr == OPR_SUB) &&
+      MTYPE_byte_size(rtype) == MTYPE_byte_size(desc) &&
+      (rtype == MTYPE_I4 || rtype == MTYPE_U4 || 
+       rtype == MTYPE_I8 || rtype == MTYPE_U8 ||
+       // vectorizing a sum reorders it
+       (Roundoff_Level >= ROUNDOFF_ASSOC && 
+	(rtype == MTYPE_F4 || rtype == MTYPE_F8)))) {
+    INT var;
+    if (IS_VAR(WN_kid0(rhs)))
+      var = 0;
+    else if (opr == OPR_ADD && IS_VAR(WN_kid1(rhs)))
+      var = 1;
+    else
+      return NULL;
+    WN *x = WN_kid(rhs, 1 - var);
+    INT leaves = Speculative_leaves(x, if_test, prev, opt_stab);
+    if (leaves == 0 || leaves > WOPT_Enable_If_Conv_Limit)
+      return NULL;
+    WN *zero;
+    if (MTYPE_is_float(rtype))	// the zero that leaves even -0.0 alone
+      zero = Make_Const(Host_To_Targ_Float(rtype, opr == OPR_ADD ? -0.0 : 0.0));
+    else
+      zero = WN_Intconst(rtype, 0);
+    // do not let "c ? 1 : 0" become "c", which LNO cannot vectorize
+    BOOL save_simp = WN_Simplifier_Enable(FALSE);
+    WN_kid(rhs, 1 - var) = WN_Select(rtype, if_test, in_then ? x : zero,
+				     in_then ? zero : x);
+    WN_Simplifier_Enable(save_simp);
+    return rhs;
+  }
+
+  OPERATOR cmp = WN_operator(if_test);
+  if (desc == MTYPE_I4 && rtype == MTYPE_I4 && 
+      (cmp == OPR_LT || cmp == OPR_LE || cmp == OPR_GT || cmp == OPR_GE) &&
+      WN_desc(if_test) == MTYPE_I4) {
+    BOOL var_left;
+    if (IS_VAR(WN_kid0(if_test)) && Same_addr_expr(WN_kid1(if_test), rhs))
+      var_left = TRUE;
+    else if (IS_VAR(WN_kid1(if_test)) && Same_addr_expr(WN_kid0(if_test), rhs))
+      var_left = FALSE;
+    else
+      return NULL;
+    if (Speculative_leaves(rhs, if_test, prev, opt_stab) == 0)
+      return NULL;
+    // the value is taken when it is greater: x > m, m < x, or else-side
+    BOOL is_max = (cmp == OPR_GT || cmp == OPR_GE);
+    if (var_left) is_max = !is_max;
+    if (!in_then) is_max = !is_max;
+    return WN_CreateExp2(OPCODE_make_op(is_max ? OPR_MAX : OPR_MIN, MTYPE_I4,
+					MTYPE_V),
+			 WN_kid(if_test, var_left ? 0 : 1), rhs);
+  }
+  return NULL;
+#undef IS_VAR
 }
 
 // ====================================================================
@@ -1508,6 +1618,7 @@ CFG::Lower_if_stmt( WN *wn, END_BLOCK *ends_bb, BOOL if_conv_only )
 #if defined( KEY) // do not if-convert if it has either empty then or else part and it
       // is the only statement in the BB since CG's cflow can be quite effective
       ((!empty_else && !empty_then) ||
+       if_conv_only || // this is for LNO, not for CG
        WOPT_Enable_Simple_If_Conv > 1 ||
        WN_next(wn) != NULL || // no next statement in BB
        (_current_bb->Firststmt() != NULL && // no previous statement in BB
@@ -1570,58 +1681,31 @@ CFG::Lower_if_stmt( WN *wn, END_BLOCK *ends_bb, BOOL if_conv_only )
 	(empty_then || empty_else)) 
       goto skip_if_conversion;
 
-#if defined( KEY)
-    if (!OPCODE_Can_Be_Speculative(OPC_I4I4ILOAD)) {
-      if (WN_operator(stmt) == OPR_STID || WN_operator(stmt) == OPR_STBITS) {
-	if (!empty_then) {
-	  ST *st = _opt_stab->St(WN_aux(WN_first(then_wn)));
-	  if (ST_sclass(st) == SCLASS_FORMAL_REF)
-	    goto skip_if_conversion; // may be storing into read-only data (bug 12
-	  if (ST_is_const_var(st))
-	    goto skip_if_conversion; // storing into read-only data (bug 12717)
-	}
-	if (!empty_else) {
-	  ST *st = _opt_stab->St(WN_aux(WN_first(else_wn)));
-	  if (ST_sclass(st) == SCLASS_FORMAL_REF)
-	    goto skip_if_conversion; // may be storing into read-only data (bug 12
-	  if (ST_is_const_var(st))
-	    goto skip_if_conversion; // storing into read-only data (bug 12717)
-	}
-      }
-      else if (empty_then || empty_else) {
-	WN *addr_expr = WN_kid1(stmt);
-	// because need to generate an extra ILOAD, if the if_test involves
-	// the addr_expr, it is probably means speculation is unsafe, so give up
-        // bug 7845
-	if (OPERATOR_is_compare(WN_operator(if_test)) &&
-	    (Same_addr_expr(WN_kid0(if_test), addr_expr) ||
-	     Same_addr_expr(WN_kid1(if_test), addr_expr)))
-	  goto skip_if_conversion;
+    // With one side empty the converted statement stores where the program
+    // may not, so the target has to be private (bugs 7845, 12717).
+    if (empty_then || empty_else) {
+      if (WN_operator(stmt) != OPR_STID ||
+	  ! Store_can_be_speculated(_opt_stab->St(WN_aux(stmt))))
+	goto skip_if_conversion;
+    }
 
-	// check for indirect store to read-only memory (bug 12717)
-	if (Address_read_only(addr_expr, _opt_stab))
-	  goto skip_if_conversion;
-
-	// because need to generate an extra ILOAD, see that a similar ILOAD has
-	// occurred unconditionally; check currently limited to conditional expr
-	// plus previous 2 statements
-	if (! Has_iload_with_same_addr_expr(addr_expr, if_test)) {
-	  // check previous statement
-	  if (_current_bb->Laststmt() == NULL) 
-	    goto skip_if_conversion;
-	  if (! Has_iload_with_same_addr_expr(addr_expr, _current_bb->Laststmt()))
-	  {
-	    if (WN_prev(_current_bb->Laststmt()) == NULL) 
-	      goto skip_if_conversion;
-	    if (!Has_iload_with_same_addr_expr(addr_expr, WN_prev(_current_bb->Laststmt())))
-	      goto skip_if_conversion;
-	  }
-	}
+    // Ahead of LNO, convert in loops whatever the vectorizer may handle
+    BOOL for_simd = if_conv_only && Cur_loop_depth() > 0;
+    if (for_simd && (empty_then || empty_else)) {
+      WN *rhs = Conditional_reduction(stmt, if_test, empty_else,
+				      _current_bb->Laststmt(), _opt_stab);
+      if (rhs != NULL) {
+	WN_kid0(stmt) = rhs;
+	Add_one_stmt( stmt, NULL );
+	if ( Cur_PU_Feedback )
+	  Cur_PU_Feedback->FB_lower_branch( wn, NULL );
+	if ( ends_bb )
+	  *ends_bb = END_NOT;
+	return TRUE;
       }
     }
-#endif
 #ifdef TARG_X8664
-    if (MTYPE_is_float(dsctyp))
+    if (MTYPE_is_float(dsctyp) && ! for_simd)
       goto skip_if_conversion;
 #endif /* TARG_X8664 */
     WN *load = NULL;
@@ -1632,32 +1716,12 @@ CFG::Lower_if_stmt( WN *wn, END_BLOCK *ends_bb, BOOL if_conv_only )
 
     // Generate a load for the empty block
     if (empty_then || empty_else) {
-      if (WN_operator(stmt) == OPR_STID) {
-	load = WN_Ldid(dsctyp,
-		       WN_offset(stmt),
-		       (ST_IDX) WN_aux(stmt),
-		       WN_ty(stmt),
-		       WN_field_id(stmt));
-	WN_set_aux(load, WN_aux(stmt)); // setting mapping to indicate ST_is_aux
-      }
-      else {
-	MTYPE rtype = WN_rtype(WN_kid0(stmt));
-	if (MTYPE_byte_size(rtype) < MTYPE_byte_size(dsctyp))
-	  rtype = dsctyp;// rtype should never be smaller than dsctyp (bug 6910)
-	else rtype = Mtype_TransferSign(dsctyp, rtype);
-	load = WN_CreateIload(OPR_ILOAD, 
-			      rtype,
-			      dsctyp,
-			      WN_offset(stmt), TY_pointed(WN_ty(stmt)),
-			      WN_ty(stmt), 
-			      Copy_addr_expr(WN_kid1(stmt), _opt_stab->Alias_classification()), 
-			      WN_field_id(stmt));
-	// copy alias class info from the ISTORE node
-	_opt_stab->Alias_classification()->Copy_alias_class(stmt, load);
-	IDTYPE ip_alias_class = WN_MAP32_Get(WN_MAP_ALIAS_CLASS, stmt);
-	if (ip_alias_class != OPTIMISTIC_AC_ID)
-	  WN_MAP32_Set(WN_MAP_ALIAS_CLASS, load, ip_alias_class);
-      }
+      load = WN_Ldid(dsctyp, 
+		     WN_offset(stmt),
+		     (ST_IDX) WN_aux(stmt),
+		     WN_ty(stmt),
+		     WN_field_id(stmt));
+      WN_set_aux(load, WN_aux(stmt)); // setting mapping to indicate ST_is_aux
     }
     WN *then_expr = empty_then ? load : WN_kid0(WN_first(then_wn));
     WN *else_expr = empty_else ? load : WN_kid0(WN_first(else_wn));
@@ -1674,9 +1738,15 @@ CFG::Lower_if_stmt( WN *wn, END_BLOCK *ends_bb, BOOL if_conv_only )
       // is a const or LDA.
       Is_simple_expr(else_expr) 
 #else // allow simple expressions of up to 4 leaf nodes
-      (lanswer = (empty_then ? 1 : Is_simple_expr(then_expr))) && 
+      (lanswer = (empty_then ? 1 : for_simd ?
+		  Speculative_leaves(then_expr, if_test, 
+				     _current_bb->Laststmt(), _opt_stab) :
+		  Is_simple_expr(then_expr))) && 
 
-      (ranswer = (empty_else ? 1 : Is_simple_expr(else_expr))) && 
+      (ranswer = (empty_else ? 1 : for_simd ?
+		  Speculative_leaves(else_expr, if_test, 
+				     _current_bb->Laststmt(), _opt_stab) :
+		  Is_simple_expr(else_expr))) && 
 
       (lanswer + ranswer) <= WOPT_Enable_If_Conv_Limit
 #endif

@@ -812,6 +812,16 @@ BOOL Induction_Seen;
 BOOL Inconsistent_Induction;
 
 
+// Is wn, an operand of a SELECT or of its comparison, made of elements of the
+// given size?
+static BOOL Select_Operand_Has_Size(WN *wn, INT size)
+{
+  if (WN_operator(wn) == OPR_ILOAD || WN_operator(wn) == OPR_LDID)
+    return MTYPE_byte_size(WN_desc(wn)) == size &&
+	   MTYPE_byte_size(WN_rtype(wn)) == size;
+  return MTYPE_byte_size(WN_rtype(wn)) == size;
+}
+
 static BOOL Is_Well_Formed_Simd ( WN* wn, WN* loop, BOOL is_256_bits)
 {
   // for vectorizing copies
@@ -845,15 +855,30 @@ static BOOL Is_Well_Formed_Simd ( WN* wn, WN* loop, BOOL is_256_bits)
     if (!MTYPE_is_float(WN_desc(compare_wn)) &&
         !MTYPE_is_integral(WN_desc(compare_wn)))
       return FALSE;
+    // CG handles the comparison of 4-byte integers only
     if (MTYPE_is_integral(WN_desc(compare_wn)) &&
-        MTYPE_byte_size(WN_desc(compare_wn)) == 8)
+        MTYPE_byte_size(WN_desc(compare_wn)) != 4)
       return FALSE;
+    // SSE2 compares integers as signed
+    if (MTYPE_is_unsigned(WN_desc(compare_wn)) &&
+	WN_operator(compare_wn) != OPR_EQ && WN_operator(compare_wn) != OPR_NE)
+      return FALSE;
+    // The mask has to have as many elements as the values it selects, and
+    // these as many as the store.
     INT select_size = MTYPE_byte_size(WN_rtype(wn));
-    if (WN_operator(WN_kid0(compare_wn)) == OPR_ILOAD &&
-        MTYPE_byte_size(WN_desc(WN_kid0(compare_wn))) != select_size)
+    if (MTYPE_byte_size(WN_desc(compare_wn)) != select_size ||
+	!Select_Operand_Has_Size(WN_kid0(compare_wn), select_size) ||
+	!Select_Operand_Has_Size(WN_kid1(compare_wn), select_size) ||
+	!Select_Operand_Has_Size(WN_kid1(wn), select_size) ||
+	!Select_Operand_Has_Size(WN_kid2(wn), select_size))
       return FALSE;
-    if (WN_operator(WN_kid1(wn)) == OPR_ILOAD &&
-        MTYPE_byte_size(WN_desc(WN_kid1(wn))) != select_size)
+    WN *store = parent;
+    while (store && !OPCODE_is_store(WN_opcode(store)) &&
+	   WN_operator(store) != OPR_DO_LOOP)
+      store = LWN_Get_Parent(store);
+    if (store && OPCODE_is_store(WN_opcode(store)) &&
+	MTYPE_byte_size(WN_desc(store)) != select_size)
+      return FALSE;
     kid0 = WN_kid1(wn);
     kid1 = WN_kid2(wn);
   }
@@ -1048,7 +1073,7 @@ static BOOL Is_Well_Formed_Simd ( WN* wn, WN* loop, BOOL is_256_bits)
       ((WN_operator(kid0) == OPR_CONST || WN_operator(kid0) == OPR_INTCONST) &&
        (WN_operator(kid1) == OPR_CONST || WN_operator(kid1) == OPR_INTCONST)))
     return FALSE;  
-  if (kid_count == 3 &&
+  if (kid_count == 3 && WN_operator(wn) != OPR_SELECT &&
       (((WN_operator(kid0) == OPR_CONST || WN_operator(kid0) == OPR_INTCONST) &&
        (WN_operator(kid1) == OPR_CONST || WN_operator(kid1) == OPR_INTCONST))||
       ((WN_operator(kid0) == OPR_CONST || WN_operator(kid0) == OPR_INTCONST) &&
@@ -2545,9 +2570,15 @@ Create_Unroll_Copy(WN* copy, INT add_to_base,
   if (WN_operator(copy) == OPR_ARRAY) {
     INT kid = WN_num_dim(copy)<<1;
     array_index = WN_kid(copy, kid);
+    // A load in descending order has a shuffle on top
+    WN *load = LWN_Get_Parent(copy);
+    BOOL descending = load != NULL && WN_operator(load) == OPR_ILOAD &&
+      LWN_Get_Parent(load) != NULL &&
+      WN_operator(LWN_Get_Parent(load)) == OPR_SHUFFLE;
     WN_kid(copy, kid) = 
       LWN_CreateExp2(add_opc, array_index, 
-		     WN_CreateIntconst(intconst_opc, add_to_base));
+		     WN_CreateIntconst(intconst_opc, descending ?
+				       -add_to_base : add_to_base));
     // Look at WN structure for OPR_ARRAY
     dim_max = WN_num_dim(copy);
     for (aa_num = 0; aa_num < dim_max - 1; aa_num ++) {
@@ -4185,6 +4216,21 @@ static void Simd_Handle_Negative_Coefficient(
   }
 }
 
+// Is wn an LDID of a variable that is not set in the loop?
+static BOOL Is_Invariant_Ldid(WN *wn, WN *loop)
+{
+  if (WN_operator(wn) != OPR_LDID || SYMBOL(wn) == SYMBOL(WN_index(loop)))
+    return FALSE;
+  DEF_LIST *defs = Du_Mgr->Ud_Get_Def(wn);
+  if (defs == NULL || defs->Incomplete())
+    return FALSE;
+  DEF_LIST_ITER iter(defs);
+  for (const DU_NODE *node = iter.First(); !iter.Is_Empty(); node = iter.Next())
+    if (Wn_Is_Inside(node->Wn(), loop))
+      return FALSE;
+  return TRUE;
+}
+
 static void Simd_Add_Shuffle_For_Negative_Coefficient(WN* simd_op, WN *loop, BOOL is_256_bits)
 {
   //handle kids
@@ -4200,8 +4246,7 @@ static void Simd_Add_Shuffle_For_Negative_Coefficient(WN* simd_op, WN *loop, BOO
       WN_operator(WN_kid1(parent)) == OPR_ARRAY){
       //if we store a constant or invariant, we don't need shuffle
       BOOL no_shuffle = (WN_operator(WN_kid0(parent)) == OPR_PAREN && //all under paren
-              ((WN_operator(WN_kid0(WN_kid0(parent))) == OPR_LDID &&  //ldid but not ind var
-                SYMBOL(WN_kid0(WN_kid0(parent))) != SYMBOL(WN_index(loop))) ||
+              (Is_Invariant_Ldid(WN_kid0(WN_kid0(parent)), loop) ||
                WN_operator(WN_kid0(WN_kid0(parent))) == OPR_INTCONST ||//constants
                WN_operator(WN_kid0(WN_kid0(parent))) == OPR_CONST));
      Simd_Handle_Negative_Coefficient(parent,0,WN_kid1(parent), loop, no_shuffle, is_256_bits);
@@ -4609,6 +4654,7 @@ static void Simd_Unroll_Statement( INT unroll_times, INT add_to_base,
            Simd_Update_Copy_Array_Index(iload_copy, origA, -add_to_base, index_type);
         }
         else if(iload_copy && WN_operator(iload_copy) == OPR_SHUFFLE &&
+                 WN_kid_count(WN_kid(WN_kid0(copy),k)) == 1 && //the only kid
                  WN_operator(WN_kid0(iload_copy)) == OPR_ILOAD &&
                  WN_operator(WN_kid0(WN_kid0(iload_copy))) == OPR_ARRAY) {
            iload_copy = WN_kid0(WN_kid0(iload_copy)); // ARRAY node
