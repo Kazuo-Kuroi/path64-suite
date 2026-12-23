@@ -1129,6 +1129,16 @@ CODEREP::Fixup_type(MTYPE opr_type, CODEMAP *htable)
   // check if there is missing convert from this node to its parent
   cvt_kind = Need_type_conversion(Dtyp(), opr_type, &opc);
 
+#ifdef TARG_X8664
+  if (cvt_kind == NOT_AT_ALL && Dtyp() == MTYPE_U4 &&
+      (opr_type == MTYPE_U8 || opr_type == MTYPE_I8)) {
+    opc = opr_type == MTYPE_U8 ? OPC_U8U4CVT : OPC_I8U4CVT;
+    cr->Init_expr(opc, this);
+    if (Must_keep_zero_extension(cr))
+      cvt_kind = NEED_CVT;
+  }
+#endif
+
   switch (cvt_kind) {
   case NOT_AT_ALL:
     return this;
@@ -1144,6 +1154,29 @@ CODEREP::Fixup_type(MTYPE opr_type, CODEMAP *htable)
   }
 
   return this;
+}
+
+// "this" is the known 32-bit value of a variable or memory location that is
+// loaded as <to_dtyp><to_dsctyp>LOAD.  Same as Fixup_type, except that a 32-bit
+// load is extended by its own signedness and not by that of "this", and the zero
+// extension of a U4 load is kept explicit.  The load itself gets it for free,
+// but whatever is propagated into it later, e.g. a U4NEG, may not.  "this" may
+// also have been stored as I4, and must not be sign-extended then.  The emitter
+// drops the CVT if it is not needed.
+CODEREP *
+CODEREP::Fixup_loaded_type(MTYPE to_dtyp, MTYPE to_dsctyp, CODEMAP *htable)
+{
+#ifdef TARG_X8664
+  if ((to_dsctyp == MTYPE_U4 || to_dsctyp == MTYPE_I4) &&
+      (to_dtyp == MTYPE_U8 || to_dtyp == MTYPE_I8) &&
+      MTYPE_is_integral(Dtyp()) && MTYPE_byte_size(Dtyp()) == 4) {
+    CODEREP *cr = Alloc_stack_cr(0);
+    IncUsecnt();
+    cr->Init_expr(OPCODE_make_op(OPR_CVT, to_dtyp, to_dsctyp), this);
+    return htable->Rehash(cr);
+  }
+#endif
+  return Fixup_type(to_dtyp, htable);
 }
 /* CVTL-RELATED finish */
 
@@ -1766,7 +1799,7 @@ CODEMAP::Hash_Ivar(CODEREP *cr, INT32 mu_vsym_depth)
 
     if (exist_cr->Is_sign_extd()==cr->Is_sign_extd()) { // no type conversion
 #if defined( KEY)
-      return exist_cr->Fixup_type(cr->Dtyp(), this);
+      return exist_cr->Fixup_loaded_type(cr->Dtyp(), cr->Dsctyp(), this);
 #else
       return exist_cr;
 #endif
@@ -2265,8 +2298,17 @@ CODEMAP::Add_def(IDTYPE st, mINT16 version, STMTREP *stmt,
     // Fix 777333.   Also add CVT for I8I4LDID.
     if ( dtyp == MTYPE_U8 && dsctyp == MTYPE_U4 ) {
       // make U8U4LDID into U8U4CVT(U4U4LDID)
-      if ( ! is_store ) 
+      if ( ! is_store ) {
         need_cvt = Need_type_conversion(dsctyp, dtyp, &opc);
+#ifdef TARG_X8664
+	// The load zero-extends for free, but whatever is propagated into it
+	// may not, e.g. a U4NEG.  The emitter drops the CVT if it is not needed.
+	if (need_cvt == NOT_AT_ALL) {
+	  need_cvt = NEED_CVT;
+	  opc = OPC_U8U4CVT;
+	}
+#endif
+      }
       dtyp = MTYPE_U4;
     }
     if ( dtyp == MTYPE_I8 && dsctyp == MTYPE_I4 ) {
@@ -2570,7 +2612,7 @@ CODEREP::Var_type_conversion(CODEMAP *htable, MTYPE to_dtyp,
   }
   
 #if defined( KEY)
-  retval = retval->Fixup_type(to_dtyp, htable);
+  retval = retval->Fixup_loaded_type(to_dtyp, to_dsctyp, htable);
 #endif
 
   return retval;
@@ -3180,6 +3222,8 @@ CODEMAP::Add_expr(WN *wn, OPT_STAB *opt_stab, STMTREP *stmt, CANON_CR *ccr,
 		CODEREP *cr = retv->Get_opnd(0);
 		cr->DecUsecnt();
 		ccr->Set_tree(cr);
+		if (retv->Dtyp() == MTYPE_U4)
+		  ccr->Set_wraps(TRUE);
 		cr = retv->Get_opnd(1);
 		cr->DecUsecnt();
 		if (opr == OPR_SUB)

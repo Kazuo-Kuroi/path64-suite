@@ -641,6 +641,24 @@ static void Get_Size_Ext_Info( TOP top, SIZE_EXT_INFO* info )
 }
 
 
+/* Replace a load of <size> bytes by the value that was stored there.  Under
+ * m64 the store of a 64-bit register to a 32-bit location truncates, and the
+ * load zero-extends, so that has to be done by a mov32 that is not marked as
+ * a copy.
+ */
+static void
+Copy_Stored_Value(TN *result, TN *storeval, INT size, OPS *ops)
+{
+  if (Is_Target_64bit() && size == 4 &&
+      TN_is_register(storeval) && TN_size(storeval) == 8 &&
+      TN_register_class(storeval) == ISA_REGISTER_CLASS_integer &&
+      TN_register_class(result) == ISA_REGISTER_CLASS_integer)
+    Build_OP(TOP_mov32, result, storeval, ops);
+  else
+    Exp_COPY(result, storeval, ops);
+}
+
+
 BOOL
 delete_subset_mem_op(OP *op,
                      EBO_TN_INFO **opnd_tninfo,
@@ -741,7 +759,7 @@ delete_subset_mem_op(OP *op,
       // The load needs sign/zero extension
       Exp_COPY_Ext(top, OP_result(op, 0), OP_opnd(pred_op,0), &ops );
     else
-      Exp_COPY( OP_result(op,0), OP_opnd(pred_op,0), &ops );
+      Copy_Stored_Value( OP_result(op,0), OP_opnd(pred_op,0), size_succ, &ops );
     if (EBO_in_loop) EBO_OPS_omega(&ops);  // 14668
     OP_srcpos(OPS_first(&ops)) = OP_srcpos(op);
     BB_Insert_Ops_After(OP_bb(op), op, &ops);
@@ -1340,7 +1358,7 @@ delete_memory_op (OP *op,
 	// The load needs sign/zero extension
 	Exp_COPY_Ext(top, OP_result(op, 0), storeval_tn, &ops);
       else
-	EBO_Exp_COPY(NULL, OP_result(op, 0), storeval_tn, &ops);
+	Copy_Stored_Value(OP_result(op, 0), storeval_tn, size_succ, &ops);
 
       if (EBO_in_loop) {
 	CG_LOOP_Init_Op(OPS_first(&ops));
@@ -1599,9 +1617,17 @@ Constant_Operand_Value (OP *op, INT idx, TN *tnc)
   const INT64 val = TN_value(tnc);
   TN *opnd = OP_opnd(op, idx);
 
-  if (!Is_Target_64bit() || !TN_is_register(opnd) || TN_size(opnd) != 4 ||
+  if (!Is_Target_64bit() || !TN_is_register(opnd) ||
       TN_register_class(opnd) != ISA_REGISTER_CLASS_integer)
     return val;
+
+  if (TN_size(opnd) != 4) {
+    // a 64-bit register can also be set by a 32-bit instruction
+    EBO_TN_INFO *info = get_tn_info(opnd);
+    if (val >= 0 || info == NULL || info->in_op == NULL ||
+	(OP_code(info->in_op) != TOP_mov32 && OP_code(info->in_op) != TOP_ldc32))
+      return val;
+  }
 
   BOOL is_64bit = OP_has_result(op) && TN_size(OP_result(op,0)) == 8;
   if (OP_icmp(op)) {
@@ -2866,7 +2892,10 @@ BOOL Special_Sequence( OP *op, TN **opnd_tn, EBO_TN_INFO **opnd_tninfo )
   //   TN102 = add32 TN101 ...		; 32-bit operands
   // to:
   //   TN102 = add32 TN100 ...		; use the 64-bit TN directly
+  // Leave a mov32 marked as a copy alone.  It would become a truncation that
+  // is still marked as a copy, and the untruncated TN would be propagated.
   if (!EBO_in_peep &&			// Don't break x86-style property.
+      !OP_copy(op) &&
       OP_results(op) == 1 &&
       OP_result_reg_class(op, 0) == ISA_REGISTER_CLASS_integer &&
       (OP_result_size(op, 0) == 32 ||
@@ -6280,6 +6309,11 @@ EBO_Lea_Insertion( OP* op, TN** opnd_tn, EBO_TN_INFO** actual_tninfo )
       OP* alu_op = actual_tninfo[1]->in_op;
       if(alu_op && TN_value(OP_opnd(alu_op, 0)) >0 && TN_value(OP_opnd(alu_op, 0)) >=0x80000000)
         break;
+      // ldc32 zero-extends, but the immediate of imuli64 is sign-extended.
+      if (alu_op && code == TOP_imul64 && OP_code(alu_op) == TOP_ldc32 &&
+	  !TN_is_symbol(OP_opnd(alu_op, 0)) &&
+	  (INT32)TN_value(OP_opnd(alu_op, 0)) < 0)
+	break;
       if (alu_op && alu_op->bb == op->bb &&
 	  (OP_code(alu_op) == TOP_ldc32 || 
 	   OP_code(alu_op) == TOP_ldc64) &&

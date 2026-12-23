@@ -632,12 +632,12 @@ BITWISE_DCE::Mark_tree_bits_live(CODEREP *cr, UINT64 live_bits,
         UINT64 sign_livebits;
 	if (MTYPE_size_min(dtyp) < MTYPE_size_min(MTYPE_U8)) {
 	  if (shift_amt <= 31 && (live_bits >> (31 - shift_amt)))
-	    sign_livebits = 0x10000000;
+	    sign_livebits = 0x80000000ULL;
 	  else sign_livebits = 0;
 	}
 	else {
 	  if (shift_amt <= 63 && (live_bits >> (63 - shift_amt)))
-	    sign_livebits = 0x1000000000000000ULL;
+	    sign_livebits = 0x8000000000000000ULL;
 	  else sign_livebits = 0;
 	}
 #endif

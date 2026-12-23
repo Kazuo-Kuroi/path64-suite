@@ -2142,7 +2142,9 @@ INT CGTARG_Copy_Operand(OP *op)
     return 0;
 
   case TOP_mov32:
-    if( TN_size(OP_result(op,0)) == TN_size(OP_opnd(op,0)) )
+    // Under m64, a mov32 of a 64-bit TN truncates and zero-extends.
+    if( TN_size(OP_result(op,0)) == TN_size(OP_opnd(op,0)) &&
+	( !Is_Target_64bit() || TN_size(OP_opnd(op,0)) <= 4 ) )
       return 0;
     break;
 

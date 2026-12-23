@@ -304,6 +304,17 @@ TYPE_ID Rebuild_rtype(TYPE_ID rtype, INT bits)
   return rtype;
 }  
 
+INT Actual_data_size(WN *wn);
+
+// The number of low-order bits that can be nonzero in an operand.  A signed
+// CVTL is as wide as its type, because a negative value sets all upper bits.
+static INT Operand_data_size(WN *wn)
+{
+  if (WN_operator(wn) == OPR_CVTL && MTYPE_is_signed(WN_rtype(wn)))
+    return MTYPE_size_min(WN_rtype(wn));
+  return Actual_data_size(wn);
+}
+
 // Actual_data_size calculates the number of bits for the data
 // carried by the tree, ie do not count those bits contains 0 in the
 // lsb.  This function is ENDIAN dependent!
@@ -358,8 +369,8 @@ INT Actual_data_size(WN *wn)
   case OPR_BAND:
   case OPR_BIOR:
     {
-      INT kid0_size = Actual_data_size(WN_kid0(wn));
-      INT kid1_size = Actual_data_size(WN_kid1(wn));
+      INT kid0_size = Operand_data_size(WN_kid0(wn));
+      INT kid1_size = Operand_data_size(WN_kid1(wn));
       if (MTYPE_is_unsigned(rtype)) {
         if (opr == OPR_BIOR)
           return (kid0_size > kid1_size)? kid0_size : kid1_size;
@@ -383,7 +394,7 @@ INT Actual_data_size(WN *wn)
         else
           bit_cnt &= 0x3F;
 
-        actual_size = Actual_data_size(WN_kid0(wn));
+        actual_size = Operand_data_size(WN_kid0(wn));
         if (opr == OPR_SHL) {
 	  if (MTYPE_is_unsigned(rtype)) {
             actual_size += bit_cnt;

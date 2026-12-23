@@ -1168,6 +1168,11 @@ Expand_Copy (TN *result, TN *src, TYPE_ID mtype, OPS *ops)
     } else {
       Build_OP( MTYPE_is_size_double(mtype) ? TOP_mov64: (TOP_mov32), 
 		result, src, ops);
+      // Under m64, a mov32 of a 64-bit TN truncates.  EBO must not replace
+      // the result by the untruncated TN.
+      if( Is_Target_64bit() && !MTYPE_is_size_double(mtype) &&
+	  TN_is_register(src) && TN_size(src) == 8 )
+	return;
     }
   }
 

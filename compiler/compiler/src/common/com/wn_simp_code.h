@@ -1721,7 +1721,7 @@ static simpnode  simp_cvt(OPCODE opc, simpnode k0, simpnode k1,
    simpnode k0k0;
    OPCODE   k0opc,newopc;
    OPERATOR op, k0op;
-   TYPE_ID source_type, dest_type, inter_type,source_value_type;
+   TYPE_ID source_type, dest_type, inter_type,source_value_type,outer_type;
 
    op = OPCODE_operator(opc);
    k0opc = SIMPNODE_opcode(k0);
@@ -1842,6 +1842,21 @@ static simpnode  simp_cvt(OPCODE opc, simpnode k0, simpnode k1,
 	  !(MTYPE_is_unsigned(source_value_type) &&
 	    MTYPE_size_min(source_value_type) < MTYPE_size_min(source_type)))
 	 source_value_type = source_type;
+      /* The outer CVT can read the result of the inner one as another type,
+	 which makes a difference if it widens it. U8U4CVT(I8I4CVT(a)) is
+	 U8U4CVT(a) and not U8I4CVT(a); F8U8CVT(I8I4CVT(a)) stays. */
+      outer_type = OPCODE_desc(opc);
+      if (outer_type != inter_type && MTYPE_is_integral(outer_type) &&
+	  MTYPE_is_integral(inter_type) && MTYPE_is_integral(source_type)) {
+	 if (!MTYPE_is_integral(dest_type)) {
+	    if (MTYPE_is_signed(source_type) || MTYPE_is_signed(outer_type))
+	       return (r);
+	 } else if (MTYPE_size_min(dest_type) > MTYPE_size_min(outer_type)) {
+	    if (MTYPE_size_min(outer_type) != MTYPE_size_min(source_type))
+	       return (r);
+	    source_type = outer_type;
+	 }
+      }
       
       if (convert_precise(source_value_type,inter_type)) {
 	 if (Is_Valid_Opcode_Parts(OPR_CVT,dest_type,source_type)) {

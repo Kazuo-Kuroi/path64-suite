@@ -3072,7 +3072,7 @@ EXP_OCCURS::Load_use_cr(ETABLE *etable, CODEREP * old_cr, CODEREP *cr)
     return etable->Rehash_exp(new_cr, etable->Gvn(cr));
   }
 #else
-  cr = cr->Fixup_type(old_cr->Dtyp(), etable->Htable());
+  cr = cr->Fixup_loaded_type(old_cr->Dtyp(), old_cr->Dsctyp(), etable->Htable());
 #endif
 #endif
 

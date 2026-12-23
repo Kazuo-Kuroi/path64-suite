@@ -546,7 +546,13 @@ CODEREP::Convert_type(CODEMAP *htable, CODEREP *expr, BOOL icopy_phase)
 #if defined( KEY) // bug 2668: screen out obvious case where no conversion is needed
   if (expr->Kind() == CK_VAR && Kind() == CK_VAR && expr->Aux_id() == Aux_id()
       && /* bug 10220 */ ! Is_flag_set(CF_IS_ZERO_VERSION)
-      && /* bug 11616 */ MTYPE_signed(expr->Dtyp()) == MTYPE_signed(Dtyp()))
+      && /* bug 11616 */ MTYPE_signed(expr->Dtyp()) == MTYPE_signed(Dtyp())
+#ifdef TARG_X8664
+      // an I4 version cannot replace one that is loaded as I8 without a CVT
+      && (Dsctyp() == MTYPE_BS || !MTYPE_is_integral(Dtyp()) ||
+	  MTYPE_byte_size(expr->Dtyp()) >= MTYPE_byte_size(Dtyp()))
+#endif
+      )
     return expr;
 #endif
   if ( MTYPE_is_integral(rhs_type) && MTYPE_is_integral(dsc_type) ) {
@@ -613,6 +619,16 @@ CODEREP::Convert_type(CODEMAP *htable, CODEREP *expr, BOOL icopy_phase)
       MTYPE_size_min(Dsctyp()) != MTYPE_size_min(Dtyp()) &&
       MTYPE_size_min(Dsctyp()) >= MTYPE_size_min(MTYPE_I4)) {
     INT cvt_kind = Need_type_conversion(Dsctyp(), Dtyp(), &opc);
+    if (cvt_kind == NOT_AT_ALL && Dsctyp() == MTYPE_U4 &&
+	(Dtyp() == MTYPE_U8 || Dtyp() == MTYPE_I8) &&
+	MTYPE_byte_size(expr->Dtyp()) == 4) {
+      // The load zero-extends without a CVT, but the expression replacing it
+      // may not: 32-bit arithmetic would become part of the 64-bit expression.
+      opc = Dtyp() == MTYPE_U8 ? OPC_U8U4CVT : OPC_I8U4CVT;
+      cr->Init_expr(opc, expr);
+      if (Must_keep_zero_extension(cr))
+	cvt_kind = NEED_CVT;
+    }
     switch (cvt_kind) {
     case NOT_AT_ALL:
       break;
@@ -629,6 +645,22 @@ CODEREP::Convert_type(CODEMAP *htable, CODEREP *expr, BOOL icopy_phase)
       break;
     }
   }
+
+#ifdef TARG_X8664
+  // The same for an I8I1 or I8I2 load that is replaced by a 32-bit expression,
+  // which has the right value but does not extend it to 64 bits.
+  if (Is_Target_64bit() && Dtyp() != expr->Dtyp() &&
+      (Dtyp() == MTYPE_I8 || Dtyp() == MTYPE_U8) &&
+      (Dsctyp() == MTYPE_I1 || Dsctyp() == MTYPE_I2) &&
+      (expr->Dtyp() == MTYPE_I4 || expr->Dtyp() == MTYPE_U4)) {
+    cr->Init_expr(Dtyp() == MTYPE_I8 ? OPC_I8I4CVT : OPC_U8I4CVT, expr);
+    expr = ftmp.Fold_Expr(cr);
+    if (!expr) {
+      expr = htable->Rehash(cr);
+      expr->Set_isop_flag(ISOP_FOLD_EXPR_VISITED);
+    }
+  }
+#endif
 
   INT varsize;				// in bits
   if (Dsctyp() == MTYPE_BS) {

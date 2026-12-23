@@ -169,6 +169,16 @@ ETABLE::Generate_stid_to_preg( CODEREP *lhs, CODEREP *rhs, MTYPE rhs_type,
   }
 #endif
 
+#ifdef TARG_X8664
+  // A 32-bit expression leaves the upper half of the register clear, so it has
+  // to be sign-extended to be saved for a use as a signed 64-bit value.
+  if (Is_Target_64bit() && rhs->Dtyp() == MTYPE_I4 &&
+      (lhs->Dsctyp() == MTYPE_I8 || lhs->Dsctyp() == MTYPE_U8)) {
+    new_cr->Init_expr(OPC_I8I4CVT, rhs);
+    rhs = Rehash_exp(new_cr, Gvn(rhs));
+  }
+#endif
+
   STMTREP *savestmt;
   savestmt = CXX_NEW(STMTREP, Htable()->Mem_pool());
   savestmt->Init( lhs, rhs,
@@ -263,6 +273,24 @@ No_truncation_by_value_size(MTYPE     to_mtype,
 /* CVTL-RELATED finish */
 
 // =====================================================================
+// Return TRUE if the 32-bit variable or memory location of the worklist is
+// saved in a 64-bit preg, which its uses expect to be extended.
+// =====================================================================
+static BOOL
+Saved_in_64bit(EXP_WORKLST *wk, CODEREP *pregcr)
+{
+#ifdef TARG_X8664
+  CODEREP *exp = wk->Exp();
+  return Is_Target_64bit() && exp->Is_integral_load_store() &&
+    exp->Dsctyp() != MTYPE_BS && MTYPE_size_min(exp->Dsctyp()) == 32 &&
+    MTYPE_is_integral(pregcr->Dsctyp()) &&
+    MTYPE_byte_size(pregcr->Dsctyp()) == 8;
+#else
+  return FALSE;
+#endif
+}
+
+// =====================================================================
 // Insert a preceding statement that saves the rhs of the current statement
 // into the preg given by pregcr and replace the rhs of the current statement
 // by a load of that pregcr. Return the newly created statement.
@@ -336,7 +364,7 @@ ETABLE::Save_replace_rhs_by_preg(STMTREP *stmt,
 	  // }
 	  break;
 	}
-	opc = OPC_U8CVTL;
+	opc = Saved_in_64bit(wk, pregcr) && wk->Sign_extd() ? OPC_I8CVTL : OPC_U8CVTL;
 	// fall through to generate (U8CVTL 32) high 32 bit zero extended value
       case NEED_CVTL:
 	cr->Init_expr(opc, rhs);
@@ -347,6 +375,13 @@ ETABLE::Save_replace_rhs_by_preg(STMTREP *stmt,
 	break;
       }
     }
+  }
+  if (wk != NULL && lhs->Is_integral_load_store() &&
+      MTYPE_is_integral(rhs->Dtyp()) && MTYPE_byte_size(rhs->Dtyp()) == 4 &&
+      Saved_in_64bit(wk, pregcr)) {
+    CODEREP *cr = Alloc_stack_cr(0);
+    cr->Init_expr(wk->Sign_extd() ? OPC_I8I4CVT : OPC_U8U4CVT, rhs);
+    rhs = Rehash_exp(cr, gvn);
   }
   /* CVTL-RELATED finish */
 
@@ -571,7 +606,8 @@ CSE::Save_shrunk_lr_def(EXP_OCCURS *occur)
         }
         break;
       }
-      opc = OPC_U8CVTL;
+      opc = Saved_in_64bit(Worklist(), tempcr) && Worklist()->Sign_extd() ?
+	OPC_I8CVTL : OPC_U8CVTL;
       // fall through to generate (U8CVTL 32) high 32 bit zero extended value
     case NEED_CVTL:
       cr->Init_expr(opc, rhs);
@@ -586,6 +622,12 @@ CSE::Save_shrunk_lr_def(EXP_OCCURS *occur)
       }
       break;
     }
+  }
+  if (MTYPE_is_integral(rhs->Dtyp()) && MTYPE_byte_size(rhs->Dtyp()) == 4 &&
+      Saved_in_64bit(Worklist(), tempcr)) {
+    CODEREP *cr = Alloc_stack_cr(0);
+    cr->Init_expr(Worklist()->Sign_extd() ? OPC_I8I4CVT : OPC_U8U4CVT, rhs);
+    rhs = Etable()->Rehash_exp(cr, gvn);
   }
   /* CVTL-RELATED finish */
 

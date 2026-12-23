@@ -575,6 +575,7 @@ public:
   //  CODEREP  *Convert_type(CODEMAP *, CODEREP *expr, MTYPE expr_ty);
   CODEREP  *Convert_type(CODEMAP *, CODEREP *expr, BOOL icopy_phase=FALSE);
   CODEREP  *Fixup_type(MTYPE,CODEMAP*); // Insert correct type conversion
+  CODEREP  *Fixup_loaded_type(MTYPE to_dtyp, MTYPE to_dsctyp, CODEMAP *htable);
   void      IncUsecnt_rec(void);	// recursive version of IncUsecnt
   void      DecUsecnt_rec(void);	// recursive version of DecUsecnt
   void      DecKidsUsecnt_rec(void);	// same as above, but kids only
@@ -2186,5 +2187,43 @@ void traverseSR(STMTREP *stmt, traverseCR &traverse_cr)
       traverse_cr(lhs, stmt, 1);
 }
 
+
+// Need_type_conversion says that zero-extending a U4 to 64 bits takes no code,
+// because 32-bit instructions clear the upper half of their result.  That does
+// not make the CVT redundant in WHIRL: without it, a U4 computation that wraps
+// around becomes part of the 64-bit expression above it, and later phases widen
+// or sign-extend it.  Keep it on arithmetic and on signed operands.
+inline BOOL
+Must_keep_zero_extension(CODEREP *cvt)
+{
+#ifdef TARG_X8664
+  if (cvt->Op() != OPC_U8U4CVT && cvt->Op() != OPC_I8U4CVT)
+    return FALSE;
+  CODEREP *kid = cvt->Get_opnd(0);
+  if (!MTYPE_is_integral(kid->Dtyp()))
+    return FALSE;
+  // without the CVT, a signed operand would be sign-extended
+  if (MTYPE_is_signed(kid->Dtyp()))
+    return TRUE;
+  // only the lower half of a 64-bit operand is wanted
+  if (MTYPE_byte_size(kid->Dtyp()) == 8 &&
+      !((kid->Kind() == CK_VAR || kid->Kind() == CK_IVAR) &&
+	kid->Dsctyp() != MTYPE_BS && MTYPE_is_unsigned(kid->Dsctyp()) &&
+	MTYPE_size_min(kid->Dsctyp()) <= 32))
+    return TRUE;
+  if (kid->Kind() != CK_OP)
+    return FALSE;
+  switch (kid->Opr()) {
+  case OPR_ADD: case OPR_SUB: case OPR_MPY: case OPR_NEG:
+  case OPR_SHL: case OPR_BNOT: case OPR_BNOR: case OPR_CVT:
+  case OPR_SELECT: case OPR_BIOR: case OPR_BXOR: case OPR_BAND:
+    return TRUE;
+  default:
+    return FALSE;
+  }
+#else
+  return FALSE;
+#endif
+}
 
 #endif  /* // opt_htable_INCLUDED */

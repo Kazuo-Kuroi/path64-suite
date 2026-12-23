@@ -1594,6 +1594,19 @@ Handle_LDID (WN *ldid,
     if (ldid_result == result)
       return result;
 
+#ifdef TARG_X8664
+    // The upper half of a 32-bit PREG is zero, so I8I4LDID has to sign-extend.
+    if (Is_Target_64bit() &&
+	WN_desc(ldid) == MTYPE_I4 &&
+	(WN_rtype(ldid) == MTYPE_I8 || WN_rtype(ldid) == MTYPE_U8) &&
+	TN_register_class(ldid_result) == ISA_REGISTER_CLASS_integer) {
+      if (result == NULL) result = Allocate_Result_TN (ldid, NULL);
+      Expand_Convert_Length (result, ldid_result, Gen_Literal_TN(32, 4),
+			     MTYPE_I8, TRUE, &New_OPs);
+      return result;
+    }
+#endif
+
 #ifdef ENABLE_64_BITS
     FmtAssert(result == NULL || TN_size(result) == MTYPE_bsize(OPCODE_rtype(opcode)), ("Unexpected result size for LDID"));
 
@@ -2106,6 +2119,22 @@ Handle_STID (WN *stid, OPCODE opcode)
        }else
 #endif
       //lets do something here, of course we need to handle this
+#ifdef TARG_X8664
+      // A store to a 32-bit PREG truncates like a store to memory.  Every
+      // reader of a 32-bit PREG relies on the upper half being zero.
+      if (Is_Target_64bit() &&
+	  MTYPE_is_integral(WN_desc(stid)) &&
+	  MTYPE_byte_size(WN_desc(stid)) == 4 &&
+	  MTYPE_is_integral(WN_rtype(kid)) &&
+	  !MTYPE_is_vector(WN_rtype(kid)) &&
+	  MTYPE_byte_size(WN_rtype(kid)) == 8 &&
+	  !WN_operator_is(kid, OPR_INTCONST) &&
+	  TN_register_class(result) == ISA_REGISTER_CLASS_integer) {
+	TN *tmp = Expand_Expr (kid, stid, NULL);
+	Expand_Convert_Length (result, tmp, Gen_Literal_TN(32, 4), MTYPE_U4,
+			       FALSE, &New_OPs);
+      } else
+#endif
       Expand_Expr (kid, stid, result); /// I would think this is the problem
 
 #ifdef KEY
@@ -2602,6 +2631,28 @@ static BOOL U4ExprHasUpperBitZero(WN *wn)
   return FALSE;
 }
 
+#ifdef TARG_X8664
+/* TRUE if <wn>, which has a 32-bit result, is expanded into 32-bit OPs that
+ * only look at the lower half of its operands.  Not so for e.g. a SELECT, which
+ * moves the whole register, or for a no-op CVT.
+ */
+static BOOL
+Ignores_Upper_32_Bits(WN *wn)
+{
+  switch (WN_operator(wn)) {
+  case OPR_ADD: case OPR_SUB: case OPR_NEG:
+  case OPR_BAND: case OPR_BIOR: case OPR_BXOR: case OPR_BNOT: case OPR_BNOR:
+  case OPR_SHL: case OPR_LSHR: case OPR_ASHR:
+    return TRUE;
+  case OPR_EQ: case OPR_NE:
+  case OPR_LT: case OPR_LE: case OPR_GT: case OPR_GE:
+    return MTYPE_byte_size(WN_desc(wn)) == 4;
+  default:
+    return FALSE;
+  }
+}
+#endif
+
 static BOOL
 Is_CVT_Noop(WN *cvt, WN *parent)
 {
@@ -2680,10 +2731,7 @@ Is_CVT_Noop(WN *cvt, WN *parent)
 	 MTYPE_byte_size(WN_rtype(parent)) == 4 &&
 	 // Multiplies and divides can get expanded into large code sequences
 	 // which may assume the upper bits are all zeros.  Bug 14339.
-	 WN_operator(parent) != OPR_MPY &&
-	 WN_operator(parent) != OPR_DIV &&
-	 WN_operator(parent) != OPR_REM &&
-	 WN_operator(parent) != OPR_DIVREM) {
+	 Ignores_Upper_32_Bits(parent)) {
        return TRUE;
      }
 #endif
@@ -3519,6 +3567,25 @@ Expand_Expr (
     return Handle_COMPOSE_BITS (expr, result, opcode);
 
   case OPR_SELECT:
+#ifdef TARG_X8664
+    // The select is a cmov of the operands as they are.  Truncate the result
+    // if it is a 32-bit one that has been selected from 64-bit values.
+    if (Is_Target_64bit() &&
+	MTYPE_is_integral(WN_rtype(expr)) &&
+	!MTYPE_is_vector(WN_rtype(expr)) &&
+	MTYPE_byte_size(WN_rtype(expr)) == 4 &&
+	((MTYPE_byte_size(WN_rtype(WN_kid1(expr))) == 8 &&
+	  !WN_operator_is(WN_kid1(expr), OPR_INTCONST)) ||
+	 (MTYPE_byte_size(WN_rtype(WN_kid2(expr))) == 8 &&
+	  !WN_operator_is(WN_kid2(expr), OPR_INTCONST)))) {
+      TN *tmp = Handle_SELECT(expr, Build_RCLASS_TN(ISA_REGISTER_CLASS_integer),
+			      opcode);
+      if (result == NULL) result = Allocate_Result_TN(expr, NULL);
+      Expand_Convert_Length(result, tmp, Gen_Literal_TN(32, 4), MTYPE_U4,
+			    FALSE, &New_OPs);
+      return result;
+    }
+#endif
     return Handle_SELECT(expr, result, opcode);
 
 #if defined(TARG_X8664) || defined(TARG_MIPS)
@@ -3690,6 +3757,23 @@ Expand_Expr (
     break;
 
   case OPR_CVT:
+#ifdef TARG_X8664
+    // U4I4CVT and I4U4CVT are no-ops, except that they truncate if the operand
+    // has been simplified to a 64-bit value.
+    if (Is_Target_64bit() &&
+	(opcode == OPC_U4I4CVT || opcode == OPC_I4U4CVT) &&
+	MTYPE_is_integral(WN_rtype(WN_kid0(expr))) &&
+	MTYPE_byte_size(WN_rtype(WN_kid0(expr))) == 8 &&
+	!WN_operator_is(WN_kid0(expr), OPR_INTCONST) &&
+	!(parent != NULL && Ignores_Upper_32_Bits(parent)))
+    {
+      TN *tmp = Expand_Expr(WN_kid0(expr), expr, NULL);
+      if (result == NULL) result = Allocate_Result_TN(expr, NULL);
+      Expand_Convert_Length(result, tmp, Gen_Literal_TN(32, 4), MTYPE_U4,
+			    FALSE, &New_OPs);
+      return result;
+    }
+#endif
     if (Is_CVT_Noop(expr, parent))
     {
       return Expand_Expr(WN_kid0(expr), parent, result);
