@@ -401,6 +401,20 @@ c_cpp_builtins (cpp_reader *pfile)
   /* For stddef.h.  They require macros defined in c-common.c.  */
   c_stddef_cpp_builtins ();
 
+  /* The byte order of the target, as defined by GCC 4.6 and later.  */
+  cpp_define (parse_in, "__ORDER_LITTLE_ENDIAN__=1234");
+  cpp_define (parse_in, "__ORDER_BIG_ENDIAN__=4321");
+  cpp_define (parse_in, "__ORDER_PDP_ENDIAN__=3412");
+  if (WORDS_BIG_ENDIAN == BYTES_BIG_ENDIAN)
+    cpp_define (parse_in, (BYTES_BIG_ENDIAN
+			   ? "__BYTE_ORDER__=__ORDER_BIG_ENDIAN__"
+			   : "__BYTE_ORDER__=__ORDER_LITTLE_ENDIAN__"));
+  else
+    cpp_define (parse_in, "__BYTE_ORDER__=__ORDER_PDP_ENDIAN__");
+  cpp_define (parse_in, (FLOAT_WORDS_BIG_ENDIAN
+			 ? "__FLOAT_WORD_ORDER__=__ORDER_BIG_ENDIAN__"
+			 : "__FLOAT_WORD_ORDER__=__ORDER_LITTLE_ENDIAN__"));
+
   /* Modern system headers use the sizes of the target ABI types.  */
   builtin_define_with_int_value ("__SIZEOF_LONG__",
                                  int_size_in_bytes (long_integer_type_node));
