@@ -38,7 +38,7 @@ ordered_cpu_features = [
     "FPU", "Cyrix", "AMD", "MMX", "3DNow", "SMM", "SSE", "SSE2",
     "SSE3", "SVM", "PadLock", "SSSE3", "SSE41", "SSE42", "SSE4a", "SSE5",
     "AVX", "FMA", "AES", "CLMUL", "MOVBE", "XOP", "FMA4", "F16C",
-    "FSGSBASE", "RDRAND", "XSAVEOPT", "EPTVPID", "SMX"]
+    "FSGSBASE", "RDRAND", "XSAVEOPT", "EPTVPID", "SMX", "BMI1", "BMI2"]
 unordered_cpu_features = ["Priv", "Prot", "Undoc", "Obs"]
 
 # Predefined VEX prefix field values
@@ -7481,6 +7481,52 @@ for sz in (16, 32, 64):
         operands=[Operand(type="Mem", size=sz, relaxed=True, dest="EA"),
                   Operand(type="Reg", size=sz, dest="Spare")])
 add_insn("movbe", "movbe")
+
+#####################################################################
+# Bit manipulation instructions (BMI1 and BMI2)
+#####################################################################
+# The prefix is part of the group rather than a modifier because it ends up
+# in the VEX prefix.
+def bmi_group(name, prefix, opcode, operands, spare=0):
+    """Add the 32-bit and 64-bit forms of a VEX-encoded integer instruction.
+    Operands are the places the register, memory or immediate are encoded."""
+    for sfx, sz in zip("lq", [32, 64]):
+        ops = []
+        for dest in operands:
+            if dest == "EA":
+                ops.append(Operand(type="RM", size=sz, relaxed=True, dest=dest))
+            elif dest == "Imm":
+                ops.append(Operand(type="Imm", size=8, relaxed=True, dest=dest))
+            else:
+                ops.append(Operand(type="Reg", size=sz, dest=dest))
+        add_group(name,
+            suffix=sfx,
+            prefix=prefix,
+            vex=0,
+            vexw=(sz == 64 and 1 or 0),
+            opcode=opcode,
+            spare=spare,
+            operands=ops)
+    add_insn(name, name, cpu=[name in bmi1_insns and "BMI1" or "BMI2"],
+             misc_flags=["ONLY_AVX"])
+
+bmi1_insns = ["andn", "bextr", "blsi", "blsmsk", "blsr"]
+
+bmi_group("andn",   0x00, [0x0F, 0x38, 0xF2], ["Spare", "VEX", "EA"])
+bmi_group("bextr",  0x00, [0x0F, 0x38, 0xF7], ["Spare", "EA", "VEX"])
+bmi_group("blsr",   0x00, [0x0F, 0x38, 0xF3], ["VEX", "EA"], spare=1)
+bmi_group("blsmsk", 0x00, [0x0F, 0x38, 0xF3], ["VEX", "EA"], spare=2)
+bmi_group("blsi",   0x00, [0x0F, 0x38, 0xF3], ["VEX", "EA"], spare=3)
+add_insn("tzcnt", "cnt", modifiers=[0xBC], cpu=["BMI1"])
+
+bmi_group("bzhi",   0x00, [0x0F, 0x38, 0xF5], ["Spare", "EA", "VEX"])
+bmi_group("mulx",   0xF2, [0x0F, 0x38, 0xF6], ["Spare", "VEX", "EA"])
+bmi_group("pdep",   0xF2, [0x0F, 0x38, 0xF5], ["Spare", "VEX", "EA"])
+bmi_group("pext",   0xF3, [0x0F, 0x38, 0xF5], ["Spare", "VEX", "EA"])
+bmi_group("rorx",   0xF2, [0x0F, 0x3A, 0xF0], ["Spare", "EA", "Imm"])
+bmi_group("sarx",   0xF3, [0x0F, 0x38, 0xF7], ["Spare", "EA", "VEX"])
+bmi_group("shlx",   0x66, [0x0F, 0x38, 0xF7], ["Spare", "EA", "VEX"])
+bmi_group("shrx",   0xF2, [0x0F, 0x38, 0xF7], ["Spare", "EA", "VEX"])
 
 #####################################################################
 # AMD 3DNow! instructions

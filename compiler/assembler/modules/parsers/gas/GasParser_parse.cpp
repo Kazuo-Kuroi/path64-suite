@@ -1601,6 +1601,16 @@ GasParser::ParseInsn()
     return Insn::Ptr(0);
 }
 
+static bool
+isElfTypeName(llvm::StringRef name)
+{
+    return name == "progbits" || name == "nobits" || name == "note" ||
+        name == "init_array" || name == "fini_array" ||
+        name == "preinit_array" || name == "function" || name == "object" ||
+        name == "tls_object" || name == "common" || name == "notype" ||
+        name == "gnu_indirect_function";
+}
+
 bool
 GasParser::ParseDirective(NameValues* nvs)
 {
@@ -1661,6 +1671,7 @@ GasParser::ParseDirective(NameValues* nvs)
             case GasToken::percent:
             {
                 // some kind of register
+                Token prefix = m_token;
                 ConsumeToken();
                 if (m_token.isNot(GasToken::identifier))
                 {
@@ -1668,6 +1679,17 @@ GasParser::ParseDirective(NameValues* nvs)
                     return false;
                 }
                 IdentifierInfo* ii = m_token.getIdentifierInfo();
+                // GAS also accepts '%' instead of '@' in front of the type of
+                // a section or symbol.
+                if (isElfTypeName(ii->getName()))
+                {
+                    prefix.setKind(GasToken::at);
+                    nvs->push_back(new NameValue(prefix));
+                    nvs->push_back(new NameValue(ii->getName(), '\0'));
+                    nvs->back().setValueRange(m_token.getSourceRange());
+                    ConsumeToken();
+                    break;
+                }
                 ii->DoRegLookup(*m_arch, m_token.getLocation(),
                                 m_preproc.getDiagnostics());
                 if (const Register* reg = ii->getRegister())
@@ -2340,6 +2362,21 @@ GasParser::ParseExpr0(Expr& e, const ParseExprTerm* parse_term)
             default: return true;
         }
         SourceLocation op_source = ConsumeToken();
+
+        // Inline assembly that adds an offset to a memory operand, such as
+        // "8+%0", gives "8+(%rax)" when the operand has no displacement.
+        // GAS takes the missing displacement as zero; do the same.
+        if ((op == Op::ADD || op == Op::SUB) && !m_intel &&
+            m_token.is(GasToken::l_paren))
+        {
+            const Token& next_token = NextToken();
+            if (next_token.is(GasToken::percent) ||
+                next_token.is(GasToken::comma))
+            {
+                Diag(op_source, diag::warn_missing_operand_zero);
+                return true;
+            }
+        }
 
         Expr f;
         if (!ParseExpr1(f, parse_term))

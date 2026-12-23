@@ -137,7 +137,9 @@ public:
         CPU_RDRAND,         // Intel RDRAND instruction
         CPU_XSAVEOPT,       // Intel XSAVEOPT instruction
         CPU_EPTVPID,        // Intel INVEPT, INVVPID instructions
-        CPU_SMX             // Intel SMX instruction (GETSEC)
+        CPU_SMX,            // Intel SMX instruction (GETSEC)
+        CPU_BMI1,           // Bit manipulation instructions 1
+        CPU_BMI2            // Bit manipulation instructions 2
     };
     typedef std::bitset<64> CpuMask;
 

@@ -260,6 +260,7 @@ add_error("err_non_reserve_in_absolute_section",
 # GAS warnings
 add_warning("warn_scale_without_index",
             "scale factor without an index register")
+add_warning("warn_missing_operand_zero", "missing operand; zero assumed")
 add_error("err_align_no_alignment", ".ALIGN directive must specify alignment")
 add_error("err_comm_size_expected", "size expected for .COMM")
 add_error("err_fill_size_not_absolute", "size must be an absolute expression")
