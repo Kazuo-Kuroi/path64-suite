@@ -266,6 +266,13 @@ CANON_EXPR::Trivial(void) const
 BOOL
 CANON_EXPR::Type_safe(CODEREP *parent) const
 {
+  // Path64: an unsigned 32-bit operand wraps around before a 64-bit parent
+  // uses it, so neither its sign nor its constant can be moved out.
+  if (Nonconst() != NULL && Nonconst() != Expr() &&
+      Expr()->Kind() == CK_OP && Expr()->Dtyp() == MTYPE_U4 &&
+      MTYPE_size_min(OPCODE_rtype(parent->Op())) > MTYPE_size_min(MTYPE_U4))
+    return FALSE;
+
   if (Nonconst() != NULL && 
       Nonconst()->Kind() == CK_VAR &&
       Expr()->Kind() == CK_OP) {

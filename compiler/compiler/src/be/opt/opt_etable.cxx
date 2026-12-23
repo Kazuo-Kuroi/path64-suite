@@ -2385,6 +2385,44 @@ ETABLE::Schedule_for_ocopy(EXP_OCCURS *const occ)
 // htable->Rehash_tree() it, then Bottom_up_cr() the result of that.
 // =====================================================================
 
+// =====================================================================
+// Path64: EXP was generated from ORIG by replacing variables by the operands
+// of their phis (Generate_cur_expr).  Such an operand has the type of its own
+// definition.  If ORIG loads a 32-bit variable as a 64-bit value, the operand
+// has to be extended too.  Return EXP itself if nothing has to be done.
+// =====================================================================
+static CODEREP *
+Extend_phi_operands(CODEREP *exp, const CODEREP *orig, CODEMAP *htable)
+{
+#ifdef TARG_X8664
+  if (exp->Kind() != CK_OP || orig->Kind() != CK_OP ||
+      exp->Kid_count() != orig->Kid_count())
+    return exp;
+
+  CODEREP *cr = NULL;
+  for (INT i = 0; i < exp->Kid_count(); i++) {
+    CODEREP *kid = exp->Opnd(i);
+    const CODEREP *orig_kid = orig->Opnd(i);
+    if (kid->Kind() == CK_VAR && orig_kid->Kind() == CK_VAR &&
+	(orig_kid->Dsctyp() == MTYPE_I4 || orig_kid->Dsctyp() == MTYPE_U4) &&
+	(orig_kid->Dtyp() == MTYPE_I8 || orig_kid->Dtyp() == MTYPE_U8) &&
+	(kid->Dtyp() == MTYPE_I4 || kid->Dtyp() == MTYPE_U4)) {
+      if (cr == NULL) {
+	cr = Alloc_stack_cr(exp->Extra_ptrs_used());
+	cr->Copy(*exp);
+	cr->Set_usecnt(0);
+	cr->Set_coderep_id(0);
+      }
+      cr->Set_opnd(i, kid->Fixup_loaded_type(orig_kid->Dtyp(),
+					     orig_kid->Dsctyp(), htable));
+    }
+  }
+  if (cr != NULL)
+    return htable->Rehash(cr);
+#endif
+  return exp;
+}
+
 /* ARGSUSED */
 void
 ETABLE::Perform_deferred_ocopy_and_get_new_exprs(EXP_WORKLST *const worklist)
@@ -2446,9 +2484,25 @@ ETABLE::Perform_deferred_ocopy_and_get_new_exprs(EXP_WORKLST *const worklist)
     // Now stmt is the inserted store to temp. We need to rehash its
     // RHS and Bottom_up_cr() the result if it got folded.
     BOOL     tree_changed = occ->Rehash_changed_expr();
-    CODEREP *new_rhs = Htable()->Rehash_tree(stmt->Rhs(),
+    CODEREP *old_rhs = stmt->Rhs();
+    CODEREP *old_exp = occ->Occurrence();
+    CODEREP *ext_rhs = Extend_phi_operands(old_exp, worklist->Exp(), Htable());
+    BOOL     extended = ext_rhs != old_exp;
+    if (!extended)
+      ext_rhs = old_rhs;
+    else if (old_rhs != old_exp) {	// put back the conversion
+      CODEREP *cvt = Alloc_stack_cr(old_rhs->Extra_ptrs_used());
+      cvt->Copy(*old_rhs);
+      cvt->Set_usecnt(0);
+      cvt->Set_coderep_id(0);
+      cvt->Set_opnd(0, ext_rhs);
+      ext_rhs = Htable()->Rehash(cvt);
+    }
+    CODEREP *new_rhs = Htable()->Rehash_tree(ext_rhs,
 					     WOPT_Enable_Output_Copy,
 					     &tree_changed, stmt->Bb());
+    if (extended)
+      tree_changed = TRUE;
 
     // Are the following two lines right?
     stmt->Rhs()->DecUsecnt();

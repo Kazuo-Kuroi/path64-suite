@@ -1684,7 +1684,8 @@ HB_Schedule::Add_OP_To_Sched_Vector (OP *op, BOOL is_fwd)
       // Adjust the scycle, num_preds if <succ_op> not prior scheduled.
 
       if (!OPSCH_scheduled(succ_opsch)) {
-	INT scycle = Clock + ARC_latency(arc);
+	// Path64: a negative latency must not take an OP back past the clock.
+	INT scycle = MAX (Clock, Clock + ARC_latency(arc));
 	// update the OPSCH_scycle field for the predecessor OP.
 	OPSCH_scycle(succ_opsch) = MAX (scycle, OPSCH_scycle(succ_opsch));
 
@@ -1746,7 +1747,8 @@ HB_Schedule::Add_OP_To_Sched_Vector (OP *op, BOOL is_fwd)
       // Adjust the scycle, num_succs if <pred_op> not prior scheduled.
 
       if (!OPSCH_scheduled(pred_opsch)) {
-	INT scycle = Clock - ARC_latency(arc);
+	// Path64: a negative latency must not take an OP back past the clock.
+	INT scycle = MIN (Clock, Clock - ARC_latency(arc));
 	// update the OPSCH_scycle field for the predecessor OP.
 	OPSCH_scycle(pred_opsch) = MIN (scycle, OPSCH_scycle(pred_opsch));
 	if (!Is_Ldst_Addiu_Pair (pred_opsch, opsch, pred_op, op, arc)) 

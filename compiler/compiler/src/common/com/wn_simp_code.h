@@ -156,6 +156,13 @@ typedef WN * simpnode;
 #define SIMP_IS_TYPE_FLOATING(x) ((MTYPE_type_class(x)&MTYPE_CLASS_FLOAT)!=0)
 #define SIMP_IS_TYPE_COMPLEX(x) ((MTYPE_type_class(x)&MTYPE_CLASS_COMPLEX)!=0)
 
+/* Is k a negation that can be moved out of an operand of an operation of type
+   ty? A 32-bit negation wraps around, or is extended, before a 64-bit
+   operation uses it. */
+#define SIMP_IS_NEG(k,ty) (SIMPNODE_operator(k) == OPR_NEG && \
+   (!SIMP_IS_TYPE_INTEGRAL(ty) || \
+    MTYPE_byte_size(SIMPNODE_rtype(k)) >= MTYPE_byte_size(ty)))
+
 /* saves a little typing */
 #define OPC_FROM_OPR(opr,type) (OPCODE_make_op(opr,type,MTYPE_V))
 
@@ -1477,6 +1484,11 @@ static simpnode  simp_neg(OPCODE opc, simpnode k0, simpnode k1,
    
    ty = SIMPNODE_rtype(k0);
    
+   /* A 32-bit operand wraps around, or is extended, before a 64-bit negation */
+   if (SIMP_IS_TYPE_INTEGRAL(ty) &&
+       MTYPE_byte_size(ty) < MTYPE_byte_size(OPCODE_rtype(opc)))
+      return (r);
+
    if (opc == SIMPNODE_opcode(k0)) {
       SHOW_RULE("-(-x)");
       r = SIMPNODE_kid0(k0);
@@ -2066,11 +2078,11 @@ static simpnode  simp_add_sub(OPCODE opc,
    }			    
    
    if (issub) {
-      if (SIMPNODE_operator(k1)==OPR_NEG) {
+      if (SIMP_IS_NEG(k1,ty)) {
 	 SHOW_RULE(" x - (-y) ");
 	 r = SIMPNODE_SimpCreateExp2(addop,k0,SIMPNODE_kid0(k1));
 	 SIMP_DELETE(k1);
-      } else if (SIMPNODE_operator(k0)==OPR_NEG) {
+      } else if (SIMP_IS_NEG(k0,ty)) {
          if (k1const && !SIMP_IS_TYPE_UNSIGNED(ty)) {
             SHOW_RULE("-x - c -> (-c)-x");
             r = SIMPNODE_ConstantFold1(negop,k1);
@@ -2085,11 +2097,11 @@ static simpnode  simp_add_sub(OPCODE opc,
 	 }
       }
    } else {
-      if (SIMPNODE_operator(k0)==OPR_NEG) {
+      if (SIMP_IS_NEG(k0,ty)) {
 	 SHOW_RULE(" -x + y ");
 	 r = SIMPNODE_SimpCreateExp2(subop,k1,SIMPNODE_kid0(k0));
 	 SIMP_DELETE(k0);
-      } else if (SIMPNODE_operator(k1)==OPR_NEG) {
+      } else if (SIMP_IS_NEG(k1,ty)) {
 	 SHOW_RULE(" x + (-y) ");
 	 r = SIMPNODE_SimpCreateExp2(subop,k0,SIMPNODE_kid0(k1));
 	 SIMP_DELETE(k1);
@@ -2526,25 +2538,25 @@ static simpnode  simp_times( OPCODE opc,
 
    /* Cases involving unary - */
 
-   if (first_op==OPR_NEG && second_op==OPR_NEG) {
+   if (SIMP_IS_NEG(k0,ty) && SIMP_IS_NEG(k1,ty)) {
       SHOW_RULE(" -x*-y ");
       r = SIMPNODE_SimpCreateExp2(opc,SIMPNODE_kid0(k0),SIMPNODE_kid0(k1));
       SIMP_DELETE(k0);
       SIMP_DELETE(k1);
       return (r);
-   } else if (first_op==OPR_NEG && !k1const) {
+   } else if (SIMP_IS_NEG(k0,ty) && !k1const) {
       SHOW_RULE(" -x * y ");
       r = SIMPNODE_SimpCreateExp2(opc,SIMPNODE_kid0(k0),k1);
       r = SIMPNODE_SimpCreateExp1(OPC_FROM_OPR(OPR_NEG,ty),r);
       SIMP_DELETE(k0);
       return (r);
-   } else if (second_op==OPR_NEG) {
+   } else if (SIMP_IS_NEG(k1,ty)) {
       SHOW_RULE(" x * -y ");
       r = SIMPNODE_SimpCreateExp2(opc,k0,SIMPNODE_kid0(k1));
       r = SIMPNODE_SimpCreateExp1(OPC_FROM_OPR(OPR_NEG,ty),r);
       SIMP_DELETE(k1);
       return (r);
-   } else if (first_op==OPR_NEG && k1const
+   } else if (SIMP_IS_NEG(k0,ty) && k1const
 #ifdef KEY /* negate of a const will become a large unsigned const causing */
    	   /* wrong strength reduction (bug 2253) */
    		&& MTYPE_is_signed(ty)
@@ -2799,7 +2811,8 @@ static simpnode  simp_div( OPCODE opc,
 
    ty = OPCODE_rtype(opc);
 
-   if (SIMPNODE_operator(k0)==OPR_NEG && SIMPNODE_operator(k1)==OPR_NEG) {
+   /* An unsigned quotient changes when both operands are negated */
+   if (SIMP_IS_NEG(k0,ty) && SIMP_IS_NEG(k1,ty) && !SIMP_IS_TYPE_UNSIGNED(ty)) {
       SHOW_RULE(" -x/-y ");
       r = SIMPNODE_SimpCreateExp2(opc,SIMPNODE_kid0(k0),SIMPNODE_kid0(k1));
       SIMP_DELETE(k0);

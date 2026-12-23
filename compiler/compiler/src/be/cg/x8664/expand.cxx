@@ -1327,6 +1327,9 @@ static void Exp_Immediate (TN *dest, TN *src, OPS *ops)
     Build_OP (TOP_ldc32, dest, src, ops);
 
   } else if (ISA_LC_Value_In_Class (val, LC_uimm32)) {
+    // Path64: an 8-byte literal would be out of range for the instruction.
+    if (TN_has_value(src) && TN_size(src) == 8)
+      src = Gen_Literal_TN(val, 4);
     Build_OP (TOP_ldc32, dest, src, ops);
 
   } else if (val >= INT32_MIN && val <= INT32_MAX) {

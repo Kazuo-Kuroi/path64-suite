@@ -2069,6 +2069,27 @@ INT CGTARG_Copy_Operand(OP *op)
 {
   const TOP opr = OP_code(op);
 
+  // Path64: under m64, a 32-bit operation on a 64-bit TN truncates it and
+  // zero-extends the result, even if it adds or shifts by 0.
+  if( Is_Target_64bit() ){
+    switch( opr ){
+    case TOP_addi32:
+    case TOP_subi32:
+    case TOP_sari32:
+    case TOP_shli32:
+    case TOP_shri32:
+    case TOP_lea32:
+    case TOP_andi32:
+    case TOP_ori32:
+    case TOP_xori32:
+      if( TN_is_register(OP_opnd(op,0)) && TN_size(OP_opnd(op,0)) == 8 )
+	return -1;
+      break;
+    default:
+      break;
+    }
+  }
+
   switch( opr ){
   case TOP_addi32:
   case TOP_addi64:

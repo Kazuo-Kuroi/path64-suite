@@ -1173,7 +1173,11 @@ BITWISE_DCE::Redundant_cvtl(BOOL sign_xtd, INT32 to_bit, INT32 from_bit,
 	  (Livebits(opnd) & ~Bits_in_type(dsctyp)) == 0)
 	return FALSE; // this current node will be deleted any way (bug 2656)
 #endif
-      return MTYPE_is_signed(dtyp) == sign_xtd && 
+      // Path64: the source type tells how the value is extended (U8I4CVT is a
+      // sign extension), and I4I2CVT does not sign-extend to 64 bits.
+      if (sign_xtd && to_bit > MTYPE_size_min(dtyp))
+	return FALSE;
+      return MTYPE_is_signed(dsctyp) == sign_xtd &&
 	     from_bit >= MTYPE_size_min(dsctyp);
 
     case OPR_EQ: case OPR_NE:

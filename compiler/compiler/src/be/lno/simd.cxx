@@ -4584,8 +4584,10 @@ static void Simd_Handle_Negative_Coefficient(
 		break;
       	}
       case 4:
+            // Path64: float to double also loads only half a vector.
             if (WN_opcode(parent) == OPC_F8I4CVT || 
-	        WN_opcode(parent) == OPC_F8U4CVT) { // bug 15050
+	        WN_opcode(parent) == OPC_F8U4CVT || // bug 15050
+	        WN_opcode(parent) == OPC_F8F4CVT) {
 	        FmtAssert(!is_256_bits,("integer 256-bits simd detected"));
               if (MTYPE_is_float(WN_desc(opnd)))
                 vector_type = MTYPE_V8F4;

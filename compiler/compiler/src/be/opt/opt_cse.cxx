@@ -456,6 +456,14 @@ CSE::Save_real_occurrence(EXP_OCCURS *occur)
     rhs = Worklist()->Save_use_cr(Etable(), rhs);
   }
   /* CVTL-RELATED finish */
+
+  // Path64: extend a 32-bit value the way that the uses of the temp expect.
+  // An inserted load has the type of the use that it was generated from.
+  if (Etable()->Pre_kind() != PK_VNFRE && Saved_in_64bit(Worklist(), tempcr) &&
+      MTYPE_is_integral(rhs->Dtyp()) && MTYPE_byte_size(rhs->Dtyp()) == 4)
+    rhs = rhs->Fixup_loaded_type(Worklist()->Sign_extd() ? MTYPE_I8 : MTYPE_U8,
+				 Worklist()->Sign_extd() ? MTYPE_I4 : MTYPE_U4,
+				 Etable()->Htable());
   
   // generate the save statement
   STMTREP *savestmt =

@@ -820,9 +820,25 @@ delete_subset_mem_op(OP *op,
       rtype = desc;
   }
 
+  // Path64: a signed load extends to its own width, which need not be that of
+  // the store.
+  BOOL clear_upper = FALSE;
+  if (!unsigned_op && Is_Target_64bit()) {
+    if (op_size_ext_info.dest_size == 8)
+      rtype = desc = MTYPE_I8;
+    else if (size_pred == 8) {
+      if (bit_offset + bit_size <= 32)
+	rtype = desc = MTYPE_I4;
+      else
+	clear_upper = TRUE;
+    }
+  }
+
   Expand_Extract_Bits (rtype, desc, 
 		       bit_offset, bit_size,
 		       OP_result(op, 0), OP_opnd(pred_op, 0), &ops);
+  if (clear_upper)
+    Build_OP(TOP_mov32, OP_result(op, 0), OP_result(op, 0), &ops);
 
   if (EBO_in_loop) EBO_OPS_omega(&ops);  // 14668
   OP_srcpos(OPS_first(&ops)) = OP_srcpos(op);
@@ -1479,6 +1495,19 @@ delete_duplicate_op (OP *op,
      *  if the result is of register class FCC. */
 
     TOP top = OP_code(op);
+
+    /* Path64: a 4-byte TN may be the result of an extension to 64 bits.  It is
+       copied and spilled as 32 bits, so it can't stand for an 8-byte TN. */
+    if (Is_Target_64bit()) {
+      for (resnum = 0; resnum < OP_results(op); resnum++) {
+	TN *res = OP_result(op, resnum);
+	TN *pred_res = OP_result(opinfo->in_op, resnum);
+	if (TN_register_class(res) == ISA_REGISTER_CLASS_integer &&
+	    TN_size(res) == 8 && TN_size(pred_res) == 4)
+	  return FALSE;
+      }
+    }
+
     /* Create copies of the result TN's. */
 
     for (resnum = 0; resnum < OP_results(op); resnum++) {
@@ -1770,7 +1799,13 @@ static BOOL Convert_Imm_Or( OP* op, TN *tnr, TN *tn, INT64 imm_val, EBO_TN_INFO 
   OPS ops = OPS_EMPTY;
 
   if( imm_val == 0x0 ){
-    Exp_COPY( tnr, tn, &ops );
+    // Path64: a 32-bit operation still truncates a 64-bit TN.
+    if( Is_Target_64bit() && TN_size(tn) == 8 &&
+	( OP_code(op) == TOP_or32  || OP_code(op) == TOP_ori32 ||
+	  OP_code(op) == TOP_xor32 || OP_code(op) == TOP_xori32 ) )
+      Build_OP( TOP_mov32, tnr, tn, &ops );
+    else
+      Exp_COPY( tnr, tn, &ops );
     BB_Insert_Ops_After( OP_bb(op), op, &ops );
     return TRUE;
   }
@@ -1796,7 +1831,13 @@ static BOOL Convert_Imm_Xor( OP* op, TN *tnr, TN *tn, INT64 imm_val, EBO_TN_INFO
   OPS ops = OPS_EMPTY;
 
   if( imm_val == 0x0 ){
-    Exp_COPY( tnr, tn, &ops );
+    // Path64: a 32-bit operation still truncates a 64-bit TN.
+    if( Is_Target_64bit() && TN_size(tn) == 8 &&
+	( OP_code(op) == TOP_or32  || OP_code(op) == TOP_ori32 ||
+	  OP_code(op) == TOP_xor32 || OP_code(op) == TOP_xori32 ) )
+      Build_OP( TOP_mov32, tnr, tn, &ops );
+    else
+      Exp_COPY( tnr, tn, &ops );
     BB_Insert_Ops_After( OP_bb(op), op, &ops );
     return TRUE;
   }
@@ -1868,7 +1909,11 @@ static BOOL Convert_Imm_Mul( OP *op, TN *tnr, TN *tn, INT64 imm_val, EBO_TN_INFO
   }
 
   if( imm_val == 1 ){
-    Exp_COPY( tnr, tn, &ops );
+    // Path64: a 32-bit multiply still truncates a 64-bit TN.
+    if( Is_Target_64bit() && !is_64bit && TN_size(tn) == 8 )
+      Build_OP( TOP_mov32, tnr, tn, &ops );
+    else
+      Exp_COPY( tnr, tn, &ops );
     if( tnr1 != NULL ){
       Exp_Immediate( tnr1, Gen_Literal_TN(0,4), false, &ops );
     }
@@ -3181,11 +3226,12 @@ BOOL Special_Sequence( OP *op, TN **opnd_tn, EBO_TN_INFO **opnd_tninfo )
 
     // Replace:
     //   movzbl			; zero-extend
-    //   shift-left 31		; shift left 31 bits
+    //   shift-left 24		; shift left 24 bits
     // with:
-    //   shift-left 31
+    //   shift-left 24
     // The shift-left makes the zero-extend obsolete by shifting over the
-    // zero-extended field.
+    // zero-extended field.  Path64: this takes a shift by the number of bits
+    // that the zero-extend clears.
     const EBO_TN_INFO* tninfo = opnd_tninfo[0];
     TN *left = OP_opnd(op, 1);	// shift amount
     Is_True(TN_Is_Constant(left) && TN_has_value(left),
@@ -3194,18 +3240,23 @@ BOOL Special_Sequence( OP *op, TN **opnd_tn, EBO_TN_INFO **opnd_tninfo )
     OP* alu_op = tninfo == NULL ? NULL : tninfo->in_op;
     EBO_TN_INFO *alu_opnd0_tninfo = NULL;
 
+    const int reg_bits = (top == TOP_shli64) ? 64 : 32;
+
     if (alu_op &&
-	((OP_code(alu_op) == TOP_movzbl && left_shift_amount >= 31) ||
-	 (OP_code(alu_op) == TOP_movzwl && left_shift_amount >= 31) ||
-	 (OP_code(alu_op) == TOP_movzbq && left_shift_amount >= 63) ||
-	 (OP_code(alu_op) == TOP_movzwq && left_shift_amount >= 63) ||
-	 (OP_code(alu_op) == TOP_movzlq && left_shift_amount >= 63)) &&
+	((OP_code(alu_op) == TOP_movzbl && left_shift_amount >= reg_bits - 8) ||
+	 (OP_code(alu_op) == TOP_movzwl && left_shift_amount >= reg_bits - 16) ||
+	 (OP_code(alu_op) == TOP_movzbq && left_shift_amount >= reg_bits - 8) ||
+	 (OP_code(alu_op) == TOP_movzwq && left_shift_amount >= reg_bits - 16) ||
+	 (OP_code(alu_op) == TOP_movzlq && left_shift_amount >= reg_bits - 32)) &&
 	Pred_Opnd_Avail(op, opnd_tninfo[0], 0, &alu_opnd0_tninfo)) {
-      Set_OP_opnd(op, 0, OP_opnd(alu_op, 0));
-      dec_ref_count(opnd_tninfo[0]);
-      inc_ref_count(alu_opnd0_tninfo);
-      opnd_tninfo[0] = alu_opnd0_tninfo;
-      return FALSE;
+      // Path64: replace OP rather than its operand.  The references are counted
+      // on what the operand was resolved to, which OPND_TNINFO need not be.
+      OP* new_op = Mk_OP(top, OP_result(op, 0), OP_opnd(alu_op, 0), left);
+      OP_srcpos(new_op) = OP_srcpos(op);
+      if (EBO_in_loop)
+	EBO_Set_OP_omega(new_op, alu_opnd0_tninfo, opnd_tninfo[1]);
+      BB_Insert_Op_After(OP_bb(op), op, new_op);
+      return TRUE;
     }
   }
 
