@@ -3290,6 +3290,19 @@ CIO_RWTRAN::CICSE_Transform( BB *body )
     CICSE_change& change = opportunities[index];
     if ( change.duplicate_source || ! change.okay ) continue;
 
+    // Path64: a new TN gets another definition in the prolog, so it must not be
+    // recomputed from the constant or variable that it holds in the loop.
+    for ( INT res = OP_results( change.op ) - 1; res >= 0; --res ) {
+      TN *tn = change.new_tns[res];
+      if ( TN_is_register( tn ) && ! TN_is_dedicated( tn ) &&
+	   ( TN_is_rematerializable( tn ) || TN_is_gra_homeable( tn ) ) ) {
+	Reset_TN_is_rematerializable( tn );
+	Reset_TN_is_gra_homeable( tn );
+	Set_TN_spill( tn, NULL );
+	Set_TN_home( tn, NULL );
+      }
+    }
+
     if ( ! Backpatch_Op_In_Prolog( change.op, change.new_tns,
 				   1, change.omega ) ) {
 

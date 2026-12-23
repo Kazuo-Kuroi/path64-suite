@@ -2103,8 +2103,8 @@ static SAME_ADDR_RESULT CG_DEP_Address_Analyze(OP *pred_op, OP *succ_op)
       return DONT_KNOW;
     }
 
-    TN* pred_scale = OP_opnd (pred_op, TOP_Find_Operand_Use (pred_top, OU_index));
-    TN* succ_scale = OP_opnd (succ_op, TOP_Find_Operand_Use (succ_top, OU_index));
+    TN* pred_scale = OP_opnd (pred_op, TOP_Find_Operand_Use (pred_top, OU_scale));
+    TN* succ_scale = OP_opnd (succ_op, TOP_Find_Operand_Use (succ_top, OU_scale));
     if( TN_value (pred_scale) != TN_value (succ_scale)) {
       return DONT_KNOW;
     }
