@@ -2152,6 +2152,22 @@ Handle_STID (WN *stid, OPCODE opcode)
 	Expand_Convert_Length (result, tmp, Gen_Literal_TN(32, 4), MTYPE_U4,
 			       FALSE, &New_OPs);
       } else
+      // A signed 8 or 16-bit variable in a 64-bit PREG is loaded without
+      // another extension, so a 32-bit value has to be extended here.
+      if (Is_Target_64bit() &&
+	  MTYPE_is_signed(WN_desc(stid)) &&
+	  MTYPE_is_integral(WN_desc(stid)) &&
+	  MTYPE_byte_size(WN_desc(stid)) < 4 &&
+	  MTYPE_byte_size(ST_mtype(WN_st(stid))) == 8 &&
+	  MTYPE_is_integral(WN_rtype(kid)) &&
+	  !MTYPE_is_vector(WN_rtype(kid)) &&
+	  MTYPE_byte_size(WN_rtype(kid)) == 4 &&
+	  !WN_operator_is(kid, OPR_INTCONST) &&
+	  TN_register_class(result) == ISA_REGISTER_CLASS_integer) {
+	TN *tmp = Expand_Expr (kid, stid, NULL);
+	Expand_Convert_Length (result, tmp, Gen_Literal_TN(32, 4), MTYPE_I8,
+			       TRUE, &New_OPs);
+      } else
 #endif
       Expand_Expr (kid, stid, result); /// I would think this is the problem
 

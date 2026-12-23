@@ -4017,6 +4017,16 @@ Create_Simd_Const (TYPE_ID ty, TCON t)
   if (MTYPE_is_vector(TCON_ty(t)))
     return t;
 
+  // The upper bits of a negative value must not end up in the other elements.
+  switch (ty) {
+  case MTYPE_V8I1: case MTYPE_M8I1: case MTYPE_V16I1: case MTYPE_V32I1:
+    t.vals.ival.v0 &= 0xff;
+    break;
+  case MTYPE_V8I2: case MTYPE_M8I2: case MTYPE_V16I2: case MTYPE_V32I2:
+    t.vals.ival.v0 &= 0xffff;
+    break;
+  }
+
   switch (ty) {
   case MTYPE_V8I1:
   case MTYPE_M8I1:

@@ -43,6 +43,17 @@ NOINLINE L shift_choice(int x)
     return (L)((unsigned long long)a << 2) >> 3;
 }
 
+// A signed char kept in a 64-bit register must be extended to all of it.
+long small_g1, small_g2;
+__attribute__((noinline)) unsigned long small_in_wide(unsigned *m, unsigned b)
+{
+  signed char v = 0;
+  v = (unsigned long)(int)m[0];
+  small_g1 = (unsigned long)b;
+  return (((unsigned long)small_g2 ^ (unsigned long)small_g1)
+          - ((unsigned long)(int)v | 2147483647ul)) - (unsigned long)(long)m[0];
+}
+
 int main()
 {
     assert(shift_choice(0) == 0 && shift_choice(1) == 1);
@@ -55,5 +66,11 @@ int main()
     assert(product_after_branch(200, 5, 31) == 2222);
     assert(scale_after_branch(0, 0) == -300);
     assert(scale_after_branch(200, 0) == 1);
-    return 0;
+  {
+    unsigned m = 0xffffffffu;
+    assert(small_in_wide(&m, 0xffffffffu) == 1);
+    m = 5;
+    assert(small_in_wide(&m, 7) == 7ul - 2147483647ul - 5);
+  }
+  return 0;
 }

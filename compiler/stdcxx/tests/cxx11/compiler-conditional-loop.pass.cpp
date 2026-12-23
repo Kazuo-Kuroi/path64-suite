@@ -42,6 +42,10 @@ NI void narrow(int n, long *__restrict p, long *q) {
   for (int i = 0; i < n; i++) { int v = q[i] * 3; p[i] = v; }
 }
 NI int bytes2(int *q) { signed char v = *q + 100; unsigned char w = v; return w * 3 + v; }
+// Negative byte and 16-bit constants in every element of a vector.
+NI unsigned char sub_byte(int n) { unsigned char s = 1; for (int i = 0; i < n; i++) s -= 255; return s; }
+NI short sub_short(int n) { short s = 1; for (int i = 0; i < n; i++) s -= 1000; return s; }
+NI void add_bytes(int n) { for (int i = 0; i < n; i++) uc[i] += -3; }
 NI float fmax2(float x, float y) { return x > y ? x : y; }
 NI double dabs(double x) { return x >= 0 ? x : -x; }
 
@@ -90,6 +94,12 @@ int main()
   for (i = 0; i < N; i++) assert(p[i] == (int)(unsigned)(unsigned long)(q[i] * 3));
   i = 100;
   assert(bytes2(&i) == 200 * 3 - 56);
+
+  assert(sub_byte(N) == 1 + N);
+  assert(sub_short(N) == (short)(1 - 1000 * N));
+  for (i = 0; i < N; i++) uc[i] = i;
+  add_bytes(N);
+  for (i = 0; i < N; i++) assert(uc[i] == (unsigned char)(i - 3));
 
   assert(fmax2(nan, 1) == 1);
   assert(fmax2(1, nan) != fmax2(1, nan));
