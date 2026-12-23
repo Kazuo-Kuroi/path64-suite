@@ -595,6 +595,61 @@ static mINT32* Max_Dep_Distance(
 
 }
 
+// Path64: gather the loads and stores in 'wn' that go through an address.
+static void Gather_Indirect_Refs(WN* wn, STACK<WN*>* loads,
+                                 STACK<WN*>* stores)
+{
+  OPCODE opc = WN_opcode(wn);
+  if (opc == OPC_BLOCK) {
+    for (WN* kid = WN_first(wn); kid; kid = WN_next(kid))
+      Gather_Indirect_Refs(kid, loads, stores);
+    return;
+  }
+  OPERATOR opr = OPCODE_operator(opc);
+  if (OPCODE_is_load(opc) && opr != OPR_LDID && opr != OPR_LDBITS)
+    loads->Push(wn);
+  else if (OPCODE_is_store(opc) && opr != OPR_STID && opr != OPR_STBITS)
+    stores->Push(wn);
+  for (INT i = 0; i < WN_kid_count(wn); i++)
+    Gather_Indirect_Refs(WN_kid(wn, i), loads, stores);
+}
+
+// Path64: return a reference in 'refs' that may access a scalar in 'scalars'.
+static WN* Scalar_Aliased_With_Indirect(SCALAR_STACK* scalars,
+                                        STACK<WN*>* refs)
+{
+  for (INT i = 0; i < scalars->Elements(); i++) {
+    SCALAR_NODE* node = scalars->Bottom_nth(i);
+    for (INT j = 0; j < node->Elements(); j++) {
+      WN* scalar = node->Bottom_nth(j)->Wn;
+      for (INT k = 0; k < refs->Elements(); k++)
+        if (Aliased(Alias_Mgr, scalar, refs->Bottom_nth(k)) != NOT_ALIASED)
+          return scalar;
+    }
+  }
+  return NULL;
+}
+
+// Path64: block copies and fills are not in the lists of array references,
+// so Max_Dep_Distance does not see them. Return one that may access the same
+// memory as a reference in the other list.
+static WN* Block_Aliased_With_Indirect(STACK<WN*>* refs1, STACK<WN*>* refs2)
+{
+  for (INT i = 0; i < refs1->Elements(); i++) {
+    WN* ref1 = refs1->Bottom_nth(i);
+    OPERATOR opr1 = WN_operator(ref1);
+    for (INT j = 0; j < refs2->Elements(); j++) {
+      WN* ref2 = refs2->Bottom_nth(j);
+      OPERATOR opr2 = WN_operator(ref2);
+      if ((opr1 == OPR_MLOAD || opr1 == OPR_MSTORE ||
+           opr2 == OPR_MLOAD || opr2 == OPR_MSTORE) &&
+          Aliased(Alias_Mgr, ref1, ref2) != NOT_ALIASED)
+        return ref1;
+    }
+  }
+  return NULL;
+}
+
 static WN* Scalar_Dependence_Prevent_Fusion(WN* in_loop1, WN* in_loop2)
 {
     MEM_POOL_Push(&FUSION_default_pool);
@@ -635,6 +690,29 @@ static WN* Scalar_Dependence_Prevent_Fusion(WN* in_loop1, WN* in_loop2)
     New_Gather_References(in_loop2,writes2,reads2,stack2,
       scalar_writes2,scalar_reads2, params2,&FUSION_default_pool,
       Gather_Scalar_Refs | Gather_Params);
+
+    // Path64: a scalar may also be accessed through an address, as in
+    //    = .. k
+    //   *p = ..             where p may be &k
+    {
+      STACK<WN*> loads1(&FUSION_default_pool), stores1(&FUSION_default_pool);
+      STACK<WN*> loads2(&FUSION_default_pool), stores2(&FUSION_default_pool);
+      Gather_Indirect_Refs(in_loop1, &loads1, &stores1);
+      Gather_Indirect_Refs(in_loop2, &loads2, &stores2);
+      WN* dep = Scalar_Aliased_With_Indirect(scalar_writes1, &loads2);
+      if (!dep) dep = Scalar_Aliased_With_Indirect(scalar_writes1, &stores2);
+      if (!dep) dep = Scalar_Aliased_With_Indirect(scalar_reads1, &stores2);
+      if (!dep) dep = Scalar_Aliased_With_Indirect(scalar_writes2, &loads1);
+      if (!dep) dep = Scalar_Aliased_With_Indirect(scalar_writes2, &stores1);
+      if (!dep) dep = Scalar_Aliased_With_Indirect(scalar_reads2, &stores1);
+      if (!dep) dep = Block_Aliased_With_Indirect(&stores1, &loads2);
+      if (!dep) dep = Block_Aliased_With_Indirect(&stores1, &stores2);
+      if (!dep) dep = Block_Aliased_With_Indirect(&loads1, &stores2);
+      if (dep) {
+        MEM_POOL_Pop(&FUSION_default_pool);
+        return dep;
+      }
+    }
 
     INT si;
     for (si=0; si<scalar_writes1->Elements(); si++) {
@@ -1257,7 +1335,7 @@ mINT32 offset[])
     if (LNO_Tlog)
       fusion_tlog_info(Failed,in_loop1,in_loop2,fusion_level,
         "Failed because of scalar dependences.");
-    if (LNO_Test_Dump) {
+    if (LNO_Test_Dump && OPCODE_has_sym(WN_opcode(scalar_wn))) {
       SYMBOL tmp_symbol(scalar_wn);
       printf("Scalar Dependence caused by %s.\n", tmp_symbol.Name());
     }

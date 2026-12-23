@@ -3285,6 +3285,26 @@ static BOOL Simd_Analysis(WN *innerloop, char *verbose_msg, BOOL Is_256_bits)
       return FALSE;
   }
 
+  // Path64: the vector loop does not restore the final value of a scalar that
+  // is not a reduction. (Only the remainder loop would set it, and it may not
+  // run at all.) Do not vectorize if the value is used after the loop.
+  for (stmt = WN_first(body); stmt && curr_simd_red_manager;
+       stmt = WN_next(stmt)) {
+    if (WN_operator(stmt) != OPR_STID ||
+        curr_simd_red_manager->Which_Reduction(stmt) != RED_NONE)
+      continue;
+    USE_LIST* use_list = Du_Mgr->Du_Get_Use(stmt);
+    if (use_list == NULL)
+      continue;
+    USE_LIST_ITER u_iter(use_list);
+    for (const DU_NODE* node = u_iter.First(); !u_iter.Is_Empty();
+         node = u_iter.Next())
+      if (!Wn_Is_Inside(node->Wn(), innerloop)) {
+        sprintf(verbose_msg, "Value of a scalar is used after the loop.");
+        return FALSE;
+      }
+  }
+
   //WHETHER scalar expansion is required    
   for(stmt=WN_first(body); stmt && curr_simd_red_manager; stmt=WN_next(stmt)){
     if (WN_operator(stmt) == OPR_STID &&
@@ -3456,10 +3476,26 @@ static BOOL Simd_Analysis(WN *innerloop, char *verbose_msg, BOOL Is_256_bits)
    }
 
 
+  // Path64: is there a dependence from a statement to one that precedes it in
+  // the body, as in
+  //   a[i] = ..
+  //   a[i+1] = ..
+  // The vector loop would have to execute the second statement first. This is
+  // done only if the loop is separated below.
+  BOOL backward_dep = FALSE;
+
   EINDEX16 e=sdg->Get_Edge();
   while (e) {
     WN* source=sdg->Get_Wn(sdg->Get_Source(e));
     WN* sink=sdg->Get_Wn(sdg->Get_Sink(e));
+    if (!backward_dep && source != sink &&
+        LWN_Get_Parent(source) == body && LWN_Get_Parent(sink) == body) {
+      for (WN* next = WN_next(sink); next; next = WN_next(next))
+        if (next == source) {
+          backward_dep = TRUE;
+          break;
+        }
+    }
     if (LWN_Get_Parent(source) == body || LWN_Get_Parent(sink) == body)
       // add edges only if the source and sink are immediate children
       dep_g_p->Add_Unique_Edge(
@@ -3467,6 +3503,14 @@ static BOOL Simd_Analysis(WN *innerloop, char *verbose_msg, BOOL Is_256_bits)
         stmt_to_vertex->Find(sink));
     e=sdg->Get_Next_Edge(e);
 
+  }
+
+  if (backward_dep && !needs_scalar_expansion) {
+    CXX_DELETE(dep_g_p, &SIMD_default_pool);
+    CXX_DELETE(sdg, &SIMD_default_pool);
+    WN_MAP_Delete(sdm);
+    sprintf(verbose_msg, "Loop has a backward dependence.");
+    return FALSE;
   }
 
   // ac_g is the acyclic condensation graph of dep_g_p
