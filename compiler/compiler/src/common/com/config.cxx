@@ -1516,9 +1516,10 @@ Configure_Source ( char	*filename )
 #endif /* !defined(SGI_FRONT_END_CPP) && !defined(QIKKI_BE) */
 
   /* Enable IEEE_arithmetic options */
-  if (Opt_Level > 2 && !IEEE_Arith_Set) {
-     IEEE_Arithmetic = IEEE_INEXACT;
-  }
+  /* Path64: -O3 does not relax this. It would flush denormals to zero in the
+   * whole program and fold x*0.0 to 0. Use -ffast-math or
+   * -OPT:IEEE_arithmetic=2 for that.
+   */
 #ifdef KEY
   if (!IEEE_Arith_Set && OPT_Ffast_Math_Set) {
     // -OPT:ffast_math=ON  => IEEE_a == 2
