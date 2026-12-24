@@ -5790,9 +5790,13 @@ extract_muldiv_1 (tree t, tree c, enum tree_code code, tree wide_type,
 
     case MULT_EXPR:
       /* We have a special case here if we are doing something like
-	 (C * 8) % 4 since we know that's zero.  */
-      if ((code == TRUNC_MOD_EXPR || code == CEIL_MOD_EXPR
-	   || code == FLOOR_MOD_EXPR || code == ROUND_MOD_EXPR)
+	 (C * 8) % 4 since we know that's zero.  If the multiplication
+	 can wrap around, this holds only for a power of two.  */
+      if ((TYPE_OVERFLOW_UNDEFINED (type)
+	   || (TREE_CODE (type) == INTEGER_TYPE && TYPE_IS_SIZETYPE (type))
+	   || integer_pow2p (c))
+	  && (code == TRUNC_MOD_EXPR || code == CEIL_MOD_EXPR
+	      || code == FLOOR_MOD_EXPR || code == ROUND_MOD_EXPR)
 	  && TREE_CODE (TREE_OPERAND (t, 1)) == INTEGER_CST
 	  && integer_zerop (const_binop (TRUNC_MOD_EXPR, op1, c, 0)))
 	return omit_one_operand (type, integer_zero_node, op0);

@@ -76,6 +76,20 @@
 
 
 
+// Is the value of this 32-bit integer expression known to be in 0 .. 2**31-1,
+// so that sign and zero extension give the same result?
+static inline BOOL
+Fits_in_31_bits(const WN *wn)
+{
+  if (WN_operator(wn) == OPR_INTCONST)
+    return WN_const_val(wn) >= 0 && WN_const_val(wn) <= 0x7fffffff;
+  if (OPERATOR_is_compare(WN_operator(wn)) || WN_operator(wn) == OPR_LNOT)
+    return TRUE;
+  return OPERATOR_is_load(WN_operator(wn)) &&
+	 MTYPE_is_unsigned(WN_desc(wn)) && MTYPE_byte_size(WN_desc(wn)) < 4;
+}
+
+
 template < class EMITTER >WN*
 Gen_exp_wn(CODEREP *exp, EMITTER *emitter)
 {
@@ -464,9 +478,33 @@ Gen_exp_wn(CODEREP *exp, EMITTER *emitter)
  // make the desc type of the comparison smaller if possible
 	  if (MTYPE_byte_size(WN_rtype(opnd0))==MTYPE_byte_size(WN_rtype(opnd1))
 	     && MTYPE_byte_size(WN_rtype(opnd0))< MTYPE_byte_size(exp->Dsctyp())
-	     && OPERATOR_is_compare(exp->Opr()))
+	     && OPERATOR_is_compare(exp->Opr())) {
 	    // sct 8240: preserve the sign
-	    exp->Set_dsctyp(Mtype_TransferSize(WN_rtype(opnd0),exp->Dsctyp()));
+	    // Path64: but a zero-extended operand can only be compared as
+	    // unsigned, whatever the sign of the wide comparison is.
+	    // Operands that are extended differently have to be widened.
+	    if (MTYPE_is_integral(exp->Dsctyp()) &&
+		MTYPE_byte_size(WN_rtype(opnd0)) == 4 &&
+		(MTYPE_is_unsigned(WN_rtype(opnd0)) ||
+		 MTYPE_is_unsigned(WN_rtype(opnd1)))) {
+	      BOOL nonneg0 = Fits_in_31_bits(opnd0);
+	      BOOL nonneg1 = Fits_in_31_bits(opnd1);
+	      BOOL zext0 = MTYPE_is_unsigned(WN_rtype(opnd0)) || nonneg0;
+	      BOOL zext1 = MTYPE_is_unsigned(WN_rtype(opnd1)) || nonneg1;
+	      BOOL sext0 = MTYPE_signed(WN_rtype(opnd0)) || nonneg0;
+	      BOOL sext1 = MTYPE_signed(WN_rtype(opnd1)) || nonneg1;
+	      if (sext0 && sext1)
+		exp->Set_dsctyp(Mtype_TransferSize(MTYPE_I4, exp->Dsctyp()));
+	      else if (zext0 && zext1)
+		exp->Set_dsctyp(MTYPE_U4);
+	      else {
+		opnd0 = WN_Cvt(WN_rtype(opnd0), exp->Dsctyp(), opnd0);
+		opnd1 = WN_Cvt(WN_rtype(opnd1), exp->Dsctyp(), opnd1);
+	      }
+	    }
+	    else
+	      exp->Set_dsctyp(Mtype_TransferSize(WN_rtype(opnd0),exp->Dsctyp()));
+	  }
 #endif
 #if defined( KEY)
 // bug 13230: fix INTCONSTs kids of compare unnecessarily made 64-bit

@@ -2194,6 +2194,25 @@ vho_initialize_bool_info ( BOOL_INFO * bool_info )
 } /* vho_initialize_bool_info */
 
 
+// Does the expression read the value returned by a call?
+static BOOL
+vho_reads_return_val ( WN * wn )
+{
+  if (    WN_operator(wn) == OPR_LDID
+       && WN_st(wn) == Return_Val_Preg )
+    return TRUE;
+
+  if ( WN_operator(wn) == OPR_BLOCK || OPERATOR_is_stmt(WN_operator(wn)) )
+    return FALSE;
+
+  for ( INT i = 0; i < WN_kid_count(wn); i++ )
+    if ( WN_kid(wn,i) && vho_reads_return_val ( WN_kid(wn,i) ) )
+      return TRUE;
+
+  return FALSE;
+} /* vho_reads_return_val */
+
+
 static WN *
 #if defined( KEY)
 vho_lower_comma ( WN * wn, WN *block, BOOL_INFO * bool_info, OPCODE stmt_opc )
@@ -2391,6 +2410,29 @@ vho_lower_comma ( WN * wn, WN *block, BOOL_INFO * bool_info )
           result = WN_CreateLdid (opcode, preg, preg_st, ty_idx);
         }
       }
+    }
+
+    // Path64: the value may use the result of the call in an expression, e.g.
+    // to turn it into a bool.  Save it as well, because the return register
+    // may be needed before the value is used.
+    // There is no value if it was turned into a branch.
+    else if (    WHIRL_Return_Val_On
+              && result
+              && WN_rtype(result) != MTYPE_M
+              && WN_rtype(result) != MTYPE_V
+              && ! MTYPE_is_complex(WN_rtype(result))
+              && ! MTYPE_is_mmx_vector(WN_rtype(result))
+              && vho_reads_return_val ( result ) ) {
+
+      TYPE_ID  rtype   = WN_rtype (result);
+      PREG_NUM preg    = Create_Preg (rtype, vho_lower_comma_name);
+      ST*      preg_st = MTYPE_To_PREG (rtype);
+      wn = WN_CreateStid (OPR_STID, MTYPE_V, rtype, preg, preg_st,
+			  MTYPE_To_TY (rtype), result);
+      WN_Set_Linenum ( wn, VHO_Srcpos );
+      WN_INSERT_BlockLast (WN_first(result_block) ? result_block : comma_block, wn);
+      result = WN_CreateLdid (OPR_LDID, rtype, rtype, preg, preg_st,
+			      MTYPE_To_TY (rtype));
     }
 
 #if defined(KEY)

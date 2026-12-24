@@ -1767,6 +1767,19 @@ find_duplicate_op (BB *bb,
 #ifdef TARG_X8664
   if( OP_load_exe(op) )    return FALSE;
 
+  // Path64: sbb and adc use the carry flag, but do not have the rflags as an
+  // operand.  Two of them with the same operands need not be equal.
+  if( OP_reads_rflags(op) ){
+    BOOL has_rflags_opnd = FALSE;
+    for( INT i = 0; i < opcount; i++ ){
+      TN* tn = OP_opnd( op, i );
+      if( TN_is_register(tn) && TN_register_class(tn) == ISA_REGISTER_CLASS_rflags )
+	has_rflags_opnd = TRUE;
+    }
+    if( !has_rflags_opnd )
+      return FALSE;
+  }
+
   if( TOP_is_change_rflags( OP_code(op) ) ){
     for( OP* next_op = OP_next(op); next_op != NULL; next_op = OP_next( next_op ) ){
       if( OP_reads_rflags( next_op ) )
