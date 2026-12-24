@@ -138,6 +138,18 @@ struct EH_part {
   EH_part();
   ~EH_part();
 };
+// The statements of a statement expression.  They destroy their own
+// temporaries, so the flags of an enclosing arm of ?:, && or || are not theirs.
+class Statement_expression_part {
+  std::vector<ST_IDX> _guards;
+  std::vector<WN *> _init_blocks;
+  EH_part *_eh_part;
+  Statement_expression_part(const Statement_expression_part &);
+  Statement_expression_part &operator=(const Statement_expression_part &);
+public:
+  Statement_expression_part();
+  ~Statement_expression_part();
+};
 
 void Push_dtor_call_stack(clang::QualType ty, ST_IDX st);
 

@@ -1202,6 +1202,8 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
   // expand body
   if (deleting)
     ;
+  else if (method && method->isLambdaStaticInvoker())
+    EmitLambdaInvoker(method, body, args, srcpos);
   else if (Stmt *stmt = decl->getBody()) {
     WhirlStmtBuilder stmt_bldr(_builder);
     WN *ret = stmt_bldr.ConvertStmt(stmt);
@@ -1315,6 +1317,68 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
   Write_PU_Info(pu_info);
   Begin_constructor_cleanups(false);
   return pu_info;
+}
+
+// Clang leaves the function that a captureless lambda converts to empty.  It
+// calls the lambda's operator() with its own arguments, as they came in.
+void
+WhirlFuncBuilder::EmitLambdaInvoker(const CXXMethodDecl *invoker, WN *body,
+                                    const std::vector<std::pair<WN *, TY_IDX> > &args,
+                                    SRCPOS srcpos) {
+  const CXXRecordDecl *lambda = invoker->getParent();
+  const CXXMethodDecl *call_op = lambda->getLambdaCallOperator();
+  if (lambda->isGenericLambda()) {
+    // the operator() with the same template arguments
+    const TemplateArgumentList *targs = invoker->getTemplateSpecializationArgs();
+    void *pos = NULL;
+    FunctionDecl *spec = call_op->getDescribedFunctionTemplate()
+                           ->findSpecialization(targs->asArray(), pos);
+    FmtAssert(spec != NULL, ("no operator() for this lambda conversion"));
+    call_op = cast<CXXMethodDecl>(spec);
+  }
+  FmtAssert(!invoker->isVariadic(),
+            ("lambda conversion to a variadic function is not supported"));
+
+  TY_IDX return_ty = _builder->TB().ConvertType(invoker->getReturnType());
+  const bool memory_result = TY_return_in_mem(return_ty);
+  UINT i = 0;
+  WN *call = WN_Create(OPR_CALL, memory_result ? MTYPE_V : TY_mtype(return_ty),
+                       MTYPE_V, args.size() + 1 + memory_result);
+  WN_Set_Linenum(call, srcpos);
+  WN_st_idx(call) = _builder->Get_func_st(call_op);
+  WN_Set_Call_Default_Flags(call);
+  if (!_builder->DeclBuilder().Call_nothrow(call_op))
+    Mark_call_region(call);
+
+  if (memory_result) {
+    ST *result = ST_ptr(_builder->Scope().Get_return_object());
+    WN_kid(call, i++) = WGEN_CreateParm(Pointer_Mtype,
+        WN_Ldid(Pointer_Mtype, 0, result, ST_type(result)), ST_type(result));
+  }
+  // nothing is captured, so operator() does not use its object
+  TY_IDX lambda_ty = _builder->TB().ConvertType(lambda->getTypeForDecl());
+  WN_kid(call, i++) = WGEN_CreateParm(Pointer_Mtype,
+      WN_Intconst(Pointer_Mtype, 0), Make_Pointer_Type(lambda_ty));
+  for (size_t k = 0; k < args.size(); ++k) {
+    TY_IDX ty = args[k].second;
+    WN_kid(call, i++) = WGEN_CreateParm(Mtype_comparison(TY_mtype(ty)),
+                                        WN_COPY_Tree(args[k].first), ty);
+  }
+
+  WN *ret;
+  if (memory_result || invoker->getReturnType()->isVoidType()) {
+    WN_INSERT_BlockLast(body, call);
+    ret = WN_CreateReturn();
+  } else {
+    TYPE_ID mtype = TY_mtype(return_ty);
+    WN *blk = WN_CreateBlock();
+    WN_INSERT_BlockLast(blk, call);
+    ret = WN_CreateReturn_Val(OPR_RETURN_VAL, mtype, MTYPE_V,
+        WGEN_CreateComma(Mtype_comparison(mtype), blk,
+                         WN_Ldid(mtype, -1, Return_Val_Preg, return_ty)));
+  }
+  WN_Set_Linenum(ret, srcpos);
+  WN_INSERT_BlockLast(body, ret);
 }
 
 // adjust wn using thunk_info. adjust_this indicates

@@ -359,6 +359,16 @@ WhirlSymBuilder::ConvertParmVar(const ParmVarDecl *decl) {
   return ST_st_idx(st);
 }
 
+// Whether the function has a lambda or a local class.
+static bool
+Has_local_class(const DeclContext *func) {
+  if (func != NULL)
+    for (const Decl *member : func->decls())
+      if (isa<CXXRecordDecl>(member))
+        return true;
+  return false;
+}
+
 ST_IDX
 WhirlSymBuilder::ConvertVar(const VarDecl *decl) {
   GVALinkage linkage = _builder->Context()->GetGVALinkageForVariable(decl);
@@ -379,8 +389,10 @@ WhirlSymBuilder::ConvertVar(const VarDecl *decl) {
       if (decl->isStaticLocal()) {
         sclass = odr ? SCLASS_UGLOBAL : SCLASS_PSTATIC;
         eclass = odr ? VisibilityExport(decl, true) : EXPORT_LOCAL;
-        // the __tcf of an array refers to it from another function
-        if (odr || (decl->getType()->isArrayType() &&
+        // the __tcf of an array refers to it from another function, and
+        // so can a lambda or local class
+        if (odr || Has_local_class(decl->getParentFunctionOrMethod()) ||
+            (decl->getType()->isArrayType() &&
                     decl->getType().isDestructedType() == QualType::DK_cxx_destructor))
           symtab = GLOBAL_SYMTAB;
       } else

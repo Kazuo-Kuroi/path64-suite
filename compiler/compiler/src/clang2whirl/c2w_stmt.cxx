@@ -277,6 +277,17 @@ EH_part::~EH_part() {
   }
 }
 
+Statement_expression_part::Statement_expression_part() {
+  _guards.swap(conditional_temporary_guards);
+  _init_blocks.swap(conditional_temporary_init_blocks);
+  _eh_part = new EH_part;
+}
+Statement_expression_part::~Statement_expression_part() {
+  delete _eh_part;
+  _guards.swap(conditional_temporary_guards);
+  _init_blocks.swap(conditional_temporary_init_blocks);
+}
+
 static ST_IDX Call_constructs(WN *wn) {
   if (wn == NULL ||
       (WN_operator(wn) != OPR_CALL && WN_operator(wn) != OPR_ICALL) ||
@@ -1396,9 +1407,10 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
         }
         // a call anywhere in the statement (the value of a store, say) can
         // throw with the full-expression's earlier temporaries alive
-        WN *cleanup_call = WN_operator(wn) == OPR_CALL ? wn : FindCallWn(wn);
-        if (cleanup_call && WN_operator(cleanup_call) == OPR_CALL &&
-            (strcmp(ST_name(WN_st(cleanup_call)), "__cxa_throw") ||
+        WN *cleanup_call = FindCallWn(wn);
+        if (cleanup_call &&
+            (WN_operator(cleanup_call) == OPR_ICALL ||
+             strcmp(ST_name(WN_st(cleanup_call)), "__cxa_throw") ||
              !expression_cleanups.empty())) {
           cleanups->push_back(item);
           may_cleanup.pop();
@@ -1674,6 +1686,38 @@ void WhirlStmtBuilder::Append_eh_statements(WN *body, WN *block) {
     WN_INSERT_BlockLast(body, block);
 }
 
+// A part of a statement whose temporaries are destroyed at its end, before
+// the walk over the whole statement makes EH regions.  What is converted
+// until Finish goes to a block of its own; Finish makes the regions while the
+// temporaries still need a cleanup, moves the statements to the enclosing
+// block, and destroys the temporaries there.
+class Statement_part {
+  WhirlStmtBuilder &_builder;
+  const size_t _depth;
+  WN *_block;
+  EH_part *_eh_part;
+  Statement_part(const Statement_part &);
+  Statement_part &operator=(const Statement_part &);
+public:
+  Statement_part(WhirlStmtBuilder &builder)
+    : _builder(builder), _depth(dtor_for_copy_ctor_stack.size()),
+      _block(WhirlBlockUtil::nwBlock()), _eh_part(new EH_part) { }
+  bool Has_temporaries() const { return dtor_for_copy_ctor_stack.size() > _depth; }
+  void Finish() {
+    WhirlBlockUtil::popCurrentBlock();
+    WN *outer = WhirlBlockUtil::getCurrentBlock();
+    if (Has_temporaries())
+      _builder.Append_eh_statements(outer, _block);
+    else
+      while (WN *stmt = WN_first(_block))
+        WN_INSERT_BlockLast(outer, WN_EXTRACT_FromBlock(_block, stmt));
+    delete _eh_part;
+    _eh_part = NULL;
+    _builder.pop_dtor_for_copy_ctor_stack(outer, QualType(), _depth);
+  }
+  ~Statement_part() { Is_True(_eh_part == NULL, ("Statement_part not finished")); }
+};
+
 // Setup EH region for wn that contains OPR_CALL/OPR_ICALL
 void WhirlStmtBuilder::SetEHRegionForCall(WN *blk, WN *wn) {
   Is_True(wn != NULL, ("invalid wn"));
@@ -1789,6 +1833,8 @@ WN *WhirlStmtBuilder::ConvertCompoundStmt(const CompoundStmt *stmt, ST_IDX st_id
   WN *block = WhirlBlockUtil::nwBlock();
   const CompoundStmt *orig_stmt = current_stmt;
   current_stmt = stmt;
+  // (a statement expression runs while temporaries around it exist)
+  const size_t temporaries = dtor_for_copy_ctor_stack.size();
   Push_dtor_call_stack(QualType(), ST_IDX_ZERO);
   if (pending_catch_parameter) {
     QualType ty = pending_catch_parameter->getType();
@@ -1871,7 +1917,7 @@ WN *WhirlStmtBuilder::ConvertCompoundStmt(const CompoundStmt *stmt, ST_IDX st_id
     }
 
     // destruction for copy constructor if needed
-    pop_dtor_for_copy_ctor_stack(block); 
+    pop_dtor_for_copy_ctor_stack(block, QualType(), temporaries);
   }
 #if 0
   // setup eh region to block
@@ -2472,14 +2518,13 @@ WN *WhirlStmtBuilder::ConvertCXXForRangeStmt(const CXXForRangeStmt *stmt) {
   Record_Loop_Switch(stmt->getStmtClass(), break_label, cont_label);
 
 
-  WN *cond;
-  {
-    WhirlExprBuilder expr_bldr(_builder);
-    cond = expr_bldr.ConvertToNode(stmt->getCond());
+  WN *cond_block = WhirlBlockUtil::nwBlock();
+  WN *cond = Convert_condition(stmt->getCond());
+  WhirlBlockUtil::popCurrentBlock();
+  if (!WN_block_empty(cond_block)) {
+    WN_Set_Linenum(cond_block, SetSrcPos(getLocation(stmt->getCond())));
+    cond = WGEN_CreateComma(WN_rtype(cond), cond_block, cond);
   }
-  Is_True(cond != NULL && OPERATOR_is_expression(WN_operator(cond)),
-          ("wrong cond"));
-  cond = Handle_cond_wn(cond);
 
   // handle body
   WN *body = WhirlBlockUtil::nwBlock();
@@ -2491,8 +2536,10 @@ WN *WhirlStmtBuilder::ConvertCXXForRangeStmt(const CXXForRangeStmt *stmt) {
     if (wn)
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), wn);
   } else {
+    Statement_part part(*this);
     emit(stmt->getLoopVarStmt());
     emit(body_stmt);
+    part.Finish();
   }
 
   // pop loop info and append continue label
@@ -2501,7 +2548,9 @@ WN *WhirlStmtBuilder::ConvertCXXForRangeStmt(const CXXForRangeStmt *stmt) {
     Append_label(cont_label, SetSrcPos(getEndLocation(body_stmt)));
 
   // here is a break
+  Statement_part inc_part(*this);
   emit(stmt->getInc());
+  inc_part.Finish();
   WhirlBlockUtil::popCurrentBlock(); // pop body
 
   // create loop and append break label
@@ -3133,8 +3182,8 @@ WN *WhirlStmtBuilder::ConvertLoopStmt(const _T *stmt) {
 
   // handle body
   const Stmt *body_stmt = stmt->getBody();
-  const size_t body_cleanup_depth = dtor_for_copy_ctor_stack.size();
   WN *body_block = WhirlBlockUtil::nwBlock();
+  Statement_part body_part(*this);
   if (body_stmt) {
     WN *body_wn;
     if (cond_var) {
@@ -3168,7 +3217,7 @@ WN *WhirlStmtBuilder::ConvertLoopStmt(const _T *stmt) {
   }
 
   // An unbraced body is still a full expression on each iteration.
-  pop_dtor_for_copy_ctor_stack(body_block, QualType(), body_cleanup_depth);
+  body_part.Finish();
 
   // handle inc for for-loop
   WN *inc_block = NULL;
@@ -3176,17 +3225,17 @@ WN *WhirlStmtBuilder::ConvertLoopStmt(const _T *stmt) {
     const ForStmt *for_stmt = cast<ForStmt>(stmt);
     if (for_stmt->getInc() && !cond_var) {
       inc_block = WhirlBlockUtil::nwBlock();
-      const size_t inc_cleanup_depth = dtor_for_copy_ctor_stack.size();
+      Statement_part inc_part(*this);
       WN *inc_wn = ConvertStmt(for_stmt->getInc());
-      WhirlBlockUtil::popCurrentBlock();
       if (inc_wn) {
         Is_True(!OPERATOR_is_expression(WN_operator(inc_wn)),
                 ("bad inc wn"));
         SRCPOS spos = SetSrcPos(getLocation(for_stmt->getInc()));
         WN_Set_Linenum(inc_block, spos);
-        WN_INSERT_BlockLast(inc_block, inc_wn);
+        WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), inc_wn);
       }
-      pop_dtor_for_copy_ctor_stack(inc_block, QualType(), inc_cleanup_depth);
+      inc_part.Finish();
+      WhirlBlockUtil::popCurrentBlock();
     }
   }
 
@@ -3293,7 +3342,7 @@ WN *WhirlStmtBuilder::ConvertGotoStmt(const GotoStmt *stmt) {
 
 // handle condition variable with Init_var_decl()
 void WhirlStmtBuilder::HandleConditionVar(const Decl *decl) {
-  const size_t depth = dtor_for_copy_ctor_stack.size();
+  Statement_part part(*this);
   _builder->DeclBuilder().ConvertDecl(decl);
   if (isa<VarDecl>(decl)) {
     WN *ret = NULL;
@@ -3303,7 +3352,7 @@ void WhirlStmtBuilder::HandleConditionVar(const Decl *decl) {
     if (ret != NULL)
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), ret);
   }
-  pop_dtor_for_copy_ctor_stack(WhirlBlockUtil::getCurrentBlock(), QualType(), depth);
+  part.Finish();
 }
 
 // Convert STMTS as if they were in braces.  WHOLE, when it is one of them, is
@@ -3326,12 +3375,12 @@ WN *WhirlStmtBuilder::Convert_in_scope(llvm::ArrayRef<const Stmt *> stmts,
 // Convert a condition and destroy its temporaries before the result is used.
 // The statements that it needs go to the current block.
 WN *WhirlStmtBuilder::Convert_condition(const Expr *cond) {
-  const size_t depth = dtor_for_copy_ctor_stack.size();
+  Statement_part part(*this);
   WhirlExprBuilder expr_bldr(_builder);
   WN *wn = expr_bldr.ConvertToNode(cond);
   Is_True(wn != NULL, ("condition can not be NULL!"));
   wn = Handle_cond_wn(wn);
-  if (dtor_for_copy_ctor_stack.size() > depth) {
+  if (part.Has_temporaries()) {
     TY_IDX ty = MTYPE_To_TY(MTYPE_I4);
     ST *value = Gen_Temp_Symbol(ty, "_condition");
     if (WN_rtype(wn) != MTYPE_I4 && WN_rtype(wn) != MTYPE_U4)
@@ -3339,10 +3388,9 @@ WN *WhirlStmtBuilder::Convert_condition(const Expr *cond) {
     WN *stid = WN_Stid(MTYPE_I4, 0, value, ty, wn);
     WN_Set_Linenum(stid, GetSrcPos());
     WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
-    Mark_temporaries_constructed(stid);
-    pop_dtor_for_copy_ctor_stack(WhirlBlockUtil::getCurrentBlock(), QualType(), depth);
     wn = WN_Ldid(MTYPE_I4, 0, value, ty);
   }
+  part.Finish();
   return wn;
 }
 
@@ -3384,27 +3432,28 @@ WN *WhirlStmtBuilder::ConvertIfStmt(const IfStmt *stmt) {
   }
   WN *cond_wn = Convert_condition(stmt->getCond());
 
-  const size_t cleanup_depth = dtor_for_copy_ctor_stack.size();
   WN *then_block = WhirlBlockUtil::nwBlock();
+  Statement_part then_part(*this);
   if (stmt->getThen()) {
     WN *then_stmt = ConvertStmt(stmt->getThen());
     if (then_stmt) {
-      WN_INSERT_BlockLast(then_block, then_stmt);
+      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), then_stmt);
       WN_Set_Linenum(then_block, SetSrcPos(getLocation(stmt->getThen()))); 
     }
   }
-  pop_dtor_for_copy_ctor_stack(then_block, QualType(), cleanup_depth);
+  then_part.Finish();
   WhirlBlockUtil::popCurrentBlock();
   WN *else_block = WhirlBlockUtil::nwBlock();
+  Statement_part else_part(*this);
   if (stmt->getElse()) {
     WN *else_stmt = ConvertStmt(stmt->getElse());
     if (else_stmt) {
-      WN_INSERT_BlockLast(else_block, else_stmt);
+      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), else_stmt);
       WN_Set_Linenum(else_block, SetSrcPos(getLocation(stmt->getElse())));
     }
   }
+  else_part.Finish();
   WhirlBlockUtil::popCurrentBlock();
-  pop_dtor_for_copy_ctor_stack(else_block, QualType(), cleanup_depth);
   if_stmt = WN_CreateIf(cond_wn, then_block, else_block);
   WN_Set_Linenum(if_stmt, SetSrcPos(getLocation(stmt)));
   return if_stmt;
@@ -3640,7 +3689,7 @@ WN *WhirlStmtBuilder::ConvertSwitchStmt(const SwitchStmt *stmt) {
 
   // handle conditioon
   const Expr *cond = stmt->getCond();
-  const size_t cond_cleanup_depth = dtor_for_copy_ctor_stack.size();
+  Statement_part cond_part(*this);
   WhirlExprBuilder expr_bldr(_builder);
   WN* cond_wn = expr_bldr.ConvertToNode(cond);
   Is_True(cond_wn != NULL, ("Child 0 of IF can not be NULL!"));
@@ -3662,10 +3711,8 @@ WN *WhirlStmtBuilder::ConvertSwitchStmt(const SwitchStmt *stmt) {
     WN_Set_Linenum(stid, GetSrcPos());
     WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
     cond_wn = WN_Ldid(index_mtype, 0, save_expr_st, index_ty);
-    Mark_temporaries_constructed(stid);
   }
-  pop_dtor_for_copy_ctor_stack(WhirlBlockUtil::getCurrentBlock(), QualType(),
-                               cond_cleanup_depth);
+  cond_part.Finish();
   if (++switch_info_i == switch_info_max) {
     switch_info_max   = ENLARGE(switch_info_max);
     switch_info_stack = (SWITCH_INFO *) realloc (switch_info_stack,

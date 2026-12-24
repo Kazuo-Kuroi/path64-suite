@@ -87,6 +87,11 @@ public:
   PU_Info *EmitDtorPtr(clang::QualType type, ST_IDX var_st, ST_IDX &st_idx);
 
   PU_Info *EmitThunkFunction(const clang::ThunkInfo &ti, ST_IDX st_idx);
+
+  // the body of the function a captureless lambda converts to
+  void EmitLambdaInvoker(const clang::CXXMethodDecl *invoker, WN *body,
+                         const std::vector<std::pair<WN *, TY_IDX> > &args,
+                         SRCPOS srcpos);
 };
 
 } // namespace wgen

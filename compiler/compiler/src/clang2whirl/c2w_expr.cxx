@@ -1358,11 +1358,14 @@ WhirlExprBuilder::ConvertBinaryOperator(const BinaryOperator *expr, BOOL retv) {
 
   BOOL lhs_retv = opcode == clang::BO_Comma ? FALSE : TRUE;
   const bool short_circuit = opcode == clang::BO_LAnd || opcode == clang::BO_LOr;
-  WN *lhs_block = short_circuit ? WhirlBlockUtil::nwBlock() : NULL;
+  // The left operand always runs, but its temporaries are made inside the
+  // expression: only their flags tell the EH cleanup which of them exist.
+  ConditionalArm *lhs_arm = short_circuit ? new ConditionalArm(spos) : NULL;
   WN *lhs = ConvertToNode(lhs_expr, Result::nwNone(), lhs_retv);
   lhs = Get_real_wn(lhs, lhs_expr, lhs_ty);
   if (short_circuit) {
-    WhirlBlockUtil::popCurrentBlock();
+    WN *lhs_block = lhs_arm->Finish();
+    delete lhs_arm;
     if (WN_first(lhs_block))
       lhs = WGEN_CreateComma(WN_rtype(lhs), lhs_block, lhs);
     else
@@ -6707,6 +6710,7 @@ WhirlExprBuilder::ConvertStmtExpr(const StmtExpr *expr) {
   TRACE_FUNC();
   const CompoundStmt *stmt = expr->getSubStmt();
   QualType qtype = expr->getType();
+  Statement_expression_part part;
 
   if (qtype->isVoidType()) {
     WhirlStmtBuilder stmt_bldr(_builder);
