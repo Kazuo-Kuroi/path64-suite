@@ -58,6 +58,13 @@ private:
   bool _defer_constructor_regions;
 
 public:
+  // Path64: the destruction of the class objects in an array at ADDRESS, last one
+  // first; NULL if there are none.  For
+  // UNWINDING the calls get no EH region of their own.
+  // The destruction of an object of any class or array type while unwinding.
+  WN    *CleanupObject(clang::QualType type, WN *address, SRCPOS spos);
+  WN    *DestroyArray(clang::QualType array, WN *address, bool unwinding, SRCPOS spos);
+
   WN *Gen_wide_case_test(clang::QualType type, WN *index, const clang::CaseStmt *entry);
 
   // build builtin table for intrinsics which is mapped to whirl intrinsic
@@ -81,15 +88,19 @@ private:
 
   Result EmitArrayInitialization(const clang::InitListExpr *expr, Result dest, UINT current_offset = 0);
 
-  void EmitNewArrayInitializer(const clang::Expr *init, ST *next, SRCPOS spos);
+  void EmitNewArrayInitializer(const clang::Expr *init, ST *next, SRCPOS spos,
+                        bool each_element = false);
   void EmitNewArrayFill(const clang::Expr *init, WN *count, ST *next, SRCPOS spos);
-  void EmitNewArrayList(const clang::InitListExpr *list, WN *count, ST *next, SRCPOS spos);
+  void EmitNewArrayList(const clang::InitListExpr *list, WN *count, ST *next, SRCPOS spos,
+                        bool each_element = false);
   void EmitNullDataMembers(WN *block, clang::QualType type, WN *address,
                            bool complete, SRCPOS spos);
   void EmitNullDataMemberArray(WN *block, clang::QualType element, WN *address,
                                WN *count, SRCPOS spos);
   void EmitNewZeroInitialization(clang::QualType element, WN *address,
                                   TY_IDX ptr_ty, WN *bytes, WN *count, SRCPOS spos);
+  WN *ArrayCleanupCall(clang::QualType element, WN *first, WN *count, SRCPOS spos);
+  void EmitClassArray(const clang::Expr *init, WN *address, SRCPOS spos);
   WN *NewClassArrayCleanup(const clang::CXXNewExpr *expr, clang::QualType element,
                           ST *array, ST *next, WN *allocation, INT64 cookie, SRCPOS spos);
   WN *NewDeallocationCall(const clang::CXXNewExpr *expr, ST *object,

@@ -815,22 +815,23 @@ WhirlDeclBuilder::ConvertConstantObject(QualType type, const APValue *value) {
 }
 
 ST_IDX
-WhirlDeclBuilder::GetStaticArrayDtor(const VarDecl *decl) {
-  auto &symbol = _static_array_dtors[decl->getCanonicalDecl()];
-  if (!symbol) symbol = ReserveDtorWrapperSymbol(_builder->GetSrcPos());
-  return symbol;
+WhirlDeclBuilder::GetStaticDtor(QualType type, ST_IDX object) {
+  auto &entry = _static_dtors[object];
+  entry.first = type;
+  if (!entry.second) entry.second = ReserveDtorWrapperSymbol(_builder->GetSrcPos());
+  return entry.second;
 }
 
 void
-WhirlDeclBuilder::EmitStaticArrayDtors() {
+WhirlDeclBuilder::EmitStaticDtors() {
   const TranslationUnitDecl *unit = _builder->Context()->getTranslationUnitDecl();
-  while (!_static_array_dtors.empty()) {
-    const auto entry = *_static_array_dtors.begin();
-    _static_array_dtors.erase(_static_array_dtors.begin());
+  while (!_static_dtors.empty()) {
+    const auto entry = *_static_dtors.begin();
+    _static_dtors.erase(_static_dtors.begin());
     ScopeHelper<const TranslationUnitDecl*> scope(_builder->Scope(),unit);
     WhirlFuncBuilder function(_builder);
-    ST_IDX symbol = entry.second;
-    function.EmitDtorPtr(entry.first,symbol);
+    ST_IDX symbol = entry.second.second;
+    function.EmitDtorPtr(entry.second.first,entry.first,symbol);
   }
 }
 
@@ -2279,9 +2280,7 @@ WhirlDeclBuilder::EmitGlobalInitializer() {
         }
         const MaterializeTemporaryExpr *mte =
           dyn_cast<MaterializeTemporaryExpr>(init);
-        const CXXRecordDecl *trec =
-          mte ? mte->getType()->getAsCXXRecordDecl() : NULL;
-        if (trec && !trec->hasTrivialDestructor()) {
+        if (mte && mte->getType().isDestructedType() == QualType::DK_cxx_destructor) {
           static int gtemp_index;
           TY_IDX tty = _builder->TB().ConvertType(mte->getType());
           ST *tmp_st = New_ST(GLOBAL_SYMTAB);

@@ -235,7 +235,8 @@ WhirlExprBuilder::ConvertArrayInitLoopExpr(const ArrayInitLoopExpr *expr, Result
     Is_True(ctor_expr->getConstructionKind() == CXXConstructExpr::CK_Complete,
             ("not C1?"));
     Is_True(ctor_expr->getNumArgs() == 1, ("more than 1 arg?"));
-    array_expr = ctor_expr->getArg(0);
+    // (a captured array is not const, the constructor's argument is)
+    array_expr = ctor_expr->getArg(0)->IgnoreParenImpCasts();
   }
   else {
     Is_True(isa<ImplicitCastExpr>(sub_expr) &&
@@ -307,6 +308,31 @@ WhirlExprBuilder::ConvertArrayInitLoopExpr(const ArrayInitLoopExpr *expr, Result
                                          WN_Ldid(Pointer_Mtype, WN_offset(parm_src),
                                                  WN_st(parm_src), ptr_ty),
                                          ptr_ty);
+  if (emit_exceptions && ctor_decl->getParent()->hasNonTrivialDestructor() &&
+      !_builder->DeclBuilder().Call_nothrow(ctor_decl)) {
+    // destroy the elements already copied when one throws
+    const TYPE_ID count_type = _builder->TB().GetUIntPtrMType();
+    ST *first = Create_tmp_sym(ptr_ty, ".array.first", spos);
+    ST *next = Create_tmp_sym(ptr_ty, ".array.next", spos);
+    WN *save = WN_Stid(Pointer_Mtype, 0, first, ptr_ty,
+      WN_Ldid(Pointer_Mtype, WN_offset(parm_dst), WN_st(parm_dst), ptr_ty));
+    WN_Set_Linenum(save, spos);
+    WN_INSERT_BlockLast(blk, save);
+    WN *bytes = WN_Sub(count_type, WN_Ldid(Pointer_Mtype, 0, next, ptr_ty),
+                       WN_Ldid(Pointer_Mtype, 0, first, ptr_ty));
+    WN *done = WN_Div(count_type, bytes, WN_Intconst(count_type, TY_size(ele_ty)));
+    WN *cleanup = ArrayCleanupCall(_builder->Context()->getRecordType(ctor_decl->getParent()),
+                                   WN_Ldid(Pointer_Mtype, 0, first, ptr_ty), done, spos);
+    ExpressionCleanupScope cleanup_scope(ST_st_idx(next), cleanup);
+    WhirlStmtBuilder stmt_builder(_builder);
+    WN *part = WN_CreateBlock();
+    save = WN_Stid(Pointer_Mtype, 0, next, ptr_ty,
+      WN_Ldid(Pointer_Mtype, WN_offset(parm_dst), WN_st(parm_dst), ptr_ty));
+    WN_Set_Linenum(save, spos);
+    WN_INSERT_BlockLast(part, save);
+    WN_INSERT_BlockLast(part, stmt_builder.Setup_eh_region(ctor_call, spos, false));
+    ctor_call = part;
+  }
   WN *bound = WN_Intconst(elem > INT_MAX ? MTYPE_I8 : MTYPE_I4, elem);
   WN *parm[2] = { parm_dst, parm_src };
   WN *loop = ConvertConstantArray(ele_ty, bound, ctor_call, parm, 2);
@@ -509,6 +535,37 @@ WhirlExprBuilder::ConvertArraySubscriptExpr(const ArraySubscriptExpr *expr) {
   return r;
 }
 
+// One arm of a conditional expression: a block for its statements.  Its
+// temporaries are destroyed only if the arm was entered.
+class ConditionalArm {
+  WN *_before, *_init, *_enter, *_block;
+  size_t _temporaries;
+public:
+  ConditionalArm(SRCPOS spos) : _before(WhirlBlockUtil::getCurrentBlock()),
+                                _temporaries(Temporary_cleanup_depth()) {
+    const TY_IDX int_ty = MTYPE_To_TY(MTYPE_I4);
+    ST *reached = Create_tmp_sym(int_ty, ".arm.reached", spos);
+    _init = WN_Stid(MTYPE_I4, 0, reached, int_ty, WN_Intconst(MTYPE_I4, 0));
+    WN_Set_Linenum(_init, spos);
+    WN_INSERT_BlockLast(_before, _init);
+    Push_conditional_temporary_guard(ST_st_idx(reached));
+    _block = WhirlBlockUtil::nwBlock();
+    _enter = WN_Stid(MTYPE_I4, 0, reached, int_ty, WN_Intconst(MTYPE_I4, 1));
+    WN_Set_Linenum(_enter, spos);
+    WN_INSERT_BlockLast(_block, _enter);
+  }
+  // Leave the arm.  Most have no temporaries and need no guard.
+  WN *Finish() {
+    WhirlBlockUtil::popCurrentBlock();
+    Pop_conditional_temporary_guard();
+    if (Temporary_cleanup_depth() == _temporaries) {
+      WN_DELETE_FromBlock(_before, _init);
+      WN_DELETE_FromBlock(_block, _enter);
+    }
+    return _block;
+  }
+};
+
 Result
 WhirlExprBuilder::ConvertBinaryConditionalOperator(const BinaryConditionalOperator *expr) {
   TRACE_FUNC();
@@ -537,8 +594,12 @@ WhirlExprBuilder::ConvertBinaryConditionalOperator(const BinaryConditionalOperat
   else
     true_wn = ConvertToNode(true_expr);
 
+  // evaluated only when the condition is false
+  ConditionalArm false_arm(GetSrcPos());
   false_wn = ConvertToNode(false_expr);
-
+  WN *false_blk = false_arm.Finish();
+  if (WN_first(false_blk) && OPERATOR_is_expression(WN_operator(false_wn)))
+    false_wn = WGEN_CreateComma(Mtype_comparison(TY_mtype(ty)), false_blk, false_wn);
 
   // handle cond wn
   cond = Handle_cond_wn(cond);
@@ -2348,15 +2409,24 @@ WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Re
     WN *branches[2];
     const Expr *values[2] = { true_expr, false_expr };
     for (unsigned i = 0; i < 2; ++i) {
-      branches[i] = WhirlBlockUtil::nwBlock();
-      WN *value = ConvertToNode(values[i], dest);
+      ConditionalArm arm(GetSrcPos());
+      branches[i] = WhirlBlockUtil::getCurrentBlock();
+      Result object = ConvertExpr(values[i], dest);
+      WN *value = NULL;
+      // (the destination itself comes back for an object built in place)
+      if (object.isNode() && !(dest.isNode() && object.Node() == dest.Node()) &&
+          OPERATOR_is_stmt(WN_operator(object.Node())))
+        WN_INSERT_BlockLast(branches[i], object.Node());
+      else if (!object.isNone() && !(object == dest) &&
+               !(dest.isNode() && object.isNode() && object.Node() == dest.Node()))
+        value = object.GetRValue();
       if (value) {
         WN *store = WN_Istore(TY_mtype(true_ty), 0, Make_Pointer_Type(true_ty),
                               dest.GetLValue(), value);
         WN_Set_Linenum(store, GetSrcPos());
         WN_INSERT_BlockLast(branches[i], store);
       }
-      WhirlBlockUtil::popCurrentBlock();
+      arm.Finish();
     }
     WN *selection = WN_CreateIf(cond, branches[0], branches[1]);
     WN_Set_Linenum(selection, GetSrcPos());
@@ -2365,16 +2435,16 @@ WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Re
   }
 
   // convert true expr
-  WN *true_blk = WhirlBlockUtil::nwBlock();
+  ConditionalArm true_arm(GetSrcPos());
   WN *true_wn = ConvertToNode(true_expr);
   true_wn = Get_real_wn(true_wn, true_expr, true_ty);
-  WhirlBlockUtil::popCurrentBlock();  // pop true_blk
+  WN *true_blk = true_arm.Finish();
 
   // convert false expr
-  WN *false_blk = WhirlBlockUtil::nwBlock();
+  ConditionalArm false_arm(GetSrcPos());
   WN *false_wn = ConvertToNode(false_expr);
   false_wn = Get_real_wn(false_wn, false_expr, false_ty);
-  WhirlBlockUtil::popCurrentBlock();  // pop false_blk
+  WN *false_blk = false_arm.Finish();
 
   // convert type
   TY_IDX ty = _builder->TB().ConvertType(expr->getType());
@@ -2407,6 +2477,25 @@ WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Re
     }
   }
 
+  // a void arm can have both statements and an expression
+  if (TY_mtype(ty) == MTYPE_V) {
+    if (true_wn && WN_first(true_blk)) {
+      if (OPERATOR_is_expression(WN_operator(true_wn))) {
+        true_wn = WN_CreateEval(true_wn);
+        WN_Set_Linenum(true_wn, SetSrcPos(getEndLocation(true_expr)));
+      }
+      WN_INSERT_BlockLast(true_blk, true_wn);
+      true_wn = NULL;
+    }
+    if (false_wn && WN_first(false_blk)) {
+      if (OPERATOR_is_expression(WN_operator(false_wn))) {
+        false_wn = WN_CreateEval(false_wn);
+        WN_Set_Linenum(false_wn, SetSrcPos(getEndLocation(false_expr)));
+      }
+      WN_INSERT_BlockLast(false_blk, false_wn);
+      false_wn = NULL;
+    }
+  }
   true_wn = true_wn ? true_wn : true_blk;
   false_wn = false_wn ? false_wn : false_blk;
 
@@ -2493,8 +2582,8 @@ WhirlExprBuilder::ConvertCXXBindTemporaryExpr(const CXXBindTemporaryExpr *expr, 
 
   if (need_push_st_to_stack) {
     Push_dtor_for_copy_ctor(expr->getType(), dest.Sym());
-    Note_temporary_construction(dest.Sym(), ret.isNode() ? ret.Node()
-                                : WN_last(WhirlBlockUtil::getCurrentBlock()));
+    if (!ret.isNode())
+      Note_temporary_construction(dest.Sym(), WN_last(WhirlBlockUtil::getCurrentBlock()));
   }
 
   if (ret.isNone() || ret.isSym()) {
@@ -2526,6 +2615,7 @@ WhirlExprBuilder::ConvertCXXBindTemporaryExpr(const CXXBindTemporaryExpr *expr, 
     // insert into current block
     WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), tmp_wn);
     WN_Set_Linenum(tmp_wn, GetSrcPos());
+    if (need_push_st_to_stack) Note_temporary_construction(dest.Sym(), tmp_wn);
     if (need_push_st_to_stack) Mark_conditional_temporary_constructed(dest.Sym());
     return dest;
   }
@@ -2721,12 +2811,16 @@ void WhirlExprBuilder::EmitNewZeroInitialization(QualType element, WN *address,
 
 // NEXT always points one past the completed elements, including when an
 // initializer throws halfway through a multidimensional row.
-void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPOS spos) {
+// The temporaries of an initializer list live to the end of the full
+// expression, those of EACH_ELEMENT in a loop as long as its iteration.
+void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPOS spos,
+                                              bool each_element) {
   ASTContext &context = *_builder->Context();
   if (const ConstantArrayType *row = context.getAsConstantArrayType(init->getType())) {
     if (const InitListExpr *list = dyn_cast<InitListExpr>(init)) {
       const TYPE_ID count_type = _builder->TB().GetUIntPtrMType();
-      EmitNewArrayList(list, WN_Intconst(count_type, row->getSize().getZExtValue()), next, spos);
+      EmitNewArrayList(list, WN_Intconst(count_type, row->getSize().getZExtValue()), next, spos,
+                       each_element);
       return;
     }
   }
@@ -2739,6 +2833,7 @@ void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPO
                                    : init->getType();
   const INT64 stride = context.getTypeSizeInChars(type).getQuantity();
   const size_t depth = Temporary_cleanup_depth();
+  EH_part eh_part;
   WN *part = WhirlBlockUtil::nwBlock();
   TY_IDX ty = _builder->TB().ConvertType(type);
   TY_IDX ptr_ty = Make_Pointer_Type(ty);
@@ -2774,23 +2869,24 @@ void WhirlExprBuilder::EmitNewArrayInitializer(const Expr *init, ST *next, SRCPO
   WN *save = WN_Stid(Pointer_Mtype, 0, next, ST_type(next), advance);
   WN_Set_Linenum(save, spos);
   WN_INSERT_BlockLast(block, save);
-  stmt_builder.pop_dtor_for_copy_ctor_stack(block, QualType(), depth);
+  if (each_element)
+    stmt_builder.pop_dtor_for_copy_ctor_stack(block, QualType(), depth);
 }
 
 void WhirlExprBuilder::EmitNewArrayFill(const Expr *init, WN *count, ST *next,
                                        SRCPOS spos) {
   WN *body = WhirlBlockUtil::nwBlock();
-  EmitNewArrayInitializer(init, next, spos);
+  EmitNewArrayInitializer(init, next, spos, true);
   WhirlBlockUtil::popCurrentBlock();
   WN *loop = ConvertConstantArray(TY_pointed(ST_type(next)), count, body, NULL, 0);
   WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), loop);
 }
 
 void WhirlExprBuilder::EmitNewArrayList(const InitListExpr *list, WN *count, ST *next,
-                                       SRCPOS spos) {
+                                       SRCPOS spos, bool each_element) {
   const unsigned explicit_count = list->getNumInits();
   for (unsigned i = 0; i < explicit_count; ++i)
-    EmitNewArrayInitializer(list->getInit(i), next, spos);
+    EmitNewArrayInitializer(list->getInit(i), next, spos, each_element);
   if (const Expr *filler = list->getArrayFiller()) {
     const TYPE_ID count_type = WN_rtype(count);
     WN *remaining = WN_Sub(count_type, count, WN_Intconst(count_type, explicit_count));
@@ -2835,6 +2931,128 @@ WN *WhirlExprBuilder::NewDeallocationCall(const CXXNewExpr *expr, ST *array,
   return call;
 }
 
+// Destroy COUNT objects during unwinding, the last one first.  Let the ABI
+// helper terminate if a destructor throws.
+WN *WhirlExprBuilder::ArrayCleanupCall(QualType element, WN *first, WN *count, SRCPOS spos) {
+  static ST *vec_cleanup = Create_function("__cxa_vec_cleanup", MTYPE_To_TY(MTYPE_V), TY_IDX_ZERO);
+  const TYPE_ID count_type = _builder->TB().GetUIntPtrMType();
+  const TY_IDX count_ty = MTYPE_To_TY(count_type);
+  const INT64 stride = _builder->Context()->getTypeSizeInChars(element).getQuantity();
+  const CXXRecordDecl *record = element->getAsCXXRecordDecl();
+  ST *destructor = ST_ptr(_builder->Get_func_st(GlobalDecl(record->getDestructor(), Dtor_Complete)));
+  Set_ST_addr_saved(destructor);
+  TY_IDX dtor_ptr_ty = Make_Pointer_Type(ST_type(destructor));
+  TY_IDX ptr_ty = Make_Pointer_Type(_builder->TB().ConvertType(element));
+  WN *destroy = WN_Create(OPR_CALL, MTYPE_V, MTYPE_V, 4);
+  WN_st_idx(destroy) = ST_st_idx(vec_cleanup);
+  WN_Set_Call_Default_Flags(destroy);
+  WN_Set_Linenum(destroy, spos);
+  WN_kid(destroy, 0) = WGEN_CreateParm(Pointer_Mtype, first, ptr_ty);
+  WN_kid(destroy, 1) = WGEN_CreateParm(count_type, count, count_ty);
+  WN_kid(destroy, 2) = WGEN_CreateParm(count_type, WN_Intconst(count_type, stride), count_ty);
+  WN_kid(destroy, 3) = WGEN_CreateParm(Pointer_Mtype,
+                                      WN_Lda(Pointer_Mtype, 0, destructor), dtor_ptr_ty);
+  return destroy;
+}
+
+WN *WhirlExprBuilder::CleanupObject(QualType type, WN *address, SRCPOS spos) {
+  if (type->isArrayType())
+    return DestroyArray(type, address, true, spos);
+  const CXXRecordDecl *record = type->getAsCXXRecordDecl();
+  if (!record || !record->hasNonTrivialDestructor() || !record->getDestructor())
+    return NULL;
+  WN *call = WN_Create(OPR_CALL, MTYPE_V, MTYPE_V, 1);
+  WN_st_idx(call) = _builder->Get_func_st(GlobalDecl(record->getDestructor(), Dtor_Complete));
+  WN_Set_Call_Default_Flags(call);
+  WN_Set_Linenum(call, spos);
+  WN_kid0(call) = WGEN_CreateParm(Pointer_Mtype, address,
+                                 Make_Pointer_Type(_builder->TB().ConvertType(type)));
+  return call;
+}
+
+// The destruction of an array of class objects at ADDRESS; NULL if there is
+// nothing to do.
+WN *WhirlExprBuilder::DestroyArray(QualType array, WN *address, bool unwinding, SRCPOS spos) {
+  ASTContext &context = *_builder->Context();
+  const ConstantArrayType *cat = context.getAsConstantArrayType(array);
+  const QualType element = context.getBaseElementType(array);
+  const CXXRecordDecl *record = element->getAsCXXRecordDecl();
+  if (!cat || !record || !record->hasNonTrivialDestructor() || !record->getDestructor())
+    return NULL;
+  const TYPE_ID count_type = _builder->TB().GetUIntPtrMType();
+  const UINT64 elements = context.getConstantArrayElementCount(cat);
+  if (elements == 0)
+    return NULL;
+  if (unwinding)
+    return ArrayCleanupCall(element, address, WN_Intconst(count_type, elements), spos);
+
+  const INT64 stride = context.getTypeSizeInChars(element).getQuantity();
+  // The library destroys the other elements when a destructor throws.
+  if (emit_exceptions && !_builder->DeclBuilder().Call_nothrow(record->getDestructor())) {
+    static ST *vec_dtor = Create_function("__cxa_vec_dtor", MTYPE_To_TY(MTYPE_V), TY_IDX_ZERO);
+    WN *call = ArrayCleanupCall(element, address, WN_Intconst(count_type, elements), spos);
+    WN_st_idx(call) = ST_st_idx(vec_dtor);
+    return WhirlStmtBuilder(_builder).Setup_eh_region(call, spos, false, true);
+  }
+  TY_IDX obj_ty = _builder->TB().ConvertType(element);
+  TY_IDX ptr_ty = Make_Pointer_Type(obj_ty);
+  WN *block = WN_CreateBlock();
+  WN *iter = WGEN_StidTemp(ptr_ty, WN_Add(Pointer_Mtype, address,
+                                         WN_Intconst(Pointer_Mtype, stride * elements)),
+                           ".da.iter");
+  WN_Set_Linenum(iter, spos);
+  WN_INSERT_BlockLast(block, iter);
+  ST_IDX st_idx = _builder->Get_func_st(GlobalDecl(record->getDestructor(), Dtor_Complete));
+  WN *call = WN_Create(OPR_CALL, MTYPE_V, MTYPE_V, 1);
+  WN_st_idx(call) = st_idx;
+  WN_Set_Call_Default_Flags(call);
+  WN_Set_Linenum(call, spos);
+  WN_kid0(call) = WGEN_CreateParm(Pointer_Mtype,
+    WN_Ldid(Pointer_Mtype, WN_offset(iter), WN_st(iter), ptr_ty), ptr_ty);
+  WhirlStmtBuilder stmt_builder(_builder);
+  if (emit_exceptions)
+    call = stmt_builder.Setup_eh_region(call, spos, false, true);
+  WN *parm[1] = { iter };
+  WN_INSERT_BlockLast(block, ConvertConstantArray(obj_ty, WN_Intconst(count_type, elements),
+                                                 call, parm, 1, -stride));
+  return block;
+}
+
+// Construct an array of class objects at ADDRESS from INIT, a constructor
+// call for every element or an initializer list.  When an element throws,
+// the finished ones are destroyed.
+void WhirlExprBuilder::EmitClassArray(const Expr *init, WN *address, SRCPOS spos) {
+  ASTContext &context = *_builder->Context();
+  const ConstantArrayType *cat = context.getAsConstantArrayType(init->getType());
+  const QualType element = context.getBaseElementType(init->getType());
+  const TYPE_ID count_type = _builder->TB().GetUIntPtrMType();
+  TY_IDX ptr_ty = Make_Pointer_Type(_builder->TB().ConvertType(element));
+  WN *block = WhirlBlockUtil::getCurrentBlock();
+  ST *first = Create_tmp_sym(ptr_ty, ".array.first", spos);
+  ST *next = Create_tmp_sym(ptr_ty, ".array.next", spos);
+  WN *save = WN_Stid(Pointer_Mtype, 0, first, ptr_ty, address);
+  WN_Set_Linenum(save, spos);
+  WN_INSERT_BlockLast(block, save);
+  save = WN_Stid(Pointer_Mtype, 0, next, ptr_ty, WN_Ldid(Pointer_Mtype, 0, first, ptr_ty));
+  WN_Set_Linenum(save, spos);
+  WN_INSERT_BlockLast(block, save);
+
+  WN *cleanup = NULL;
+  if (emit_exceptions && element->getAsCXXRecordDecl()->hasNonTrivialDestructor()) {
+    WN *bytes = WN_Sub(count_type, WN_Ldid(Pointer_Mtype, 0, next, ptr_ty),
+                       WN_Ldid(Pointer_Mtype, 0, first, ptr_ty));
+    WN *done = WN_Div(count_type, bytes,
+      WN_Intconst(count_type, context.getTypeSizeInChars(element).getQuantity()));
+    cleanup = ArrayCleanupCall(element, WN_Ldid(Pointer_Mtype, 0, first, ptr_ty), done, spos);
+  }
+  ExpressionCleanupScope cleanup_scope(cleanup ? ST_st_idx(next) : ST_IDX_ZERO, cleanup);
+  if (const InitListExpr *list = dyn_cast<InitListExpr>(init))
+    EmitNewArrayList(list, WN_Intconst(count_type, cat->getSize().getZExtValue()), next, spos);
+  else
+    EmitNewArrayFill(init, WN_Intconst(count_type, context.getConstantArrayElementCount(cat)),
+                     next, spos);
+}
+
 WN *WhirlExprBuilder::NewClassArrayCleanup(const CXXNewExpr *expr, QualType element,
                                           ST *array, ST *next, WN *allocation,
                                           INT64 cookie, SRCPOS spos) {
@@ -2845,28 +3063,14 @@ WN *WhirlExprBuilder::NewClassArrayCleanup(const CXXNewExpr *expr, QualType elem
 
   const TY_IDX ptr_ty = ST_type(next);
   const TYPE_ID count_type = _builder->TB().GetUIntPtrMType();
-  const TY_IDX count_ty = MTYPE_To_TY(count_type);
   const INT64 stride = _builder->Context()->getTypeSizeInChars(element).getQuantity();
   WN *cleanup = WN_CreateBlock();
   if (!record->hasTrivialDestructor()) {
-    // Let the ABI helper terminate if a destructor throws during unwind.
-    static ST *vec_cleanup = Create_function("__cxa_vec_cleanup", MTYPE_To_TY(MTYPE_V), TY_IDX_ZERO);
-    ST *destructor = ST_ptr(_builder->Get_func_st(GlobalDecl(record->getDestructor(), Dtor_Complete)));
-    Set_ST_addr_saved(destructor);
-    TY_IDX dtor_ptr_ty = Make_Pointer_Type(ST_type(destructor));
     WN *first = WN_Ldid(Pointer_Mtype, 0, array, ST_type(array));
     WN *end = WN_Ldid(Pointer_Mtype, 0, next, ptr_ty);
     WN *bytes = WN_Sub(count_type, end, WN_COPY_Tree(first));
     WN *count = WN_Div(count_type, bytes, WN_Intconst(count_type, stride));
-    WN *destroy = WN_Create(OPR_CALL, MTYPE_V, MTYPE_V, 4);
-    WN_st_idx(destroy) = ST_st_idx(vec_cleanup);
-    WN_Set_Call_Default_Flags(destroy);
-    WN_Set_Linenum(destroy, spos);
-    WN_kid(destroy, 0) = WGEN_CreateParm(Pointer_Mtype, first, ptr_ty);
-    WN_kid(destroy, 1) = WGEN_CreateParm(count_type, count, count_ty);
-    WN_kid(destroy, 2) = WGEN_CreateParm(count_type, WN_Intconst(count_type, stride), count_ty);
-    WN_kid(destroy, 3) = WGEN_CreateParm(Pointer_Mtype,
-                                        WN_Lda(Pointer_Mtype, 0, destructor), dtor_ptr_ty);
+    WN *destroy = ArrayCleanupCall(element, first, count, spos);
     WN_INSERT_BlockLast(cleanup, destroy);
   }
 
@@ -3063,6 +3267,7 @@ WhirlExprBuilder::ConvertCXXNewExpr(const clang::CXXNewExpr *expr) {
     }
     WN *release = emit_exceptions
       ? NewDeallocationCall(expr, tmp_st, call_wn, 0, element_size, spos) : NULL;
+    EH_part eh_part;
     WN *part = WhirlBlockUtil::nwBlock();
     ExpressionCleanupScope cleanup_scope(release ? ST_st_idx(tmp_st) : ST_IDX_ZERO, release);
 
@@ -3229,6 +3434,17 @@ WhirlExprBuilder::ConvertCXXConstructExpr(const CXXConstructExpr *expr,
     // create tmp local st
     ST *tmp_st = Create_tmp_sym(ty_idx, "ctor.tmp", spos);
     dest = Result::nwSym(ST_st_idx(tmp_st), ty_idx);
+  }
+
+  // Each element evaluates the default arguments, and is destroyed if a later
+  // one throws.
+  if (!array_element && type->isArrayType() &&
+      context.getAsConstantArrayType(type) &&
+      context.getConstantArrayElementCount(context.getAsConstantArrayType(type)) != 0 &&
+      (expr->getNumArgs() || ctor_decl->getParent()->hasNonTrivialDestructor()) &&
+      !ctor_decl->isTrivial()) {
+    EmitClassArray(expr, dest.GetLValue(), spos);
+    return dest;
   }
 
   WN_VECTOR args;
@@ -5358,6 +5574,11 @@ WhirlExprBuilder::EmitArrayInitialization(const clang::InitListExpr *expr, Resul
     elems.reserve(num_element);
     _builder->DeclBuilder().CollectInitListItems(expr, elems);
 
+    if (record->hasNonTrivialDestructor()) {
+      EmitClassArray(expr, lda_wn, spos);
+      return Result::nwNone();
+    }
+
     // only handle non trivial initializer here
     if (isa<CXXConstructExpr>(elems[0]) &&
         _builder->DeclBuilder().GetNonTrivialInitializer(elems[0])) {
@@ -5499,6 +5720,55 @@ WhirlExprBuilder::EmitArrayInitialization(const clang::InitListExpr *expr, Resul
 }
 
 // Emit record initialization
+// The members of an aggregate that are finished while a later one is built.
+class AggregateCleanups {
+  std::vector<ExpressionCleanupScope *> _scopes;
+public:
+  void Add(ST_IDX key, WN *cleanup) {
+    _scopes.push_back(new ExpressionCleanupScope(key, cleanup));
+  }
+  ~AggregateCleanups() {
+    while (!_scopes.empty()) {
+      delete _scopes.back();
+      _scopes.pop_back();
+    }
+  }
+};
+
+// The initialization of one member: its calls get their EH regions before
+// the member itself needs a cleanup.
+class AggregateMember {
+  WhirlBuilder *_builder;
+  AggregateCleanups &_cleanups;
+  WN *_part, *_address;
+  EH_part *_eh_part;
+  bool &_defer;
+  bool _active, _saved_defer;
+  QualType _type;
+  SRCPOS _spos;
+public:
+  AggregateMember(WhirlBuilder *builder, AggregateCleanups &cleanups, bool active,
+                  bool &defer, QualType type, WN *address, SRCPOS spos)
+    : _builder(builder), _cleanups(cleanups), _part(NULL), _address(address), _eh_part(NULL), _defer(defer),
+      _active(active), _saved_defer(defer), _type(type), _spos(spos) {
+    if (!_active) return;
+    _defer = true;
+    _eh_part = new EH_part;
+    _part = WhirlBlockUtil::nwBlock();
+  }
+  ~AggregateMember() {
+    if (!_active) return;
+    _defer = _saved_defer;
+    WhirlBlockUtil::popCurrentBlock();
+    WhirlStmtBuilder(_builder).Append_eh_statements(WhirlBlockUtil::getCurrentBlock(), _part);
+    delete _eh_part;
+    if (WN *cleanup = WhirlExprBuilder(_builder).CleanupObject(_type, _address, _spos)) {
+      ST *key = Create_tmp_sym(MTYPE_To_TY(MTYPE_I4), ".member.cleanup", _spos);
+      _cleanups.Add(ST_st_idx(key), cleanup);
+    }
+  }
+};
+
 Result
 WhirlExprBuilder::EmitRecordInitialization(const clang::InitListExpr *expr, Result dest, UINT current_offset) {
   Is_True(!dest.isNone(), ("no dest for record init"));
@@ -5517,6 +5787,11 @@ WhirlExprBuilder::EmitRecordInitialization(const clang::InitListExpr *expr, Resu
   dest = Result::nwNode(dest.GetLValue(), pty);
   dest.SetRef();
   WN *targ_wn = dest.GetLValue();
+
+  // Unwinding out of a later initializer destroys the finished members.
+  AggregateCleanups finished;
+  const bool protect = emit_exceptions && !record->isUnion() && expr->getNumInits() > 1 &&
+                       expr->getType().isDestructedType() == QualType::DK_cxx_destructor;
 
   for (RecordDecl::field_iterator field = record->field_begin(),
        fieldEnd = record->field_end();
@@ -5545,6 +5820,9 @@ WhirlExprBuilder::EmitRecordInitialization(const clang::InitListExpr *expr, Resu
     }
 
     const Expr *init = expr->getInit(elem_num++);
+    AggregateMember member(_builder, finished, protect, _defer_constructor_regions, field->getType(),
+      protect ? WN_Add(Pointer_Mtype, WN_COPY_Tree(targ_wn),
+                       WN_Intconst(Pointer_Mtype, FLD_ofst(fld))) : NULL, spos);
     BOOL is_bit_field = field->isBitField();
     if (Is_wide_bitfield(fld)) {
       const TY_IDX type = FLD_type(fld);
@@ -5609,7 +5887,9 @@ WhirlExprBuilder::EmitRecordInitialization(const clang::InitListExpr *expr, Resu
        fld = FLD_next(fld);
        continue;
      } else {
-       Result ret = ConvertExpr(init, dest);
+       // a reference member gets the address of a temporary of its own
+       Result ret = ConvertExpr(init, field->getType()->isReferenceType() ? Result::nwNone()
+                                                                          : dest);
        INT size = TY_size(fld_ty);
        if (ret.isNone() || ret == dest) {
          emitted_bytes += size;
@@ -5890,10 +6170,8 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
     tmp_dest = Result::nwSym(ST_st_idx(tmp_st), ty);
     // Register only after construction; a throwing constructor must not
     // destroy its own incomplete result object.
-    if (!pre_st && expr->getType()->isRecordType()) {
-      const CXXRecordDecl *record_decl = expr->getType()->getAsCXXRecordDecl();
-      needs_cleanup = record_decl && !record_decl->hasTrivialDestructor();
-    }
+    if (!pre_st)
+      needs_cleanup = expr->getType().isDestructedType() == QualType::DK_cxx_destructor;
   }
 
   if (expr->getType()->isMemberPointerType() && tmp_dest.isSym()) {
@@ -5915,14 +6193,22 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
 
   Result ret = ConvertExpr(getSubExpr(expr), tmp_dest);
   if (needs_cleanup) {
-    if (decl && isa<VarDecl>(decl))
+    if (decl && cast<VarDecl>(decl)->hasGlobalStorage()) {
+      // it lives to the exit
+      WN *exit_call = Emit_dtor_call(_builder->DeclBuilder().GetStaticDtor(expr->getType(),
+                                                                         tmp_dest.Sym()));
+      WN_Set_Linenum(exit_call, spos);
+      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), exit_call);
+    }
+    else if (decl)
       Push_dtor_call_stack(expr->getType(), tmp_dest.Sym());
     else
       Push_dtor_for_copy_ctor(expr->getType(), tmp_dest.Sym());
-    Note_temporary_construction(tmp_dest.Sym(), ret.isNode() ? ret.Node()
+    if (!decl || !cast<VarDecl>(decl)->hasGlobalStorage())
+      Note_temporary_construction(tmp_dest.Sym(), ret.isNode() ? ret.Node()
                                 : WN_last(WhirlBlockUtil::getCurrentBlock()));
   }
-  if (expr->getType()->isRecordType() && tmp_dest.isSym())
+  if ((expr->getType()->isRecordType() || needs_cleanup) && tmp_dest.isSym())
     Mark_conditional_temporary_constructed(tmp_dest.Sym());
 
   if (is_dest_none) {
@@ -5932,6 +6218,7 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
                          ST_ptr(tmp_dest.Sym()), ty, rhs);
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
       WN_Set_Linenum(stid, spos);
+      if (needs_cleanup) Note_temporary_construction(tmp_dest.Sym(), stid);
     }
     return tmp_dest;
   }
@@ -5972,6 +6259,9 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
     if (OPERATOR_is_stmt(WN_operator(tmp_wn))) {
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), tmp_wn);
     }
+    else if (dest.isNode() && tmp_wn == dest.Node()) {
+      // built in place
+    }
     else if (OPERATOR_is_expression(WN_operator(tmp_wn))) {
       WN *lhs = dest.GetLValue();
       if (is_ref) {
@@ -5981,6 +6271,7 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
                                Temporary_value(tmp_wn, ty));
         WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), tmp_stid);
         WN_Set_Linenum(tmp_stid, spos);
+        if (needs_cleanup) Note_temporary_construction(tmp_dest.Sym(), tmp_stid);
         ST *dest_st = ST_ptr(dest.Sym());
         WN *stid = WN_Stid(Pointer_Mtype, 0, dest_st, ST_type(dest_st),
                            tmp_dest.GetLValue());
@@ -6022,6 +6313,13 @@ WhirlExprBuilder::ConvertMaterializeTemporaryExpr(const MaterializeTemporaryExpr
     WN *store = WN_Istore(TY_mtype(ty), 0, pty, lhs, rhs, 0);
     WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), store);
     WN_Set_Linenum(store, spos);
+  }
+  else if (is_ref) {
+    // an initializer list has filled the temporary
+    ST *dest_st = ST_ptr(dest.Sym());
+    WN *stid = WN_Stid(Pointer_Mtype, 0, dest_st, ST_type(dest_st), tmp_dest.GetLValue());
+    WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
+    WN_Set_Linenum(stid, spos);
   }
 
   return dest;

@@ -326,7 +326,8 @@ Get_enclosing_region (IPA_NODE * n, IPA_EDGE * e)
     WN_MAP_TAB * Caller_Map_Tab = PU_Info_maptab(n->PU_Info());
                                                                                 
     WN * parent = WN_Get_Parent (call_wn, Caller_Parent_Map, Caller_Map_Tab);
-                                                                                
+    BOOL found_region = FALSE, found_try = FALSE;
+
     for (; parent; parent=WN_Get_Parent (parent, Caller_Parent_Map, Caller_Map_Tab))
     {
         // the following covers REGION_KIND_EH and REGION_KIND_TRY
@@ -334,13 +335,18 @@ Get_enclosing_region (IPA_NODE * n, IPA_EDGE * e)
           continue;
         FmtAssert (WN_ereg_supp(parent), ("No EH information in EH region"));
         if (WN_block_empty (WN_region_pragmas (parent)))
-            e->Set_EH_Whirl_Node (parent);  // enclosing EH region
-        else
+        {  // enclosing EH region; the innermost has the landing pad
+            if (!found_region)
+                e->Set_EH_Whirl_Node (parent);
+            found_region = TRUE;
+        }
+        else if (!found_try)
         {  // enclosing try block
             INITV_IDX initv = INITO_val (WN_ereg_supp (parent));
             e->Set_Try_Label (INITV_lab (initv));
+            found_try = TRUE;
         }
-        if (e->EH_Whirl_Node() && e->Try_Label())
+        if (found_region && found_try)
             break;
     }
     // restore old scope

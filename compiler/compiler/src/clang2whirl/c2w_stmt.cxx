@@ -30,6 +30,7 @@
 
 #include "c2w_stmt.h"
 #include <set>
+#include <algorithm>
 #include <map>
 #include <vector>
 #include "c2w_builder.h"
@@ -107,6 +108,7 @@ typedef struct eh_cleanup_entry {
   LABEL_IDX          pad;         // emit (landing pad WN_Set_Label_Is_Handler_Begin 2)
   LABEL_IDX          start;       // emit after pad and before cleanups
   LABEL_IDX          goto_idx;    // emit a goto
+  DTOR_ST_VECTOR all;       // with what the pad at goto_idx does, too
 } EH_CLEANUP_ENTRY;
 
 static std::list<EH_CLEANUP_ENTRY> cleanup_list_for_eh;
@@ -240,11 +242,40 @@ static void Append_constructor_cleanups(DTOR_ST_VECTOR *cleanups) {
 static std::vector<ST_IDX> conditional_temporary_guards;
 static std::map<ST_IDX, std::vector<ST_IDX> > temporary_guards;
 static std::vector<WN*> conditional_temporary_init_blocks;
-// A temporary whose constructing call is known (its first argument is the
-// temporary's address) stays out of cleanup lists until the EH-region walk,
-// which visits statements in execution order, has passed that call: an
-// exception from that call, or from an earlier one, finds no object.
-static std::set<ST_IDX> unconstructed_temporaries;
+// A temporary stays out of cleanup lists until the EH-region walk, which
+// visits statements in execution order, has passed its construction: an
+// exception from there, or from an earlier call, finds no object. The
+// construction is a call with the temporary's address as first argument, or
+// the last of the statements that build it.  The cleanup of a guarded
+// temporary tests its flag and needs only the flag's initialization.
+struct Unfinished_temporaries {
+  std::set<ST_IDX> objects, by_call;
+  std::vector<ST_IDX> noted;
+  std::map<WN*, std::vector<ST_IDX> > after;
+  size_t guards;
+  Unfinished_temporaries(size_t g = 0) : guards(g) { }
+};
+// One level for each part of a statement that is walked before the rest:
+// all that was there before the part has run.
+static std::vector<Unfinished_temporaries> unfinished_temporaries(1);
+
+EH_part::EH_part() {
+  unfinished_temporaries.push_back(Unfinished_temporaries(conditional_temporary_guards.size()));
+}
+// Temporaries of the part can outlive it. For what surrounds the part they
+// exist after its last statement, which is in the current block by now.
+EH_part::~EH_part() {
+  const std::vector<ST_IDX> noted = unfinished_temporaries.back().noted;
+  unfinished_temporaries.pop_back();
+  WN *last = WN_last(wgen::WhirlBlockUtil::getCurrentBlock());
+  if (last == NULL) return;
+  Unfinished_temporaries &outer = unfinished_temporaries.back();
+  for (size_t i = 0; i < noted.size(); ++i) {
+    outer.noted.push_back(noted[i]);
+    outer.objects.insert(noted[i]);
+    outer.after[last].push_back(noted[i]);
+  }
+}
 
 static ST_IDX Call_constructs(WN *wn) {
   if (wn == NULL ||
@@ -261,21 +292,40 @@ static ST_IDX Call_constructs(WN *wn) {
 }
 
 void Note_temporary_construction(ST_IDX st, WN *stmt) {
-  if (st != ST_IDX_ZERO && Call_constructs(stmt) == st)
-    unconstructed_temporaries.insert(st);
+  if (st == ST_IDX_ZERO || stmt == NULL || temporary_guards.count(st))
+    return;
+  Unfinished_temporaries &unfinished = unfinished_temporaries.back();
+  unfinished.noted.push_back(st);
+  if (Call_constructs(stmt) == st) {
+    unfinished.objects.insert(st);
+    unfinished.by_call.insert(st);
+  }
+  else if (OPERATOR_is_stmt(WN_operator(stmt)) || OPERATOR_is_scf(WN_operator(stmt))) {
+    unfinished.objects.insert(st);
+    unfinished.after[stmt].push_back(st);
+  }
 }
 
 static void Mark_temporaries_constructed(WN *wn) {
-  if (unconstructed_temporaries.empty() || wn == NULL)
+  Unfinished_temporaries &unfinished = unfinished_temporaries.back();
+  if (unfinished.objects.empty() || wn == NULL)
     return;
-  if (WN_operator(wn) == OPR_CALL || WN_operator(wn) == OPR_ICALL)
-    unconstructed_temporaries.erase(Call_constructs(wn));
+  // (each arm of a ?: has a call that builds the same temporary)
+  if ((WN_operator(wn) == OPR_CALL || WN_operator(wn) == OPR_ICALL) &&
+      unfinished.by_call.erase(Call_constructs(wn)))
+    unfinished.objects.erase(Call_constructs(wn));
   if (WN_operator(wn) == OPR_BLOCK) {
     for (WN *node = WN_first(wn); node != NULL; node = WN_next(node))
       Mark_temporaries_constructed(node);
   } else {
     for (INT i = 0; i < WN_kid_count(wn); i++)
       Mark_temporaries_constructed(WN_kid(wn, i));
+  }
+  std::map<WN*, std::vector<ST_IDX> >::iterator built = unfinished.after.find(wn);
+  if (built != unfinished.after.end()) {
+    for (size_t i = 0; i < built->second.size(); ++i)
+      unfinished.objects.erase(built->second[i]);
+    unfinished.after.erase(built);
   }
 }
 
@@ -285,7 +335,15 @@ static int eh_region_walk_depth;
 
 static bool Is_unconstructed_temporary(ST_IDX st) {
   return eh_region_walk_depth > 0 &&
-         unconstructed_temporaries.find(st) != unconstructed_temporaries.end();
+         unfinished_temporaries.back().objects.count(st);
+}
+
+// When a variable or temporary got its cleanup; the newest goes first.
+static std::map<ST_IDX, unsigned> cleanup_order;
+static unsigned cleanup_count;
+
+static bool Newer_cleanup(const DTOR_ST_PAIR &a, const DTOR_ST_PAIR &b) {
+  return cleanup_order[a.second] > cleanup_order[b.second];
 }
 
 struct EH_region_walk {
@@ -294,7 +352,8 @@ struct EH_region_walk {
 };
 
 void Reset_conditional_temporary_guards() {
-  unconstructed_temporaries.clear();
+  unfinished_temporaries.assign(1, Unfinished_temporaries());
+  cleanup_order.clear();
   conditional_temporary_guards.clear();
   temporary_guards.clear();
   conditional_temporary_init_blocks.clear();
@@ -316,7 +375,14 @@ void Push_dtor_for_copy_ctor(QualType ty, ST_IDX st) {
     WN_INSERT_BlockLast(conditional_temporary_init_blocks.front(), init);
     temporary_guards[st] = conditional_temporary_guards;
     temporary_guards[st].push_back(ST_st_idx(live));
+    // the block of INIT belongs to the last part begun without a guard
+    size_t level = unfinished_temporaries.size() - 1;
+    while (level && unfinished_temporaries[level].guards)
+      --level;
+    unfinished_temporaries[level].objects.insert(st);
+    unfinished_temporaries[level].after[init].push_back(st);
   }
+  cleanup_order[st] = ++cleanup_count;
   dtor_for_copy_ctor_stack.push(std::make_pair(ty, st));
 }
 
@@ -330,6 +396,7 @@ void Mark_conditional_temporary_constructed(ST_IDX st) {
 }
 
 void Push_dtor_call_stack(QualType ty, ST_IDX st) {
+  cleanup_order[st] = ++cleanup_count;
   dtor_call_stack.push(std::make_pair(current_stmt,
                          std::make_pair(ty, st)));
 }
@@ -991,8 +1058,13 @@ WN *WhirlStmtBuilder::Emit_cxx_constructor_call(const VarDecl *decl) {
   const Expr *init = decl->getInit();
   Mark_call_region(CALL_REGION_STACK_MARK);
   WN *ctor_block = WhirlBlockUtil::nwBlock();
+  EH_part eh_part;
   WN *call_wn = expr_bldr.ConvertToNode(init, target, FALSE);
   WhirlBlockUtil::popCurrentBlock();
+  // The variable gets its cleanup after these regions are made.
+  WN *regions = WN_CreateBlock();
+  Append_eh_statements(regions, ctor_block);
+  ctor_block = regions;
 
   if (ExprWithCleanups::classof(init))
     init = ((ExprWithCleanups *)(init))->getSubExpr();
@@ -1015,12 +1087,6 @@ WN *WhirlStmtBuilder::Emit_cxx_constructor_call(const VarDecl *decl) {
     }
   }
 
-  if (emit_exceptions &&
-      WN_first(ctor_block) && FindCallWn(ctor_block)) {
-    ctor_block = Setup_eh_region(ctor_block, GetSrcPos(),
-                                 false /* for_unwinding */,
-                                 true /* is_dtor_or_ctor_call */);
-  }
   Unmark_call_region();
   WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), ctor_block);
 
@@ -1089,49 +1155,12 @@ WN *WhirlStmtBuilder::Emit_cxx_destructor_call(QualType type, ST_IDX arg_st, boo
                     arg_ptr_ty);
 
   if (is_constant_array) {
-    // destructors for elements of an array are called
-    // in reverse order of their construction
-    WN *wn = NULL;
-    WN *blk = WN_CreateBlock();
-    ST *tmp_st = MTYPE_To_PREG(Pointer_Mtype);
-    PREG_NUM tmp_ofst = Create_Preg(Pointer_Mtype, ".ptr.");
-    WN *adjust_wn = WN_Add(Pointer_Mtype,
-                           WN_Lda(Pointer_Mtype, ST_ofst(st), st),
-                           WN_Intconst(Pointer_Mtype, TY_size(arg_ty)));
-
-    wn = WN_Stid(Pointer_Mtype, tmp_ofst, tmp_st, arg_ptr_ty, adjust_wn);
-    WN_INSERT_BlockLast(blk, wn);
-    WN_Set_Linenum(wn, GetSrcPos());
-
-    WN *body_blk = WN_CreateBlock();
-    wn = WN_CreateWhileDo(WN_Intconst(Boolean_type, 1), body_blk);
-    WN_INSERT_BlockLast(blk, wn);
-
-    WN *cond_wn = WN_EQ(Pointer_Mtype,
-                        WN_Ldid(Pointer_Mtype, tmp_ofst, tmp_st, arg_ptr_ty),
-                        WN_Lda(Pointer_Mtype, ST_ofst(st), st));
-    LABEL_IDX lab;
-    New_LABEL (CURRENT_SYMTAB, lab);
-    WN *lab_wn = WN_CreateLabel((ST_IDX) 0, lab, 0, NULL);
-    WN_INSERT_BlockLast(body_blk, WN_CreateTruebr(lab, cond_wn));
-
-    // handle array element
-    adjust_wn = WN_Sub(Pointer_Mtype,
-                       WN_Ldid(Pointer_Mtype, tmp_ofst, tmp_st, arg_ptr_ty),
-                       WN_Intconst(Pointer_Mtype, TY_size(arg_ty) / num_element));
-    wn = WN_Stid(Pointer_Mtype, tmp_ofst, tmp_st, arg_ptr_ty, adjust_wn);
-    WN_INSERT_BlockLast(body_blk, wn);
-    WN_Set_Linenum(wn, GetSrcPos());
-
-    WN *ldid_wn = WN_Ldid(Pointer_Mtype, tmp_ofst, tmp_st, arg_ptr_ty);
-    WN_kid0(WN_kid0(call_wn)) = ldid_wn;
-    WN_INSERT_BlockLast(body_blk, call_wn);
-
-    WN_INSERT_BlockLast(blk, lab_wn);
-    return blk;
+    WhirlExprBuilder expr_bldr(_builder);
+    call_wn = expr_bldr.DestroyArray(type, WN_Lda(Pointer_Mtype, ST_ofst(st), st),
+                                     unwinding, GetSrcPos());
   }
   // setup EH region here, since dtor may be called in _tcf_xx function
-  if (emit_exceptions && !unwinding /* && Maybe_do_eh_cleanups()*/)
+  else if (emit_exceptions && !unwinding /* && Maybe_do_eh_cleanups()*/)
     call_wn = Setup_eh_region(call_wn, GetSrcPos(), false /* for_unwinding */,
                               true /* is_dtor_or_ctor_call */);
   std::map<ST_IDX, std::vector<ST_IDX> >::const_iterator guards = temporary_guards.find(arg_st);
@@ -1204,10 +1233,12 @@ WhirlStmtBuilder::Create_handler_list(int scope_index)
 }
 
 LABEL_IDX
-New_eh_cleanup_entry(const Stmt *t, DTOR_ST_VECTOR *v, LABEL_IDX goto_idx)
+New_eh_cleanup_entry(const Stmt *t, DTOR_ST_VECTOR *v, LABEL_IDX goto_idx,
+                     const DTOR_ST_VECTOR &all)
 {
   EH_CLEANUP_ENTRY e;
 
+  e.all = all;
   e.tryhandler = t;
   e.cleanups = v;
   e.goto_idx = goto_idx;
@@ -1258,14 +1289,14 @@ Append_cleanup(INITV_IDX& iv)
 // current: D1 D2 D3, prev: D1 D2 => emit D3 for current, goto prev
 // current: D1 D2 D3, prev: D1 D2 D4 => don't optimize now
 static bool
-Optimize_cleanups(DTOR_ST_VECTOR *current, DTOR_ST_VECTOR *prev)
+Optimize_cleanups(DTOR_ST_VECTOR *current, const DTOR_ST_VECTOR *prev)
 {
   if (prev->size() >= current->size())
         return false;
   // Compare common tails without changing either cleanup sequence. A failed
   // match must not reverse an existing landing pad's destruction order.
   DTOR_ST_VECTOR::reverse_iterator c = current->rbegin();
-  for (DTOR_ST_VECTOR::reverse_iterator p = prev->rbegin(); p != prev->rend(); ++p, ++c)
+  for (DTOR_ST_VECTOR::const_reverse_iterator p = prev->rbegin(); p != prev->rend(); ++p, ++c)
     if (*p != *c)
       return false;
   current->resize(current->size() - prev->size());
@@ -1282,7 +1313,7 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
     cleanups->push_back(DTOR_ST_PAIR(QualType(), TERMINATE_CLEANUP));
     iv = New_INITV();
     INITV_Set_ZERO(Initv_Table[iv], MTYPE_U4, 1);
-    return New_eh_cleanup_entry(NULL, cleanups, 0);
+    return New_eh_cleanup_entry(NULL, cleanups, 0, *cleanups);
   }
 
   if (scope_cleanup_i == -1 && !constructor_cleanup_context && expression_cleanups.empty())
@@ -1339,14 +1370,14 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
     DTOR_COPY_STACK may_cleanup = dtor_for_copy_ctor_stack;
     while (!may_cleanup.empty()) {
       const DTOR_ST_PAIR& item = may_cleanup.top();
-      if (item.second && Is_unconstructed_temporary(item.second)) {
-        may_cleanup.pop();
-        continue;
-      }
       if (item.second) {
         // the temporary this statement stores is not built yet
         if (WN_operator(wn) == OPR_STID && WN_st_idx(wn) == item.second) {
           has_cleanup = true;
+          may_cleanup.pop();
+          continue;
+        }
+        if (Is_unconstructed_temporary(item.second)) {
           may_cleanup.pop();
           continue;
         }
@@ -1366,6 +1397,7 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
       may_cleanup.pop();
     }
   }
+  std::stable_sort(cleanups->begin(), cleanups->end(), Newer_cleanup);
 
   const CXXCatchStmt *h = NULL;
   for (scope_index = scope_cleanup_i; scope_index >= 0; scope_index--)
@@ -1421,30 +1453,19 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
     INITV_Set_ZERO(Initv_Table[iv], MTYPE_U4, 1);
   }
 
-  if (cleanup_list_for_eh.empty())
-  {
-    return New_eh_cleanup_entry(h, cleanups, goto_idx);
-  }
-  else {
-    EH_CLEANUP_ENTRY e = cleanup_list_for_eh.back();
-
-    // check if we are not in any try-block
-    if (h == NULL && e.tryhandler == 0 && !processing_handler &&
-        cleanups->size() != e.cleanups->size())
-    {
-      if (Optimize_cleanups(cleanups, e.cleanups))
-        return New_eh_cleanup_entry(h, cleanups, e.start);
+  const DTOR_ST_VECTOR all = *cleanups;
+  if (!cleanup_list_for_eh.empty()) {
+    EH_CLEANUP_ENTRY &e = cleanup_list_for_eh.back();
+    if (h == e.tryhandler) {
+      // same tryblock, same cleanups
+      if (all == e.all)
+        return e.pad;
+      // check if we are not in any try-block
+      if (h == NULL && !processing_handler && Optimize_cleanups(cleanups, &e.all))
+        goto_idx = e.start;
     }
-
-    if ((h != e.tryhandler) || // different try block
-        (cleanups->size() != e.cleanups->size())) // # of cleanups doesn't match
-      return New_eh_cleanup_entry(h, cleanups, goto_idx);
-    // same tryblock, same # of cleanups
-    for (int j=0; j<cleanups->size(); ++j)
-      if ((*cleanups)[j] != (*(e.cleanups))[j])
-        return New_eh_cleanup_entry (h, cleanups, goto_idx);
-      return e.pad;
   }
+  return New_eh_cleanup_entry(h, cleanups, goto_idx, all);
 }
 
 WN *
@@ -1504,7 +1525,8 @@ void WhirlStmtBuilder::pop_dtor_for_copy_ctor_stack(WN *block, QualType ty, size
     QualType type = dtor_for_copy_ctor_stack.top().first;
     ST_IDX copy_st = dtor_for_copy_ctor_stack.top().second;
     dtor_for_copy_ctor_stack.pop();
-    unconstructed_temporaries.erase(copy_st);
+    for (Unfinished_temporaries &unfinished : unfinished_temporaries)
+      unfinished.objects.erase(copy_st);
 
     const Type *ty1 = NULL;
     const Type *ty2 = NULL;
@@ -1520,6 +1542,14 @@ void WhirlStmtBuilder::pop_dtor_for_copy_ctor_stack(WN *block, QualType ty, size
     Is_True((call_wn != NULL), ("Invalid wn for destructor function"));
     WN_Set_Linenum(call_wn, GetSrcPos());
     WN_INSERT_BlockLast(block, call_wn);
+    // inside an arm this can be a loop, and the next round starts without it
+    std::map<ST_IDX, std::vector<ST_IDX> >::const_iterator guards = temporary_guards.find(copy_st);
+    if (!conditional_temporary_guards.empty() && guards != temporary_guards.end()) {
+      ST *live = ST_ptr(guards->second.back());
+      WN *clear = WN_Stid(MTYPE_I4, 0, live, ST_type(live), WN_Intconst(MTYPE_I4, 0));
+      WN_Set_Linenum(clear, GetSrcPos());
+      WN_INSERT_BlockLast(block, clear);
+    }
   }
 }
 
@@ -2673,6 +2703,18 @@ WN *WhirlStmtBuilder::Emit_static_initializer(STR_IDX name, WN *initializer,
   return Emit_guarded_init(name,initializer,destructor,spos,object,guard);
 }
 
+// What atexit has to run for a static local variable, if anything.
+static ST_IDX
+Static_local_dtor(WhirlBuilder *builder, const VarDecl *decl, ST_IDX var)
+{
+  if (decl->getType().isDestructedType() != QualType::DK_cxx_destructor)
+    return ST_IDX_ZERO;
+  if (decl->getType()->isArrayType())
+    return builder->DeclBuilder().GetStaticDtor(decl->getType(), var);
+  const CXXRecordDecl *record = decl->getType()->getAsCXXRecordDecl();
+  return builder->Get_func_st(GlobalDecl(record->getDestructor(), CXXDtorType::Dtor_Complete));
+}
+
 // Initialize VarDecl
 WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
   WN *ret = NULL;
@@ -2723,7 +2765,7 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
     if (record && !record->hasTrivialDestructor()) {
       llvm::StringRef name;
       STR_IDX guard = _builder->DeclBuilder().ConvertName(decl,name,true);
-      ST_IDX destructor = _builder->DeclBuilder().GetStaticArrayDtor(decl);
+      ST_IDX destructor = _builder->DeclBuilder().GetStaticDtor(decl->getType(), idx);
       WhirlBlockUtil::popCurrentBlock();
       return Emit_static_initializer(guard,init_blk,destructor,spos,idx,initializer_guard,initializer_temporary_depth);
     }
@@ -2750,12 +2792,7 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
       llvm::StringRef name;
       STR_IDX str_idx = _builder->DeclBuilder().ConvertName(decl, name,
                                                             /*is_guard*/true);
-      ST_IDX dtor_st = (ST_IDX)0;
-      if (dtor != NULL) {
-        GlobalDecl gd(dtor, CXXDtorType::Dtor_Complete);
-        dtor_st = _builder->Get_func_st(gd);
-        Is_True(dtor_st, ("bad dtor st"));
-      }
+      ST_IDX dtor_st = Static_local_dtor(_builder, decl, idx);
 
       WhirlBlockUtil::popCurrentBlock();
       if (ctor != NULL)
@@ -2811,7 +2848,7 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
           if (!WN_block_empty(init_blk)) {
             llvm::StringRef name;
             STR_IDX str_idx = _builder->DeclBuilder().ConvertName(decl, name, true);
-            ret = Emit_static_initializer(str_idx, init_blk, ST_IDX_ZERO, spos, idx,initializer_guard,initializer_temporary_depth);
+            ret = Emit_static_initializer(str_idx, init_blk, Static_local_dtor(_builder, decl, idx), spos, idx,initializer_guard,initializer_temporary_depth);
             WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), ret);
           }
         }
@@ -2824,7 +2861,7 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
           WN_INSERT_BlockLast(init_blk, r.Node());
           llvm::StringRef name;
           STR_IDX str_idx = _builder->DeclBuilder().ConvertName(decl, name, true);
-          ret = Emit_static_initializer(str_idx, init_blk, ST_IDX_ZERO, spos, idx,initializer_guard,initializer_temporary_depth);
+          ret = Emit_static_initializer(str_idx, init_blk, Static_local_dtor(_builder, decl, idx), spos, idx,initializer_guard,initializer_temporary_depth);
           return ret;
         }
         return r.Node();
@@ -2897,7 +2934,7 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
       int element = 0;
       const CXXRecordDecl *cxx_record =
         _builder->DeclBuilder().ConvertConstantArrayType(decl->getType(), element);
-      if (cxx_record && !cxx_record->hasTrivialDestructor()) {
+      if (!isStaticLocal && cxx_record && !cxx_record->hasTrivialDestructor()) {
         Push_dtor_call_stack(decl->getType(), idx);
       }
       if (!expr->getType()->isRecordType() || !is_constant_array) {
@@ -2907,7 +2944,7 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
             WN_INSERT_BlockLast(init_blk, ret);
           llvm::StringRef name;
           STR_IDX str_idx = _builder->DeclBuilder().ConvertName(decl, name, true);
-          ret = Emit_static_initializer(str_idx, init_blk, ST_IDX_ZERO, spos, idx,initializer_guard,initializer_temporary_depth);
+          ret = Emit_static_initializer(str_idx, init_blk, Static_local_dtor(_builder, decl, idx), spos, idx,initializer_guard,initializer_temporary_depth);
           WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), ret);
         }
         return NULL;
@@ -2978,7 +3015,7 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
         WN_INSERT_BlockLast(init_blk, ret);
       llvm::StringRef name;
       STR_IDX str_idx = _builder->DeclBuilder().ConvertName(decl, name, true);
-      ret = Emit_static_initializer(str_idx, init_blk, ST_IDX_ZERO, spos, idx,initializer_guard,initializer_temporary_depth);
+      ret = Emit_static_initializer(str_idx, init_blk, Static_local_dtor(_builder, decl, idx), spos, idx,initializer_guard,initializer_temporary_depth);
     }
   }
 

@@ -379,7 +379,9 @@ WhirlSymBuilder::ConvertVar(const VarDecl *decl) {
       if (decl->isStaticLocal()) {
         sclass = odr ? SCLASS_UGLOBAL : SCLASS_PSTATIC;
         eclass = odr ? VisibilityExport(decl, true) : EXPORT_LOCAL;
-        if (odr)
+        // the __tcf of an array refers to it from another function
+        if (odr || (decl->getType()->isArrayType() &&
+                    decl->getType().isDestructedType() == QualType::DK_cxx_destructor))
           symtab = GLOBAL_SYMTAB;
       } else
         sclass = SCLASS_AUTO;

@@ -133,6 +133,11 @@ void Push_conditional_temporary_guard(ST_IDX guard);
 void Pop_conditional_temporary_guard();
 void Mark_conditional_temporary_constructed(ST_IDX st);
 void Note_temporary_construction(ST_IDX st, WN *stmt);
+// Around the conversion and the EH regions of a part of a statement.
+struct EH_part {
+  EH_part();
+  ~EH_part();
+};
 
 void Push_dtor_call_stack(clang::QualType ty, ST_IDX st);
 

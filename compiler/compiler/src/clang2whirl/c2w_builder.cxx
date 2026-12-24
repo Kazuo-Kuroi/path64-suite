@@ -467,11 +467,12 @@ WhirlBuilder::HandleTranslationUnit(ASTContext &Ctx) {
   // do an iteration to make sure no deferred vars, vtables and functions
   do {
     HandleDeferredDecls(TRUE);
-    _decl_builder.EmitStaticArrayDtors();
+    _decl_builder.EmitStaticDtors();
   } while (HasDeferredDecls(TRUE));
 
   // generate initializer for global vars
   _decl_builder.EmitGlobalInitializer();
+  _decl_builder.EmitStaticDtors();
 
   Is_True(_deferred_vars.empty(), ("deferred vars is not empty"));
   Is_True(_deferred_vtables.empty(), ("deferred funcs is not empty"));

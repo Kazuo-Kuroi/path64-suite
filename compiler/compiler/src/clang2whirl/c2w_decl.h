@@ -51,7 +51,8 @@ private:
   WhirlBuilder *_builder;
 
   ST_IDX_MAP _dtor_tcf_map;
-  std::map<const clang::VarDecl*, ST_IDX> _static_array_dtors;
+  // the type and the __tcf of arrays and temporaries that live to the exit
+  std::map<ST_IDX, std::pair<clang::QualType, ST_IDX> > _static_dtors;
   // temporaries bound to namespace-scope references, made up front
   // so they can have a __tcf (MaterializeTemporaryExpr -> ST)
   std::map<const clang::Expr *, ST_IDX> _global_temp_st;
@@ -206,8 +207,8 @@ public:
   void ConvertVTable(const clang::CXXRecordDecl *decl);
 
   const ST_IDX GetTcfST(const clang::Decl *decl);
-  ST_IDX GetStaticArrayDtor(const clang::VarDecl *decl);
-  void EmitStaticArrayDtors();
+  ST_IDX GetStaticDtor(clang::QualType type, ST_IDX object);
+  void EmitStaticDtors();
 
   ST_IDX GetGlobalTempST(const clang::Expr *mte) {
     std::map<const clang::Expr *, ST_IDX>::iterator it = _global_temp_st.find(mte);

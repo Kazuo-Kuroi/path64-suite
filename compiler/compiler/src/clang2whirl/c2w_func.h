@@ -66,6 +66,8 @@ private:
 
   void EmitVTableFieldInitialization(WN *blk, const clang::CXXRecordDecl *record_decl);
 
+  WN  *Destroy_member_array(const clang::FieldDecl *field, bool unwinding);
+
   WN  *EmitDestructorCall(const clang::CXXDestructorDecl *decl,
                           clang::CXXDtorType dtor, UINT32 field_id, bool cleanup_only = false);
 

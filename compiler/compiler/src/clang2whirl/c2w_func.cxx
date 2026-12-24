@@ -175,6 +175,19 @@ Setup_entry_for_eh(void)
                     New_INITO(ST_st_idx(etable), exc_ptr_iv));
 }
 
+// Destroy the elements of a member of *this that is an array.
+WN *
+WhirlFuncBuilder::Destroy_member_array(const FieldDecl *field, bool unwinding)
+{
+  ST_IDX this_st = _builder->Scope().Get_this();
+  Is_True(this_st, ("'this' symbol must have created"));
+  Result member = Result::nwSym(this_st, ST_type(this_st));
+  member.SetRef();
+  member.SetFieldId(_builder->TB().GetFieldIDFromDecl(field));
+  WhirlExprBuilder expr_bldr(_builder);
+  return expr_bldr.DestroyArray(field->getType(), member.GetLValue(), unwinding, GetSrcPos());
+}
+
 WN *
 WhirlFuncBuilder::EmitDestructorCall(const CXXDestructorDecl *decl,
                                        CXXDtorType dtor, UINT32 field_id, bool cleanup_only)
@@ -525,7 +538,6 @@ WhirlFuncBuilder::EmitCXXGlobalVarDeclInitialization(ST_IDX st_idx) {
     const VarDecl *decl = *it;
     const Expr *init_expr = decl->getInit();
     SRCPOS spos = SetSrcPos(getLocation(init_expr));
-    bool is_constant_array = false;
     bool has_ctor_call = false;
     bool has_dtor_call = false;
 
@@ -543,79 +555,8 @@ WhirlFuncBuilder::EmitCXXGlobalVarDeclInitialization(ST_IDX st_idx) {
       const ExprWithCleanups *cleanups = cast<ExprWithCleanups>(init_expr);
       if (isa<CXXConstructExpr>(cleanups->getSubExpr()))
         init_expr = cleanups->getSubExpr();
-      else if (isa<InitListExpr>(cleanups->getSubExpr())) {
-        // struct array
-        const Expr *expr = cleanups->getSubExpr();
-        int num_element = 0;
-
-        if (const CXXRecordDecl *record =
-              _builder->DeclBuilder().ConvertConstantArrayType(expr->getType(),
-                                                               num_element)) {
-          is_constant_array = true;
-          has_ctor_call = true;
-          Is_True(isa<InitListExpr>(expr), ("should be InitListExpr"));
-          TY_IDX ty_ele = _builder->TB().ConvertType(record->getTypeForDecl());
-          TY_IDX ele_pty = Make_Pointer_Type(ty_ele);
-          ST_IDX var_st = _builder->SB().GetST(decl);
-          Is_True(var_st, ("bad var st"));
-
-          ST *fst = New_ST(GLOBAL_SYMTAB);
-          ST_Init(fst, Save_Str2(".anon", ST_name(var_st)),
-                  CLASS_VAR, SCLASS_FSTATIC,
-                  EXPORT_LOCAL, ele_pty);
-          Set_ST_addr_saved(ST_ptr(var_st));
-          WN *stid = WN_Stid(MTYPE_U8, 0, fst, ele_pty,
-                             WN_Lda(Pointer_Mtype, 0, ST_ptr(var_st)));
-          WN_INSERT_BlockLast(stmt, stid);
-          WN_Set_Linenum(stid, spos);
-
-          TYPE_ID num_mty = num_element > INT32_MAX ? MTYPE_I8 : MTYPE_I4;
-          TY_IDX num_ty = MTYPE_To_TY(num_mty);
-          ST *num_st = MTYPE_To_PREG(num_mty);
-          PREG_NUM num_ofst = Create_Preg(num_mty, ".num");
-          WN *st_wn = WN_Stid(num_mty, num_ofst, num_st, num_ty,
-                              WN_Intconst(num_mty, num_element -1));
-          WN_INSERT_BlockLast(stmt, st_wn);
-          WN_Set_Linenum(st_wn, spos);
-
-          //UINT num_init = cast<InitListExpr>(expr)->getNumInits();
-          std::vector<const Expr*> elems;
-          elems.reserve(num_element);
-          _builder->DeclBuilder().CollectInitListItems(cast<InitListExpr>(expr), elems);
-          Is_True(elems.size() == num_element, ("init item mismatch"));
-          for (UINT i = 0; i < num_element; ++i) {
-            init_expr = elems[i]; // cast<InitListExpr>(expr)->getInit(i);
-            if (init_expr == NULL) {
-              Is_True(FALSE, ("TODO"));
-              // generate mstore with 0 to target?
-              continue;
-            }
-            Result target = Result::nwSym(ST_st_idx(fst), ele_pty);
-            target.SetDeref();
-            WhirlBlockUtil::pushBlock(stmt);
-            WhirlStmtBuilder bldr(_builder);
-            WN *init_wn = bldr.ConvertExpr(init_expr, target);
-            WhirlBlockUtil::popCurrentBlock();
-            if (init_wn) {
-              WN_INSERT_BlockLast(stmt, init_wn);
-              WN_Set_Linenum(init_wn, spos);
-            }
-
-            WN *ld = WN_Ldid(MTYPE_U8, 0, fst, ele_pty);
-            WN *add_wn = WN_Add(WN_rtype(ld), ld, WN_Intconst(MTYPE_U8, TY_size(ty_ele)));
-            WN *st_wn = WN_Stid(WN_rtype(add_wn), 0, fst, ele_pty, add_wn);
-            WN_INSERT_BlockLast(stmt, st_wn);
-            WN_Set_Linenum(st_wn, spos);
-
-            WN *ldid_wn = WN_Ldid(num_mty, num_ofst, num_st, num_ty);
-            WN *sub_wn = WN_Sub(TY_mtype(num_ty), ldid_wn,
-                                WN_Intconst(WN_rtype(ldid_wn), 1));
-            st_wn = WN_Stid(num_mty, num_ofst, num_st, num_ty, sub_wn);
-            WN_INSERT_BlockLast(stmt, st_wn);
-            WN_Set_Linenum(st_wn, spos);
-          }
-        }
-      }
+      else if (isa<InitListExpr>(cleanups->getSubExpr()))
+        init_expr = cleanups->getSubExpr();
     }
 
     // dtor temps created in cpnvert init_expr
@@ -623,7 +564,7 @@ WhirlFuncBuilder::EmitCXXGlobalVarDeclInitialization(ST_IDX st_idx) {
     stmt_bldr.pop_dtor_for_copy_ctor_stack(stmt);
 
     // ctor call
-    if (!is_constant_array && isa<CXXConstructExpr>(init_expr) &&
+    if (isa<CXXConstructExpr>(init_expr) &&
         _builder->DeclBuilder().GetNonTrivialInitializer(init_expr)) {
       WhirlStmtBuilder stmt_bldr(_builder);
       WN *ctor_call = stmt_bldr.Emit_cxx_constructor_call(*it);
@@ -701,6 +642,14 @@ WhirlFuncBuilder::EmitCXXGlobalVarDeclInitialization(ST_IDX st_idx) {
   // exit using memory, and dead-store elimination dropped the last
   // initialization that nothing after it in the function reads.
   WN_INSERT_BlockLast(body, WGEN_CreateReturn(ST_Srcpos(st_idx)));
+
+  // the landing pads of the initializers
+  WhirlBlockUtil::pushBlock(body);
+  WhirlStmtBuilder handlers(_builder);
+  handlers.Do_handlers();
+  if (emit_exceptions)
+    handlers.Build_eh_type_info();
+  WhirlBlockUtil::popCurrentBlock();
 
   DBG_VERIFY_WHIRL_IR(pu_tree);
 #if 0
@@ -804,6 +753,12 @@ WhirlFuncBuilder::EmitVTableFieldInitialization(WN *blk, const CXXRecordDecl *de
     WN_INSERT_BlockLast(blk, istore);
     WN_Set_Linenum(istore, GetSrcPos());
   }
+}
+
+// Whether the conversion for DEST has built the object there.
+static bool Built_in_place(const Result &r, const Result &dest) {
+  return r.isNone() || r == dest ||
+         (r.isNode() && dest.isNode() && r.Node() == dest.Node());
 }
 
 PU_Info *
@@ -1116,7 +1071,12 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
                                      : CXXCtorType::Ctor_Complete;
         Result r = expr_bldr.ConvertCXXConstructExpr(ctor_expr, dest, ctor);
         Is_True(r.isNode() || r.isSym(), ("not node"));
-        init_wn = r == dest ? NULL : r.GetRValue();
+        init_wn = Built_in_place(r, dest) ? NULL : r.GetRValue();
+      }
+      else if (init->getType()->isRecordType() || init->getType()->isArrayType()) {
+        Result r = expr_bldr.ConvertExpr(init, dest);
+        init_wn = Built_in_place(r, dest) ? NULL
+                  : init->isGLValue() ? r.GetLValue() : r.GetRValue();
       }
       else {
         init_wn = expr_bldr.ConvertToNode(init, dest);
@@ -1159,6 +1119,12 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
         WN *cleanup = EmitDestructorCall(subobject->getDestructor(), variant, field_id, true);
         ST *key = Create_tmp_sym(MTYPE_To_TY(MTYPE_I4), ".ctor.cleanup", srcpos);
         Add_constructor_cleanup(cleanup_type, ST_st_idx(key), cleanup);
+      }
+      else if (emit_exceptions && I->isMemberInitializer() && cleanup_type->isConstantArrayType()) {
+        if (WN *cleanup = Destroy_member_array(I->getMember(), true)) {
+          ST *key = Create_tmp_sym(MTYPE_To_TY(MTYPE_I4), ".ctor.cleanup", srcpos);
+          Add_constructor_cleanup(cleanup_type, ST_st_idx(key), cleanup);
+        }
       }
       WN *temporary_cleanup = WN_CreateBlock();
       stmt_bldr.pop_dtor_for_copy_ctor_stack(temporary_cleanup);
@@ -1285,6 +1251,11 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
       if (record_decl->isUnion() ||
           (Field->isAnonymousStructOrUnion() && Field->getType()->isUnionType()))
         continue;
+      if (Field->getType()->isConstantArrayType()) {
+        dtor_ret = Destroy_member_array(Field, false);
+        if (dtor_ret) WN_INSERT_BlockFirst(dtor_blk, dtor_ret);
+        continue;
+      }
       if (!Field->getType()->isRecordType())
         continue;
       fld_decl = Field->getType()->getAsCXXRecordDecl();
