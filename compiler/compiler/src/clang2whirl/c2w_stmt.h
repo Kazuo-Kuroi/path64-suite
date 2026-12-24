@@ -46,6 +46,8 @@ typedef struct break_continue_info_t {
   LABEL_IDX break_label_idx;
   LABEL_IDX continue_label_idx;
   INT32     scope_level;   // scope_cleanup_i when the loop/switch began
+  INT32     continue_level; // the same for continue: deeper when the condition
+                            // declares a variable, which the increment can use
 } BREAK_CONTINUE_INFO;
 
 static INT32                break_continue_info_i = -1;
@@ -246,6 +248,11 @@ private:
   SRCPOS  GetSrcPos(void)                     { return _builder->GetSrcPos(); }
 
   void HandleConditionVar(const clang::Decl *decl);
+
+  // Path64: scopes that the AST does not show as a compound statement
+  WN *Convert_in_scope(llvm::ArrayRef<const clang::Stmt *> stmts, const clang::Stmt *whole);
+  WN *Convert_condition(const clang::Expr *cond);
+  WN *Convert_loop_marker(const clang::Stmt *marker);
 
 public:
   WN *ConvertStmt(const clang::Stmt *stmt);

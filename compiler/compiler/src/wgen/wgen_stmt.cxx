@@ -2008,7 +2008,7 @@ WGEN_Expand_Continue (void)
 {
   INT32     i = break_continue_info_i;
   LABEL_IDX label_idx=0;
-  gs_t      scope;
+  gs_t      scope = NULL;	// of the loop, not of a switch inside it
 
   HANDLER_INFO hi;
   if (processing_handler)
@@ -2016,15 +2016,14 @@ WGEN_Expand_Continue (void)
   if (i == -1) 
   {
     FmtAssert (processing_handler, ("WGEN_Expand_Continue: No break/continue info"));
-    scope = (*hi.break_continue)[hi.break_continue->size()-1].scope;
   }
-  else scope = break_continue_info_stack [i].scope;
   WN *      wn;
   
   /* find the enclosing loop */
   if (i != -1) {
    while (break_continue_info_stack [i].tree_code == GS_SWITCH_STMT) --i;
    if (i != -1) { 
+    scope = break_continue_info_stack [i].scope;
     label_idx = break_continue_info_stack [i].continue_label_idx;
     if (label_idx == 0) {
       // bug 2823: Control can reach here even while processing an
@@ -2041,6 +2040,7 @@ WGEN_Expand_Continue (void)
 	while ((*hi.break_continue)[j].tree_code == GS_SWITCH_STMT) --j;
 	FmtAssert (j != -1, ("Error with 'continue' in handler"));
 	label_idx = (*hi.break_continue)[j].continue_label_idx;
+	scope = (*hi.break_continue)[j].scope;
 	FmtAssert (label_idx,("WGEN_Expand_Continue: No label to goto"));
   }
 

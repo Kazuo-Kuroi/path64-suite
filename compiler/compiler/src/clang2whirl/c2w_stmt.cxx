@@ -612,6 +612,8 @@ Record_Loop_Switch(const Stmt::StmtClass stmt, LABEL_IDX break_label_idx, LABEL_
   break_continue_info_stack
     [break_continue_info_i].scope_level        = scope_cleanup_i;
   break_continue_info_stack
+    [break_continue_info_i].continue_level     = scope_cleanup_i;
+  break_continue_info_stack
     [break_continue_info_i].tree_code          = stmt;
   break_continue_info_stack
     [break_continue_info_i].break_label_idx    = break_label_idx;
@@ -1876,8 +1878,8 @@ WN *WhirlStmtBuilder::ConvertContinueStmt(const ContinueStmt *stmt) {
   WN *wn = WN_CreateGoto((ST_IDX)NULL, label_idx);
   WN_Set_Linenum(wn, SetSrcPos(getLocation(stmt)));
   Emit_jump_destructors(this, break_continue_info_stack[i].dtor_depth,
-                        break_continue_info_stack[i].scope_level, GetSrcPos());
-  return With_dealloca(Vla_dealloca(break_continue_info_stack[i].scope_level), wn);
+                        break_continue_info_stack[i].continue_level, GetSrcPos());
+  return With_dealloca(Vla_dealloca(break_continue_info_stack[i].continue_level), wn);
 }
 
 static void
@@ -2364,6 +2366,50 @@ WN *WhirlStmtBuilder::ConvertCXXCatchStmt(const CXXCatchStmt *stmt) {
   return NULL;
 }
 
+// The scopes made by Convert_in_scope, and the statement each was made for.
+static std::map<const Stmt *, const Stmt *> made_scopes;
+
+// Statements that are already inside the scope made for them.
+static std::set<const Stmt *> in_own_scope;
+
+// Whether a declaration needs its own scope: something has to be destroyed.
+static bool
+Decl_needs_scope(const Decl *decl)
+{
+  const VarDecl *var = dyn_cast_or_null<VarDecl>(decl);
+  if (!var || !var->hasLocalStorage())
+    return false;
+  // a reference can extend the life of a temporary
+  return var->getType()->isReferenceType() ||
+         var->getType().isDestructedType() == QualType::DK_cxx_destructor;
+}
+
+static bool
+Stmt_needs_scope(const Stmt *stmt)
+{
+  const DeclStmt *decls = dyn_cast_or_null<DeclStmt>(stmt);
+  if (decls)
+    for (const auto *decl : decls->decls())
+      if (Decl_needs_scope(decl))
+        return true;
+  return false;
+}
+
+// A loop whose condition declares a variable creates and destroys it in every
+// iteration.  for (; T v = init; inc) body  becomes
+//   for (;;) { T v = init; if (!v) break; body; continue_label: inc; }
+// TEST and NEXT are empty statements that mark the places of the test and of
+// the label.
+struct COND_VAR_LOOP {
+  const Stmt *test;
+  const Stmt *next;
+  const Expr *cond;
+};
+static std::vector<COND_VAR_LOOP> cond_var_loops;
+
+// The objects that were alive at each label seen so far.
+static std::map<const LabelDecl *, size_t> label_dtor_depth;
+
 WN *WhirlStmtBuilder::ConvertCXXForRangeStmt(const CXXForRangeStmt *stmt) {
   TRACE_FUNC();
   // convert init, range stmt, begin stmt and end stmt
@@ -2380,9 +2426,12 @@ WN *WhirlStmtBuilder::ConvertCXXForRangeStmt(const CXXForRangeStmt *stmt) {
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), wn);
     }
   };
-  emit(stmt->getRangeStmt());
-  emit(stmt->getBeginStmt());
-  emit(stmt->getEndStmt());
+  // The range can hold a temporary that is destroyed after the loop.
+  if (!in_own_scope.count(stmt)) {
+    const Stmt *parts[] = { stmt->getRangeStmt(), stmt->getBeginStmt(),
+                            stmt->getEndStmt(), stmt };
+    return Convert_in_scope(parts, stmt);
+  }
 
   LABEL_IDX break_label = LABEL_IDX_ZERO;
   LABEL_IDX cont_label = LABEL_IDX_ZERO;
@@ -2400,9 +2449,17 @@ WN *WhirlStmtBuilder::ConvertCXXForRangeStmt(const CXXForRangeStmt *stmt) {
 
   // handle body
   WN *body = WhirlBlockUtil::nwBlock();
-  emit(stmt->getLoopVarStmt());
   const Stmt *body_stmt = stmt->getBody();
-  emit(body_stmt);
+  if (Stmt_needs_scope(stmt->getLoopVarStmt())) {
+    // the loop variable is destroyed at the end of each iteration
+    const Stmt *parts[] = { stmt->getLoopVarStmt(), body_stmt };
+    WN *wn = Convert_in_scope(parts, stmt);
+    if (wn)
+      WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), wn);
+  } else {
+    emit(stmt->getLoopVarStmt());
+    emit(body_stmt);
+  }
 
   // pop loop info and append continue label
   Pop_Loop_Switch(stmt->getStmtClass(), break_label, cont_label);
@@ -2512,10 +2569,12 @@ WN *WhirlStmtBuilder::ConvertCXXTryStmt(const CXXTryStmt *stmt) {
     handler_count = cleanup_list_for_eh.size();
   }
 
+  const auto enclosing_try = try_stmt;
   try_stmt = stmt->getTryBlock();
   // generate code for the try-block
   WN* ret = ConvertCompoundStmt(stmt->getTryBlock());
-  try_stmt = NULL;
+  // what follows can be in an enclosing try block, whose cleanups stop there
+  try_stmt = enclosing_try;
 
   if (region_body) {
     WN_INSERT_BlockLast(region_body, ret);
@@ -2986,10 +3045,20 @@ WN *WhirlStmtBuilder::ConvertLoopStmt(const _T *stmt) {
           stmt->getStmtClass() == Stmt::ForStmtClass ||
           stmt->getStmtClass() == Stmt::WhileStmtClass, ("bad stmt class"));
 
+  const VarDecl *cond_var = NULL;
+  if (stmt->getStmtClass() == Stmt::WhileStmtClass)
+    cond_var = cast<WhileStmt>(stmt)->getConditionVariable();
+
   // handle init for for-loop
   if (stmt->getStmtClass() == Stmt::ForStmtClass) {
     const ForStmt *for_stmt = cast<ForStmt>(stmt);
-    if (for_stmt->getInit()) {
+    cond_var = for_stmt->getConditionVariable();
+    // the objects of the init statement are destroyed after the loop
+    if (Stmt_needs_scope(for_stmt->getInit()) && !in_own_scope.count(stmt)) {
+      const Stmt *parts[] = { for_stmt->getInit(), stmt };
+      return Convert_in_scope(parts, stmt);
+    }
+    if (for_stmt->getInit() && !in_own_scope.count(stmt)) {
       WN *init_wn = ConvertStmt(for_stmt->getInit());
       if (init_wn) {
         Is_True(!OPERATOR_is_expression(WN_operator(init_wn)),
@@ -3001,18 +3070,15 @@ WN *WhirlStmtBuilder::ConvertLoopStmt(const _T *stmt) {
 
   // handle cond
   WN *cond_wn = NULL;
-  if (stmt->getCond()) {
+  if (stmt->getCond() && !cond_var) {
     WN *cond_block = WhirlBlockUtil::nwBlock();
-    WhirlExprBuilder expr_bldr(_builder);
-    cond_wn = expr_bldr.ConvertToNode(stmt->getCond());
-    Is_True(cond_wn != NULL, ("Child 0 of IF can not be NULL!"));
+    cond_wn = Convert_condition(stmt->getCond());
     WhirlBlockUtil::popCurrentBlock();
     if (!WN_block_empty(cond_block)) {
       SRCPOS spos = SetSrcPos(getLocation(stmt->getCond()));
       WN_Set_Linenum(cond_block, spos);
       cond_wn = WGEN_CreateComma(WN_rtype(cond_wn), cond_block, cond_wn);
     }
-    cond_wn = Handle_cond_wn(cond_wn);
   }
   else {
     // always true cond
@@ -3029,7 +3095,31 @@ WN *WhirlStmtBuilder::ConvertLoopStmt(const _T *stmt) {
   const size_t body_cleanup_depth = dtor_for_copy_ctor_stack.size();
   WN *body_block = WhirlBlockUtil::nwBlock();
   if (body_stmt) {
-    WN *body_wn = ConvertStmt(body_stmt);
+    WN *body_wn;
+    if (cond_var) {
+      ASTContext &ctx = *_builder->Context();
+      const DeclStmt *decl = NULL;
+      const Stmt *inc = NULL;
+      if (stmt->getStmtClass() == Stmt::ForStmtClass) {
+        decl = cast<ForStmt>(stmt)->getConditionVariableDeclStmt();
+        inc = cast<ForStmt>(stmt)->getInc();
+      } else {
+        decl = cast<WhileStmt>(stmt)->getConditionVariableDeclStmt();
+      }
+      COND_VAR_LOOP loop;
+      loop.test = new (ctx) NullStmt(getLocation(stmt));
+      loop.next = new (ctx) NullStmt(getLocation(stmt));
+      loop.cond = stmt->getCond();
+      cond_var_loops.push_back(loop);
+      const bool nested = in_own_scope.count(stmt) != 0;
+      const Stmt *parts[] = { decl, loop.test, body_stmt, loop.next, inc };
+      body_wn = Convert_in_scope(parts, stmt);
+      if (nested)
+        in_own_scope.insert(stmt);
+      cond_var_loops.pop_back();
+    }
+    else
+      body_wn = ConvertStmt(body_stmt);
     if (body_wn != NULL) {
       Is_True(!OPERATOR_is_expression(WN_operator(body_wn)), ("bad stmt"));
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), body_wn);
@@ -3043,7 +3133,7 @@ WN *WhirlStmtBuilder::ConvertLoopStmt(const _T *stmt) {
   WN *inc_block = NULL;
   if (stmt->getStmtClass() == Stmt::ForStmtClass) {
     const ForStmt *for_stmt = cast<ForStmt>(stmt);
-    if (for_stmt->getInc()) {
+    if (for_stmt->getInc() && !cond_var) {
       inc_block = WhirlBlockUtil::nwBlock();
       const size_t inc_cleanup_depth = dtor_for_copy_ctor_stack.size();
       WN *inc_wn = ConvertStmt(for_stmt->getInc());
@@ -3115,7 +3205,9 @@ WN *WhirlStmtBuilder::ConvertForStmt(const ForStmt *stmt) {
 static bool
 Scope_has_label(const Stmt *scope, void *arg)
 {
-  return ((std::set<const Stmt *> *) arg)->count(scope) != 0;
+  std::set<const Stmt *> *around = (std::set<const Stmt *> *) arg;
+  std::map<const Stmt *, const Stmt *>::iterator made = made_scopes.find(scope);
+  return around->count(made == made_scopes.end() ? scope : made->second) != 0;
 }
 
 WN *WhirlStmtBuilder::ConvertGotoStmt(const GotoStmt *stmt) {
@@ -3126,7 +3218,7 @@ WN *WhirlStmtBuilder::ConvertGotoStmt(const GotoStmt *stmt) {
   // the blocks around the label, which the jump does not leave
   std::set<const Stmt *> around;
   const LabelStmt *ls = stmt->getLabel()->getStmt();
-  if (ls && Vla_scope_index() >= 0) {
+  if (ls && (Vla_scope_index() >= 0 || Check_dtor_call())) {
     ASTContext *ctx = _builder->Context();
     ast_type_traits::DynTypedNode n = ast_type_traits::DynTypedNode::create(*ls);
     for (int guard = 0; guard < 10000; guard++) {
@@ -3139,6 +3231,20 @@ WN *WhirlStmtBuilder::ConvertGotoStmt(const GotoStmt *stmt) {
       else
         break;
     }
+    // Destroy the objects of the scopes that the jump leaves, and those of the
+    // label's own scope that were declared after it.
+    int target = scope_cleanup_i;
+    while (target >= 0 && !Scope_has_label(scope_cleanup_stack[target].stmt, &around))
+      --target;
+    if (target >= 0) {
+      std::map<const LabelDecl *, size_t>::iterator seen =
+        label_dtor_depth.find(stmt->getLabel());
+      if (seen != label_dtor_depth.end() &&
+          isa<CompoundStmt>(scope_cleanup_stack[target].stmt))
+        Emit_jump_destructors(this, seen->second, target - 1, GetSrcPos());
+      else
+        Emit_jump_destructors(this, 0, target, GetSrcPos());
+    }
     return With_dealloca(Vla_dealloca(-1, Scope_has_label, &around), goto_wn);
   }
   return goto_wn;
@@ -3146,6 +3252,7 @@ WN *WhirlStmtBuilder::ConvertGotoStmt(const GotoStmt *stmt) {
 
 // handle condition variable with Init_var_decl()
 void WhirlStmtBuilder::HandleConditionVar(const Decl *decl) {
+  const size_t depth = dtor_for_copy_ctor_stack.size();
   _builder->DeclBuilder().ConvertDecl(decl);
   if (isa<VarDecl>(decl)) {
     WN *ret = NULL;
@@ -3155,22 +3262,86 @@ void WhirlStmtBuilder::HandleConditionVar(const Decl *decl) {
     if (ret != NULL)
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), ret);
   }
+  pop_dtor_for_copy_ctor_stack(WhirlBlockUtil::getCurrentBlock(), QualType(), depth);
+}
+
+// Convert STMTS as if they were in braces.  WHOLE, when it is one of them, is
+// the statement that asked for it.
+WN *WhirlStmtBuilder::Convert_in_scope(llvm::ArrayRef<const Stmt *> stmts,
+                                       const Stmt *whole) {
+  std::vector<Stmt *> body;
+  for (const Stmt *s : stmts)
+    if (s)
+      body.push_back(const_cast<Stmt *>(s));
+  const CompoundStmt *scope = new (*_builder->Context())
+    CompoundStmt(*_builder->Context(), body, whole->getLocStart(), whole->getLocEnd());
+  in_own_scope.insert(whole);
+  made_scopes[scope] = whole;
+  WN *wn = ConvertCompoundStmt(scope);
+  in_own_scope.erase(whole);
+  return wn;
+}
+
+// Convert a condition and destroy its temporaries before the result is used.
+// The statements that it needs go to the current block.
+WN *WhirlStmtBuilder::Convert_condition(const Expr *cond) {
+  const size_t depth = dtor_for_copy_ctor_stack.size();
+  WhirlExprBuilder expr_bldr(_builder);
+  WN *wn = expr_bldr.ConvertToNode(cond);
+  Is_True(wn != NULL, ("condition can not be NULL!"));
+  wn = Handle_cond_wn(wn);
+  if (dtor_for_copy_ctor_stack.size() > depth) {
+    TY_IDX ty = MTYPE_To_TY(MTYPE_I4);
+    ST *value = Gen_Temp_Symbol(ty, "_condition");
+    if (WN_rtype(wn) != MTYPE_I4 && WN_rtype(wn) != MTYPE_U4)
+      wn = WN_NE(WN_rtype(wn), wn, WN_Intconst(WN_rtype(wn), 0));
+    WN *stid = WN_Stid(MTYPE_I4, 0, value, ty, wn);
+    WN_Set_Linenum(stid, GetSrcPos());
+    WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
+    Mark_temporaries_constructed(stid);
+    pop_dtor_for_copy_ctor_stack(WhirlBlockUtil::getCurrentBlock(), QualType(), depth);
+    wn = WN_Ldid(MTYPE_I4, 0, value, ty);
+  }
+  return wn;
+}
+
+WN *WhirlStmtBuilder::Convert_loop_marker(const Stmt *marker) {
+  for (size_t k = cond_var_loops.size(); k-- > 0; ) {
+    if (marker == cond_var_loops[k].test) {
+      break_continue_info_stack[break_continue_info_i].continue_level = scope_cleanup_i;
+      WN *cond = Convert_condition(cond_var_loops[k].cond);
+      WN *leave = WhirlBlockUtil::nwBlock();
+      const BreakStmt *brk = new (*_builder->Context()) BreakStmt(marker->getLocStart());
+      WN *jump = ConvertBreakStmt(brk); // (adds the destructor calls first)
+      WN_INSERT_BlockLast(leave, jump);
+      WhirlBlockUtil::popCurrentBlock();
+      return WN_CreateIf(cond, WN_CreateBlock(), leave);
+    }
+    if (marker == cond_var_loops[k].next) {
+      BREAK_CONTINUE_INFO &info = break_continue_info_stack[break_continue_info_i];
+      if (info.continue_label_idx)
+        Append_label(info.continue_label_idx, GetSrcPos());
+      // the label is placed: the loop must not add it again
+      info.continue_label_idx = LABEL_IDX_ZERO;
+      return NULL;
+    }
+  }
+  return NULL;
 }
 
 WN *WhirlStmtBuilder::ConvertIfStmt(const IfStmt *stmt) {
   TRACE_FUNC();
   TY_IDX cond_ty, then_ty, else_ty;
-  WN *test, *if_stmt;
-  if (stmt->getInit()) {
-    Is_True(false, ("append init whirl?"));
-    test = ConvertStmt(stmt->getInit());
+  WN *if_stmt;
+  if (!in_own_scope.count(stmt)) {
+    if (stmt->getInit() || Decl_needs_scope(stmt->getConditionVariable())) {
+      const Stmt *parts[] = { stmt->getInit(), stmt->getConditionVariableDeclStmt(), stmt };
+      return Convert_in_scope(parts, stmt);
+    }
+    if (stmt->getConditionVariable())
+      HandleConditionVar(stmt->getConditionVariable());
   }
-  if (stmt->getConditionVariable()) {
-    HandleConditionVar(stmt->getConditionVariable());
-  }
-  WhirlExprBuilder expr_bldr(_builder);
-  WN *cond_wn = expr_bldr.ConvertToNode(stmt->getCond());
-  Is_True(cond_wn != NULL, ("Child 0 of IF can not be NULL!"));
+  WN *cond_wn = Convert_condition(stmt->getCond());
 
   const size_t cleanup_depth = dtor_for_copy_ctor_stack.size();
   WN *then_block = WhirlBlockUtil::nwBlock();
@@ -3193,7 +3364,6 @@ WN *WhirlStmtBuilder::ConvertIfStmt(const IfStmt *stmt) {
   }
   WhirlBlockUtil::popCurrentBlock();
   pop_dtor_for_copy_ctor_stack(else_block, QualType(), cleanup_depth);
-  cond_wn = Handle_cond_wn(cond_wn);
   if_stmt = WN_CreateIf(cond_wn, then_block, else_block);
   WN_Set_Linenum(if_stmt, SetSrcPos(getLocation(stmt)));
   return if_stmt;
@@ -3228,6 +3398,7 @@ WhirlStmtBuilder::ConvertLabelStmt(const LabelStmt *stmt) {
   LABEL_IDX label_idx = _builder->Get_label_idx(stmt->getDecl());
   SRCPOS spos = SetSrcPos(getLocation(stmt));
   Append_label(label_idx, spos);
+  label_dtor_depth[stmt->getDecl()] = dtor_call_stack.size();
   WN *wn = ConvertStmt(stmt->getSubStmt());
   return wn;
 }
@@ -3416,17 +3587,19 @@ WN *WhirlStmtBuilder::ConvertSwitchStmt(const SwitchStmt *stmt) {
   TRACE_FUNC();
 
   SRCPOS spos = SetSrcPos(getLocation(stmt));
-  WN *init_wn, *if_stmt, *body_blk;
-  if (stmt->getInit()) {
-    init_wn = ConvertStmt(stmt->getInit());
-  }
-
-  if (stmt->getConditionVariable()) {
-    HandleConditionVar(stmt->getConditionVariable());
+  WN *body_blk = NULL;
+  if (!in_own_scope.count(stmt)) {
+    if (stmt->getInit() || Decl_needs_scope(stmt->getConditionVariable())) {
+      const Stmt *parts[] = { stmt->getInit(), stmt->getConditionVariableDeclStmt(), stmt };
+      return Convert_in_scope(parts, stmt);
+    }
+    if (stmt->getConditionVariable())
+      HandleConditionVar(stmt->getConditionVariable());
   }
 
   // handle conditioon
   const Expr *cond = stmt->getCond();
+  const size_t cond_cleanup_depth = dtor_for_copy_ctor_stack.size();
   WhirlExprBuilder expr_bldr(_builder);
   WN* cond_wn = expr_bldr.ConvertToNode(cond);
   Is_True(cond_wn != NULL, ("Child 0 of IF can not be NULL!"));
@@ -3448,7 +3621,10 @@ WN *WhirlStmtBuilder::ConvertSwitchStmt(const SwitchStmt *stmt) {
     WN_Set_Linenum(stid, GetSrcPos());
     WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
     cond_wn = WN_Ldid(index_mtype, 0, save_expr_st, index_ty);
+    Mark_temporaries_constructed(stid);
   }
+  pop_dtor_for_copy_ctor_stack(WhirlBlockUtil::getCurrentBlock(), QualType(),
+                               cond_cleanup_depth);
   if (++switch_info_i == switch_info_max) {
     switch_info_max   = ENLARGE(switch_info_max);
     switch_info_stack = (SWITCH_INFO *) realloc (switch_info_stack,
@@ -3641,11 +3817,6 @@ WN *WhirlStmtBuilder::ConvertDefaultStmt(const DefaultStmt *stmt) {
 WN *WhirlStmtBuilder::ConvertWhileStmt(const WhileStmt *stmt) {
   TRACE_FUNC();
 
-  // convert cond var if present
-  if (stmt->getConditionVariable()) {
-    HandleConditionVar(stmt->getConditionVariable());
-  }
-
   return ConvertLoopStmt(stmt);
 }
 
@@ -3777,6 +3948,8 @@ WN *WhirlStmtBuilder::ConvertStmt(const Stmt *stmt) {
         break;
 #endif
     case Stmt::NullStmtClass:
+      if (!cond_var_loops.empty())
+        wn = Convert_loop_marker(stmt);
       break;
 #ifdef C2W_ENABLE_OBJC
     case Stmt::ObjCAtCatchStmtClass:
