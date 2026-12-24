@@ -152,13 +152,13 @@ LEB128Bytecode::Expand(Bytecode& bc,
 
     if (m_value.isSigned())
     {
-        *neg_thres = -(1<<(size*7-1));
-        *pos_thres = (1<<(size*7-1))-1;
+        *neg_thres = -(1L<<(size*7-1));
+        *pos_thres = (1L<<(size*7-1))-1;
     }
     else
     {
         *neg_thres = 0;
-        *pos_thres = (1<<(size*7))-1;
+        *pos_thres = (1L<<(size*7))-1;
     }
     *keep = true;
     return true;
@@ -186,18 +186,21 @@ LEB128Bytecode::Output(Bytecode& bc, BytecodeOutput& bc_out)
             bc_out.getDiagnostics().Report(m_value.getSource().getBegin(),
                                            diag::warn_negative_uleb128);
 
-        // pad out in case final value is smaller than expanded size
-        unsigned long size = SizeLEB128(*intn, m_value.isSigned());
-        while (size < m_value.getSize())
-        {
-            if (m_value.isSigned())
-                Write8(bytes, intn->getSign() < 0 ? 0xff : 0x80);
-            else
-                Write8(bytes, 0x80);
-            ++size;
-        }
         // write final value
-        WriteLEB128(bytes, *intn, m_value.isSigned());
+        unsigned long size = WriteLEB128(bytes, *intn, m_value.isSigned());
+
+        // Pad out in case the final value is smaller than the expanded size:
+        // redundant high-order bytes go after the value, each byte but the
+        // last with the continuation bit.
+        if (size < m_value.getSize())
+        {
+            const unsigned char fill =
+                (m_value.isSigned() && intn->getSign() < 0) ? 0x7f : 0x00;
+            bytes[bytes.size()-1] |= 0x80;
+            while (++size < m_value.getSize())
+                Write8(bytes, fill | 0x80);
+            Write8(bytes, fill);
+        }
     }
     bc_out.OutputBytes(bytes, bc.getSource());
     return true;
