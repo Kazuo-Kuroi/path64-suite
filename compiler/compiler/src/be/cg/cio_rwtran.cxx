@@ -3206,6 +3206,10 @@ CIO_RWTRAN::CICSE_Transform( BB *body )
       // NOT ALWAYS NECESSARY!  IMPROVE THIS!
       INT tn_index = hTN_MAP32_Get( tn_last_op, change.new_tns[0] );
 #ifdef KEY
+      /* Path64: the value stored is from an earlier iteration. */
+      if ( OP_omega( change.source, opnd ) != 0 )
+	change.new_tns[0] = Build_TN_Like( change.new_tns[0] );
+      else
       /* fix bug#1989 where the store value is not put in the table. */
       if( tn_index == 0 )
 	change.new_tns[0] = Build_TN_Like( change.new_tns[0] );      
@@ -3235,6 +3239,23 @@ CIO_RWTRAN::CICSE_Transform( BB *body )
 	    change.new_tns[res] = Build_TN_Like( change.new_tns[res] );
 	}
     }
+
+    // Path64: two sources can hold the same TN, as in p[i+1] = x; p[i+2] = x.
+    // The values that they supply to the first iterations differ, so each
+    // source needs a TN of its own.
+    if ( index_dup < 0 )
+      for ( INT res = OP_results( change.op ) - 1; res >= 0; --res )
+	for ( INT other = oppor_index - 2; other >= 0; --other ) {
+	  CICSE_change& change2 = opportunities[other];
+	  if ( ! change2.okay ) continue;
+	  INT res2;
+	  for ( res2 = OP_results( change2.op ) - 1; res2 >= 0; --res2 )
+	    if ( change2.new_tns[res2] == change.new_tns[res] ) break;
+	  if ( res2 >= 0 ) {
+	    change.new_tns[res] = Build_TN_Like( change.new_tns[res] );
+	    break;
+	  }
+	}
 
     // Determine whether removing op will require inserting TN copies
     // IMPROVE THIS LATER!
@@ -3277,6 +3298,23 @@ CIO_RWTRAN::CICSE_Transform( BB *body )
 #endif
   }
 
+  // Path64: when the result of one eliminated OP is the value that another
+  // one reuses, replacing it by new_tn[omega] would move the prolog values of
+  // the second into the TN of the first, which has its own.  Keep the result
+  // as a copy instead.
+  for ( index = 0; index < oppor_count; ++index ) {
+    CICSE_change& change = opportunities[index];
+    if ( ! change.okay ) continue;
+    for ( index2 = 0; index2 < oppor_count; ++index2 ) {
+      CICSE_change& change2 = opportunities[index2];
+      if ( ! change2.okay ) continue;
+      for ( INT res = OP_results( change.op ) - 1; res >= 0; --res )
+	for ( INT res2 = OP_results( change2.op ) - 1; res2 >= 0; --res2 )
+	  if ( change2.new_tns[res2] == OP_result( change.op, res ) )
+	    change.need_copy[res] = TRUE;
+    }
+  }
+
   // Display opportunities
   if ( _trace_CG_RTran ) {
     #pragma mips_frequency_hint NEVER
@@ -3307,7 +3345,7 @@ CIO_RWTRAN::CICSE_Transform( BB *body )
 				   1, change.omega ) ) {
 
       // Cancel all optimizations with this source
-      for ( INT ch_index = oppor_count; ch_index >= 0; --ch_index )
+      for ( INT ch_index = oppor_count - 1; ch_index >= 0; --ch_index )
 	if ( opportunities[ch_index].source == change.source )
 	  opportunities[ch_index].okay = FALSE;
     }

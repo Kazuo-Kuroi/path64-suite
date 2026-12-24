@@ -182,8 +182,11 @@ WN *REDUCTION_MANAGER::Find_Match(WN *store,OPCODE rhs_opcode, WN *rhs) {
 #ifndef KEY
   if (OPCODE_operator(rhs_opcode) == OPR_SUB) {
 #else
-  if (OPCODE_operator(rhs_opcode) == OPR_SUB || 
-      OPCODE_operator(rhs_opcode) == OPR_DIV) {
+  // Path64: also look at this operator, not only at the outermost one: in
+  // t = a + (b - t) the sign of t alternates, so it is not a reduction.
+  if (OPCODE_operator(rhs_opcode) == OPR_SUB ||
+      OPCODE_operator(rhs_opcode) == OPR_DIV ||
+      WN_operator(rhs) == OPR_SUB || WN_operator(rhs) == OPR_DIV) {
 #endif
     if (Opcode_Match(WN_opcode(kid0), rhs_opcode)) { // recurse
       return Find_Match(store,rhs_opcode,kid0);
