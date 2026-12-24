@@ -57,6 +57,9 @@
 #endif // USE_PCH
 #pragma hdrstop
 
+#include <set>
+#include <vector>
+
 
 #ifdef _KEEP_RCS_ID
 #define opt_cfg_CXX	"opt_cfg.cxx"
@@ -89,9 +92,18 @@ static char *rcs_id = 	opt_cfg_CXX"$Revision: 1.30 $";
 #include "opt_tail.h"
 #include "w2op.h"
 
+static BOOL
+Is_handler_entry(const BB_NODE *bb)
+{
+  return bb->Kind() == BB_ENTRY && bb->Entrywn() != NULL &&
+	 WN_operator(bb->Entrywn()) == OPR_LABEL &&
+	 WN_Label_Is_Handler_Begin(bb->Entrywn());
+}
+
 CFG::CFG(MEM_POOL *pool, MEM_POOL *lpool)
      : _bb_vec(pool),
        _entry_vec(pool),
+       _region_handlers(pool),
        _exit_vec(pool),
        _notreach_vec(pool),
        _agoto_pred_vec(pool),
@@ -105,6 +117,7 @@ CFG::CFG(MEM_POOL *pool, MEM_POOL *lpool)
   _sc_pool = NULL;
   _bb_vec.Alloc_array(CFG_BB_TAB_SIZE);
   _entry_vec.Alloc_array(CFG_ALTENTRY_TAB_SIZE);
+  _region_handlers.Alloc_array(CFG_ALTENTRY_TAB_SIZE);
   _exit_vec.Alloc_array(CFG_EARLYEXIT_TAB_SIZE);
   _notreach_vec.Alloc_array(CFG_EARLYEXIT_TAB_SIZE);
   _agoto_pred_vec.Alloc_array(CFG_BB_TAB_SIZE);  // TODO: NEW CONSTANT HERE?
@@ -139,6 +152,7 @@ CFG::CFG(MEM_POOL *pool, MEM_POOL *lpool)
   _rid = NULL;
   _rgn_level = RL_UNKNOWN;
   _has_regions = FALSE;
+  _has_black_box = FALSE;
   _dohead_cnt = 0;
   WN_Simplifier_Enable(FALSE);
   _trace = Get_Trace(TP_GLOBOPT, CFG_DUMP_FLAG);
@@ -152,6 +166,7 @@ CFG::~CFG()
   //                       _agoto_pred_vec and _agoto_succ_vec
   _bb_vec.Free_array();
   _entry_vec.Free_array();
+  _region_handlers.Free_array();
   _exit_vec.Free_array();
   _notreach_vec.Free_array();
   _agoto_pred_vec.Free_array();
@@ -2483,6 +2498,7 @@ CFG::Add_one_region( WN *wn, END_BLOCK *ends_bb )
   if ( RID_level(rid) >= Rgn_level() ) { // black box region
     WN *wtmp;
     BB_NODE *bsave = _current_bb;
+    _has_black_box = TRUE;
 
     Append_wn_in( _current_bb, wn );
 
@@ -3724,10 +3740,31 @@ CFG::Prop_entry(BB_NODE *bb) const
   }
 }
 
+// The exception handlers that REGION can enter: a try block lists them
+// as gotos, the region of a call has one in its supplement.
+static void
+Region_handlers(const BB_REGION *region, std::vector<INT32> *labels)
+{
+  if (region->Region_pragma_list() != NULL)
+    for (WN *wn = WN_first(region->Region_pragma_list()); wn; wn = WN_next(wn))
+      if (WN_operator(wn) == OPR_GOTO)
+	labels->push_back(WN_label_number(wn));
+  if (region->Ereg_supp() != 0) {
+    INITV_IDX iv = INITO_val(region->Ereg_supp());
+    if (iv != 0 && INITV_kind(iv) == INITVKIND_BLOCK)
+      iv = INITV_blk(iv);
+    if (iv != 0 && INITV_kind(iv) == INITVKIND_LABEL)
+      labels->push_back(INITV_lab(iv));
+  }
+}
+
 // public version that just sets Reached() flag, and does not fill
 // in the notreached vector
+//
+// A handler is reached only if a region that can enter it is.  Otherwise
+// a handler in a dead try block would stay, without the region around it.
 void
-CFG::Find_not_reached(void)
+CFG::Find_not_reached( BOOL ignore_dead_handlers )
 {
   CFG_ITER cfg_iter(this);
   BB_NODE *bb;
@@ -3739,8 +3776,52 @@ CFG::Find_not_reached(void)
 
   // find those blocks that reach from an entry block
   Is_Trace(Trace(),(TFile,"CFG::Find_not_reached, prop_entry blocks:\n"));
+  std::vector<BB_NODE *> regions, next;
+  std::vector<INT32> labels;
+  std::set<BB_NODE *> has_region;
+  if (!_has_black_box && _entry_vec.Lastidx() > 0) {
+    FOR_ALL_NODE( bb, cfg_iter, Init() ) {
+      if (bb->Kind() == BB_REGIONSTART && bb->Regioninfo() != NULL) {
+	regions.push_back(bb);
+	Region_handlers(bb->Regioninfo(), &labels);
+      }
+    }
+    for (size_t i = 0; i < labels.size(); i++)
+      has_region.insert(Get_bb_from_label(labels[i]));
+    // Remember the handlers: when an empty region is removed, nothing can
+    // enter its handler any more.
+    std::set<BB_NODE *> known;
+    for (INT i = 0; i <= _region_handlers.Lastidx(); i++)
+      known.insert(_region_handlers[i]);
+    for (std::set<BB_NODE *>::iterator it = has_region.begin();
+	 it != has_region.end(); ++it)
+      if (*it != NULL && known.insert(*it).second)
+	_region_handlers.AddElement(*it);
+    if (ignore_dead_handlers)
+      has_region.swap(known);
+  }
   for (INT i=0; i <= _entry_vec.Lastidx(); i++) {
-    Prop_entry(_entry_vec[i]);
+    if (!Is_handler_entry(_entry_vec[i]) || !has_region.count(_entry_vec[i]))
+      Prop_entry(_entry_vec[i]);
+  }
+  // each handler can reach more regions
+  for (BOOL changed = TRUE; changed; regions.swap(next)) {
+    changed = FALSE;
+    next.clear();
+    for (size_t i = 0; i < regions.size(); i++) {
+      if (!regions[i]->Reached()) {
+	next.push_back(regions[i]);
+	continue;
+      }
+      changed = TRUE;
+      labels.clear();
+      Region_handlers(regions[i]->Regioninfo(), &labels);
+      for (size_t j = 0; j < labels.size(); j++) {
+	BB_NODE *handler = Get_bb_from_label(labels[j]);
+	if (handler != NULL && !handler->Reached())
+	  Prop_entry(handler);
+      }
+    }
   }
   Is_Trace(Trace(),(TFile,"\n"));
 }
@@ -3872,6 +3953,18 @@ CFG::Change_block_kind( BB_NODE *bb, BB_KIND newkind ) const
     // do it.
     if ( bb == Fake_entry_bb() )
       return;
+    // the handler of a dead try block
+    if ( Is_handler_entry(bb) ) {
+      INT kept = 0;
+      for (INT i = 0; i <= _entry_vec.Lastidx(); i++)
+	if (_entry_vec[i] != bb)
+	  _entry_vec[kept++] = _entry_vec[i];
+      if (kept <= _entry_vec.Lastidx())
+	const_cast<CFG *>(this)->_entry_vec.Decidx();
+      bb->Set_entrywn(NULL);
+      bb->Set_kind(newkind);
+      return;
+    }
     FmtAssert( FALSE,
       ("CFG::Change_block_kind: trying to change kind of entry bb:%d",
        bb->Id()) );

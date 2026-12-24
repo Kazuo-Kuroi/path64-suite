@@ -426,8 +426,11 @@ void ADD_EH_RANGE (RID * rid)
     if (RID_TYPE_eh(rid)) {
     	if (WN_block_empty(WN_region_pragmas(RID_rwn(rid))))
       	    range_list.add_range(rid);
-	else
+	else {
+	    // no range of its own, see SET_PARENT
+	    RID_eh_range_ptr(rid) = NULL;
 	    Set_ST_is_not_used (INITO_st(WN_ereg_supp(RID_rwn(rid))));
+	}
     }
 }
 #else
@@ -441,7 +444,10 @@ struct ADD_EH_RANGE {
 #endif // KEY
 
 /* The function object SET_PARENT finds the nearest ancestor 
- * EH region and sets the parent accordingly.
+ * EH region and sets the parent accordingly.  Try blocks are not in
+ * the list and must be skipped:  otherwise a region in a try block
+ * seems to have no parent, and flatten_regions leaves it overlapping
+ * the region around the try block.
  */
 
 struct SET_PARENT {
@@ -449,6 +455,8 @@ struct SET_PARENT {
     RID_PARENT_ITER first(r.rid);
     RID_PARENT_ITER last(NULL);
     first = std::find_if(++first, last, IS_EH_RID());
+    while (first != last && RID_eh_range_ptr(*first) == NULL)
+      first = std::find_if(++first, last, IS_EH_RID());
     if (first == last)
       r.parent = NULL;
     else

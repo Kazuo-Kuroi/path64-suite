@@ -214,6 +214,8 @@ void GOTO_TABLE::Build_Rec(WN *wn, WN *parent, BOOL inside_compgoto)
   } else if (opcode == OPC_LABEL) {
     Set_Parent(wn, parent);
     LABEL_DESCRIPTOR *ld = CXX_NEW(LABEL_DESCRIPTOR(wn, _offset), _pool);
+    if (WN_Label_Is_Handler_Begin(wn))
+      _contains_handler = TRUE;
     if (LABEL_kind (Label_Table[WN_label_number(wn)]) == LKIND_ASSIGNED) {
       _bad_label.Push(*ld);
     }
@@ -417,6 +419,23 @@ BOOL GOTO_TABLE::Ancestor_Through_If(GOTO_DESCRIPTOR *gd)
   return (Get_Parent(tmp) == Get_Parent(gd->Label_Wn));
 }
   
+// does the tree contain the start of an exception handler
+static BOOL
+Contains_Handler(WN *wn)
+{
+  if (WN_operator(wn) == OPR_LABEL)
+    return WN_Label_Is_Handler_Begin(wn);
+  if (WN_operator(wn) == OPR_BLOCK) {
+    for (WN *stmt = WN_first(wn); stmt; stmt = WN_next(stmt))
+      if (Contains_Handler(stmt)) return TRUE;
+    return FALSE;
+  }
+  if (OPERATOR_is_scf(WN_operator(wn)))
+    for (INT i = 0; i < WN_kid_count(wn); i++)
+      if (Contains_Handler(WN_kid(wn, i))) return TRUE;
+  return FALSE;
+}
+
 // is the goto a descendant of its label, with only one BLOCK and one IF in between
 BOOL GOTO_TABLE::Parent_Through_If(GOTO_DESCRIPTOR *gd)
 {
@@ -432,6 +451,9 @@ BOOL GOTO_TABLE::Parent_Through_If(GOTO_DESCRIPTOR *gd)
   tmp = Get_Parent(tmp);
   opcode = WN_opcode(tmp);
   if (opcode != OPC_IF) return FALSE;
+  // The control variable Move_Goto_Out needs would have no value when the
+  // rest of the IF is reached through an exception handler inside it.
+  if (_contains_handler && Contains_Handler(tmp)) return FALSE;
   return (Get_Parent(tmp) == Get_Parent(gd->Label_Wn));
 }
 
@@ -658,6 +680,17 @@ void GOTO_TABLE::Move_Goto_Out(GOTO_DESCRIPTOR *gd)
 			 offset, st, Be_Type_Tbl(Boolean_type), init_val);
     WN_Set_Linenum(stid, WN_Get_Linenum(gd->Label_Wn));
     WN_INSERT_BlockAfter(WN_region_body(tmp), NULL, stid);
+  }
+
+  // An exception handler is entered without passing the start of the
+  // function, and registers do not keep their values on the way there.
+  if (_contains_handler) {
+    init_val = WN_CreateIntconst(OPCODE_make_op(OPR_INTCONST, Boolean_type,
+						MTYPE_V), 0);
+    stid = WN_CreateStid(OPCODE_make_op(OPR_STID, MTYPE_V, Boolean_type),
+			 offset, st, Be_Type_Tbl(Boolean_type), init_val);
+    WN_Set_Linenum(stid, goto_line);
+    WN_INSERT_BlockBefore(Get_Parent(if_wn), if_wn, stid);
   }
 
   // Set the control value to the condition of the goto

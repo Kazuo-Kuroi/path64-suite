@@ -113,6 +113,8 @@ EXC_SCOPE_TRY_ITER::EXC_SCOPE_TRY_ITER(EXC_SCOPE *exc_scope)
         handler_bb = _exc_scope->Exc()->Cfg()->Get_bb_from_label(goto_label);
         Is_True(handler_bb != NULL,
 	        ("EXC_SCOPE_TRY_ITER::EXC_SCOPE_TRY_ITER NULL label BB"));
+        if (handler_bb->Kind() != BB_ENTRY)
+          continue;  // this region is dead, see CFG::Find_not_reached
         optchi = handler_bb->Firststmt();
         Is_True(WN_operator(optchi) == OPR_OPT_CHI,
             ("EXC_SCOPE_TRY_ITER::EXC_SCOPE_TRY_ITER: cannot find chi-list"));
@@ -141,6 +143,7 @@ EXC_SCOPE_TRY_ITER::EXC_SCOPE_TRY_ITER(EXC_SCOPE *exc_scope)
         handler_bb = _exc_scope->Exc()->Cfg()->Get_bb_from_label(goto_label);
         Is_True(handler_bb != NULL,
 	        ("EXC_SCOPE_TRY_ITER::EXC_SCOPE_TRY_ITER NULL label BB"));
+	if (handler_bb->Kind() == BB_ENTRY) {	// else this region is dead
 	optchi = handler_bb->Firststmt();
 	Is_True(WN_operator(optchi) == OPR_OPT_CHI,
 	    ("EXC_SCOPE_TRY_ITER::EXC_SCOPE_TRY_ITER: cannot find chi-list"));
@@ -154,6 +157,7 @@ EXC_SCOPE_TRY_ITER::EXC_SCOPE_TRY_ITER(EXC_SCOPE *exc_scope)
 	  _chi_list = CXX_NEW(CHI_LIST, &_mem_pool);
 	FOR_ALL_NODE(cnode, _chi_iter, Init(chi))
 	  _chi_list->Append(cnode->Copy_chi_node(&_mem_pool));
+	}
       }
     }
   }

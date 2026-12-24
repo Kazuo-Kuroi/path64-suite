@@ -162,12 +162,14 @@ class GOTO_TABLE {
   WN_MAP _parent_map;
   INT _offset;
   BOOL _contains_altentry;
+  BOOL _contains_handler;
 public:
   GOTO_TABLE(WN *func_nd, MEM_POOL *pool) : _gd(pool), _bad_label(pool),
 					    _altentry(pool), _pool(pool) {
     _offset = 0;
     _func_nd = func_nd;
-    _contains_altentry=FALSE;
+    _contains_altentry = FALSE;
+    _contains_handler = FALSE;
     Build();
   }
   void Remove_Gotos();

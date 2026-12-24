@@ -70,6 +70,8 @@
 #endif // USE_PCH
 #pragma hdrstop
 
+#include <vector>
+
 
 #include "defs.h"
 #include "be_errors.h"
@@ -451,6 +453,7 @@ public:
 		{ _dce_phase = DCE_DEAD_STORE; }
     BOOL Tracing(void) const	{ return _tracing; }
     BOOL Unreachable_code_elim(void) const;
+    BOOL Remove_dead_handlers(void) const;
     BOOL Dead_store_elim(void) ;
     void Init_return_vsym( void );
     
@@ -1772,6 +1775,80 @@ DCE::Unreachable_code_elim( void ) const
     _cfg->Invalidate_loops();
 
   return ( changed_cflow );
+}
+
+// ====================================================================
+// Remove_dead_handlers - remove the exception handlers whose regions
+// were all removed, and the blocks that only they reach.  Return TRUE if
+// any changes were made to the control-flow of the program.
+// ====================================================================
+
+BOOL
+DCE::Remove_dead_handlers( void ) const
+{
+  if ( ! _cfg->Has_region_handlers() )
+    return FALSE;
+
+  CFG_ITER cfg_iter(_cfg);
+  BB_NODE *bb;
+  std::vector<BB_NODE *> was_reached, dead;
+  std::vector<BB_NODE *> blocks;
+  FOR_ALL_NODE( bb, cfg_iter, Init() ) {
+    blocks.push_back(bb);
+    if ( bb->Reached() )
+      was_reached.push_back(bb);
+  }
+
+  _cfg->Find_not_reached();
+  for (size_t i = 0; i < blocks.size(); i++)
+    if ( blocks[i]->Reached() )
+      dead.push_back(blocks[i]);
+  _cfg->Find_not_reached( TRUE/*ignore_dead_handlers*/ );
+  size_t kept = 0;
+  for (size_t i = 0; i < dead.size(); i++)
+    if ( ! dead[i]->Reached() && _cfg->Removable_bb(dead[i]) )
+      dead[kept++] = dead[i];
+  dead.resize(kept);
+
+  // for the steps below, only the dead blocks are not reached
+  for (size_t i = 0; i < blocks.size(); i++)
+    blocks[i]->Set_reached();
+  for (size_t i = 0; i < dead.size(); i++)
+    dead[i]->Reset_reached();
+  if ( ! dead.empty() )
+    Check_unreachable_blocks();
+
+  for (size_t i = 0; i < dead.size(); i++) {
+    bb = dead[i];
+    if ( Tracing() )
+      fprintf( TFile, "DCE: Removing BB%" PRIdPTR " of a dead handler\n",
+	       bb->Id() );
+    Remove_unreached_statements( bb );
+    if ( bb->Kind() != BB_EXIT && bb->Kind() != BB_REGIONEXIT )
+      _cfg->Change_block_kind( bb, BB_GOTO );
+  }
+  for (size_t i = 0; i < dead.size(); i++) {
+    bb = dead[i];
+    BB_LIST *nextsucc = NULL;
+    for ( BB_LIST *succ_ref = bb->Succ(); succ_ref; succ_ref = nextsucc ) {
+      nextsucc = succ_ref->Next();
+      Update_predecessor_lists( succ_ref->Node() );
+    }
+    _cfg->Remove_bb( bb );
+  }
+
+  // the other blocks are as they were
+  for (size_t i = 0; i < blocks.size(); i++)
+    blocks[i]->Reset_reached();
+  for (size_t i = 0; i < was_reached.size(); i++)
+    was_reached[i]->Set_reached();
+  for (size_t i = 0; i < dead.size(); i++)
+    dead[i]->Reset_reached();
+
+  if ( dead.empty() )
+    return FALSE;
+  _cfg->Invalidate_loops();
+  return TRUE;
 }
 
 // ====================================================================
@@ -4979,6 +5056,7 @@ COMP_UNIT::Do_dead_code_elim(BOOL do_unreachable,
     dce.Set_phase_dead_store();
     dce.Init_return_vsym();
     unreachable = dce.Dead_store_elim();
+    unreachable |= dce.Remove_dead_handlers();
 
     if ( unreachable ) {
       Cfg()->Invalidate_and_update_aux_info(TRUE);

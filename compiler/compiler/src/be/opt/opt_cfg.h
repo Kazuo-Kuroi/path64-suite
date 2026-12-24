@@ -157,6 +157,7 @@ private:
 
   DYN_ARRAY<BB_NODE*> _bb_vec;     // handle to bb table   
   DYN_ARRAY<BB_NODE*> _entry_vec;  // hold all entry points
+  DYN_ARRAY<BB_NODE*> _region_handlers; // handlers a region could enter
   DYN_ARRAY<BB_NODE*> _exit_vec;   // hold early exit
   DYN_ARRAY<BB_NODE*> _notreach_vec;// bbs not reached from an entry
   DYN_ARRAY<BB_NODE*> _agoto_pred_vec; // bbs containing AGOTO statements
@@ -214,6 +215,7 @@ private:
   RID	      *_rid;		// RID pointer
   REGION_LEVEL _rgn_level;	// context for cfg: preopt/mainopt/rvi
   BOOL         _has_regions;	// does the cfg have region nodes?
+  BOOL         _has_black_box;	// does it keep a region as a statement?
   INT32        _dohead_cnt;     // number of DOHEAD block, for PRE
 
   BB_NODE_SET *_bb_set;         // A scratch bb set for temporary use
@@ -569,7 +571,11 @@ public:
 
   // Find blocks in the cfg that are not reached from an entrypoint
   // (sets Reached() flag for them)
-  void         Find_not_reached();
+  // with ignore_dead_handlers, a handler whose regions were all removed
+  // is not reached
+  void         Find_not_reached( BOOL ignore_dead_handlers = FALSE );
+  BOOL         Has_region_handlers(void) const
+		 { return _region_handlers.Lastidx() >= 0; }
 
   // Connect all agoto blocks to all labels that could be targets
   void         Connect_agotos();

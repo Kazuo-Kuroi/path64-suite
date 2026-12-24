@@ -787,28 +787,38 @@ DSE::Dead_store_elim( void ) const
       || Opt_stab()->Has_nonlocal_goto_target()
 #endif
      ) {
-    Add_MU_list_for_calls();
+    // A use added to a call in one handler can make a variable live into
+    // that handler, so the calls it protects need a use of it too. Repeat
+    // until no handler gets another live variable.
+    BOOL handler_changed;
+    do {
+      handler_changed = FALSE;
+      Add_MU_list_for_calls();
 
-    // update liveness because Add_MU_list_for_calls
-    // changed the real_use and any_use
-    FOR_ALL_NODE( ssa_id, ver_stab_iter, Init() ) {
-      VER_STAB_ENTRY *vse = Opt_stab()->Ver_stab_entry(ssa_id);
-    
-      if (vse->Type() == PHI_STMT) {
-	if (vse->Any_use()) {
-	  vse->Phi()->Set_live();
-          vse->Phi()->Reset_dse_dead();
-	}
-	else {
-	  vse->Phi()->Reset_live();    
-	  vse->Phi()->Set_dse_dead();    
-	}
+      // update liveness because Add_MU_list_for_calls
+      // changed the real_use and any_use
+      FOR_ALL_NODE( ssa_id, ver_stab_iter, Init() ) {
+        VER_STAB_ENTRY *vse = Opt_stab()->Ver_stab_entry(ssa_id);
+
+        if (vse->Type() == PHI_STMT) {
+          if (vse->Any_use()) {
+            vse->Phi()->Set_live();
+            vse->Phi()->Reset_dse_dead();
+          }
+          else {
+            vse->Phi()->Reset_live();
+            vse->Phi()->Set_dse_dead();
+          }
+        }
+        else if (vse->Type() == CHI_STMT) {
+          if (vse->Any_use() && !vse->Chi()->Live() &&
+              WN_operator(vse->Chi_wn()) == OPR_OPT_CHI)
+            handler_changed = TRUE;
+          vse->Chi()->Set_live(vse->Any_use());
+          vse->Chi()->Set_dse_dead(! vse->Any_use());
+        }
       }
-      else if (vse->Type() == CHI_STMT) {
-	vse->Chi()->Set_live(vse->Any_use());
-        vse->Chi()->Set_dse_dead(! vse->Any_use());
-      }
-    }
+    } while (handler_changed);
   }
 
   FOR_ALL_NODE( ssa_id, ver_stab_iter, Init() ) {

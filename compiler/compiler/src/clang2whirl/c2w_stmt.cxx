@@ -1303,6 +1303,19 @@ Optimize_cleanups(DTOR_ST_VECTOR *current, const DTOR_ST_VECTOR *prev)
   return true;
 }
 
+// Whether leaving the function from here destroys anything or ends a handler.
+static bool
+Unwinding_needs_cleanup()
+{
+  if (Check_dtor_call() || Check_dtor_for_copy_ctor() ||
+      !constructor_cleanups.empty() || !expression_cleanups.empty())
+    return true;
+  for (int i = scope_cleanup_i; i >= 0; i--)
+    if (isa<CXXCatchStmt>(scope_cleanup_stack[i].stmt))
+      return true;
+  return false;
+}
+
 LABEL_IDX
 WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_call) {
   const Stmt *t = NULL;
@@ -1421,6 +1434,10 @@ WhirlStmtBuilder::Lookup_cleanups(WN *wn, INITV_IDX& iv, bool is_dtor_or_ctor_ca
         h = cast<CXXTryStmt>(t)->getHandler(0);
         iv = Create_handler_list(scope_index);
         goto_idx = scope_cleanup_stack[scope_index].cmp_idx;
+        // an exception that no handler here catches must still stop in this
+        // function if something has to be destroyed on its way out
+        if (Unwinding_needs_cleanup())
+          Set_PU_needs_manual_unwinding(Get_Current_PU());
   }
   else // no enclosing try block
   {
@@ -1935,41 +1952,28 @@ Get_cleanup_info(DTOR_ST_VECTOR *cleanups, LABEL_IDX *goto_idx)
   Is_True(isa<CXXTryStmt>(scope_cleanup_stack[scope_cleanup_i+1].stmt),
           ("EH Processing Error"));
 
+  DTOR_CALL_STACK may_cleanup = dtor_call_stack;
   for (int i=scope_cleanup_i; i>=0; i--)
   {
-    DTOR_CALL_STACK may_cleanup = dtor_call_stack;
-    if (Check_dtor_call()) {
-      while (may_cleanup.top().first == current_stmt &&
-             may_cleanup.top().second.second != ST_IDX_ZERO) {
+    const Stmt *scope = scope_cleanup_stack[i].stmt;
+    while (!may_cleanup.empty() && may_cleanup.top().first == scope) {
+      if (may_cleanup.top().second.second != ST_IDX_ZERO)
         cleanups->push_back(may_cleanup.top().second);
-        may_cleanup.pop();
-      }
+      may_cleanup.pop();
     }
-    if (isa<CXXTryStmt>(scope_cleanup_stack[i].stmt)) {
+    if (isa<CXXCatchStmt>(scope))
+      cleanups->push_back(DTOR_ST_PAIR(QualType(), END_CATCH_CLEANUP));
+    if (isa<CXXTryStmt>(scope)) {
       Append_expression_cleanups(cleanups,i);
       *goto_idx = scope_cleanup_stack[i].cmp_idx;
       return false;
     }
   }
 
-  if (!processing_handler)
-  {
-    Append_constructor_cleanups(cleanups);
-    Append_expression_cleanups(cleanups,-1);
-    *goto_idx = 0;
-    return true;
-  }
-  HANDLER_INFO hi = current_handler;
-  if (hi.handler_list->empty())
-  {
-    *goto_idx = 0;
-    return true;
-  }
-  else
-  {
-    *goto_idx = hi.cleanups_idx;
-    return false;
-  }
+  Append_constructor_cleanups(cleanups);
+  Append_expression_cleanups(cleanups,-1);
+  *goto_idx = 0;
+  return true;
 }
 
 // Called at the start of processing a try block
