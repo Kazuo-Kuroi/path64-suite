@@ -197,6 +197,7 @@ INT32 WOPT_Enable_Doend_Prop_Limit = 26; /* based on bug 13003 */
 #else
 INT32 WOPT_Enable_Prop_Limit = 14;	/* this is a guess, PV 468862 */
 #endif
+INT32 WOPT_Enable_Prop_Size_Limit = 1000; /* nodes, counting shared ones each time */
 #ifdef KEY
 BOOL  WOPT_Enable_Prop_Dope = FALSE;	/* propagate dope vector fields? */
 #endif
@@ -536,6 +537,8 @@ static OPTION_DESC Options_WOPT[] = {
     0, 0, 0,	&WOPT_Enable_Prop_Ivar, NULL },
   { OVK_BOOL,	OV_VISIBLE,	FALSE, "prop_cse",		"",
     0, 0, 0,	&WOPT_Enable_Prop_CSE, NULL },
+  { OVK_INT32,	OV_VISIBLE,	TRUE, "prop_size_limit",	"",
+    1000, 0, INT32_MAX,	&WOPT_Enable_Prop_Size_Limit, NULL },
   { OVK_INT32,	OV_VISIBLE,	TRUE, "prop_limit",		"",
     14, 0, INT32_MAX,	&WOPT_Enable_Prop_Limit, NULL }, /* PV 468862 */
 #ifdef KEY

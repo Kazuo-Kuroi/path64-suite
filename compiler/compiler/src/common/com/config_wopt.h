@@ -201,6 +201,7 @@ extern BOOL WOPT_Enable_Prop_Aggressive;/* use inverse function to avoid
 extern BOOL WOPT_Enable_Prop_Ivar;	/* copy propagation thru iload's */
 extern BOOL WOPT_Enable_Prop_CSE;       /* copy propagation of CSE expressions */
 extern INT32 WOPT_Enable_Prop_Limit;	/* tree height limit in copy prop */
+extern INT32 WOPT_Enable_Prop_Size_Limit; /* limit on the size of the propagated tree */
 #ifdef KEY
 extern INT32 WOPT_Enable_Doend_Prop_Limit; /* tree height limit in copy prop for DOEND BBs */
 extern BOOL  WOPT_Enable_Prop_Dope;	/* propagate dope vector fields? */

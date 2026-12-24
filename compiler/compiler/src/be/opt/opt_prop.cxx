@@ -1049,6 +1049,40 @@ COPYPROP::Prop_const_init_scalar(CODEREP *x, AUX_ID var_aux_id)
 }
 
 // ====================================================================
+//  Exceeds_tree_size - whether the expression has more than *budget nodes
+//  when it is written out as a tree.  Expressions share their common
+//  subexpressions, so the tree can be exponentially larger than what is in
+//  memory: each x ^= x << 13 doubles it.  The height limit does not notice
+//  that.  The walk stops as soon as the budget is used up.
+// ====================================================================
+static BOOL
+Exceeds_tree_size(const CODEREP *x, INT32 *budget)
+{
+  if (--(*budget) < 0)
+    return TRUE;
+  switch (x->Kind()) {
+  case CK_IVAR:
+    if (x->Ilod_base() && Exceeds_tree_size(x->Ilod_base(), budget))
+      return TRUE;
+    return x->Opr() == OPR_ILOADX && Exceeds_tree_size(x->Index(), budget);
+  case CK_OP:
+    for (INT32 i = 0; i < x->Kid_count(); i++)
+      if (Exceeds_tree_size(x->Opnd(i), budget))
+	return TRUE;
+    return FALSE;
+  default:
+    return FALSE;
+  }
+}
+
+static BOOL
+Too_large_to_propagate(const CODEREP *x)
+{
+  INT32 budget = WOPT_Enable_Prop_Size_Limit;
+  return x->Non_leaf() && Exceeds_tree_size(x, &budget);
+}
+
+// ====================================================================
 //  COPYPROP::Prop_var - return the new root of the tree if copy 
 //  propagation results in a new tree
 // ====================================================================
@@ -1202,7 +1236,7 @@ COPYPROP::Prop_var(CODEREP *x, BB_NODE *curbb, BOOL icopy_phase,
 	  (MTYPE_is_float(dsctyp)||MTYPE_is_complex(dsctyp)))
         return NULL;
     }
-    if (prop == NOT_PROPAGATABLE)
+    if (prop == NOT_PROPAGATABLE || Too_large_to_propagate(expr))
       return NULL;
   }
 
@@ -1287,7 +1321,7 @@ COPYPROP::Prop_ivar(CODEREP *x, BB_NODE *curbb, BOOL icopy_phase,
         (MTYPE_is_float(dsctyp)||MTYPE_is_complex(dsctyp)))
       return NULL;
   }
-  if (prop == NOT_PROPAGATABLE)
+  if (prop == NOT_PROPAGATABLE || Too_large_to_propagate(expr))
     return NULL;
 
   x->DecUsecnt();
