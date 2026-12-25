@@ -3292,6 +3292,33 @@ Analyze_Spilling_Live_Range (
 }
 
 
+/* Copy <src> to <tgt>, which replaces it as operand <opndnum> of <op>.
+ * The width comes from <op>, not only from the TNs.  In
+ *   r = shri64 x, 32
+ * r may be a 4-byte TN.  The x86-style form is
+ *   r = x
+ *   r = shri64 r, 32
+ * where r holds all 64 bits of x between the two OPs, so a copy made there
+ * must not be a mov32.
+ */
+static void
+Copy_Operand (OP *op, INT opndnum, TN *tgt, TN *src, OPS *ops)
+{
+#ifdef TARG_X8664
+  if (Is_Target_64bit() &&
+      OP_opnd_size(op, opndnum) == 64 &&
+      TN_is_register(src) && TN_size(src) < 8 &&
+      TN_register_class(src) == ISA_REGISTER_CLASS_integer &&
+      TN_register_class(tgt) == ISA_REGISTER_CLASS_integer) {
+    Build_OP(TOP_mov64, tgt, src, ops);
+    Set_OP_copy(OPS_last(ops));
+    return;
+  }
+#endif
+  Exp_COPY(tgt, src, ops);
+}
+
+
 static void
 Add_Spill_Store_After_Def (TN *tn, INT def, BB *bb)
 {
@@ -3697,7 +3724,7 @@ Spill_Live_Range (
 	  if (op_tn == prev_tn) {
             if (!copy_added) {
 	      OPS copy_ops = OPS_EMPTY;
-	      Exp_COPY(new_tn, prev_tn, &copy_ops);
+	      Copy_Operand(op, opndnum, new_tn, prev_tn, &copy_ops);
 	      OP_srcpos(OPS_last(&copy_ops)) = OP_srcpos(op);
 	      if (Do_LRA_Trace(Trace_LRA_Spill)) {
 	        fprintf (TFile, "LRA_SPILL>> copy TN%d to TN%d for same_res OP\n", 
@@ -5073,6 +5100,15 @@ Adjust_X86_Style_For_BB (BB* bb, BOOL* redundant_code, MEM_POOL* pool)
       add_copy_after = TRUE;
     } else {
       tmp_opnd0 = result;
+      // In "r = shri64 x, 32", r may be a 4-byte TN.  From here on it also
+      // holds all of x, between the copy and OP.  Spill code and EBO go by
+      // the size of the TN, and would copy only half of that.
+      if (Is_Target_64bit() &&
+	  OP_opnd_size(op, 0) == 64 &&
+	  TN_register_class(result) == ISA_REGISTER_CLASS_integer &&
+	  TN_size(result) < 8 &&
+	  !TN_is_dedicated(result) && !TN_is_global_reg(result))
+	Set_TN_size(result, 8);
     }
 
     OPS ops = OPS_EMPTY;
@@ -5083,7 +5119,7 @@ Adjust_X86_Style_For_BB (BB* bb, BOOL* redundant_code, MEM_POOL* pool)
       if( TN_is_register( opnd1 ) &&
 	  TNs_Are_Equivalent( opnd1, result ) ){
 	TN* tmp_opnd1 = Build_TN_Like( opnd1 );
-	Exp_COPY( tmp_opnd1, opnd1, &ops );
+	Copy_Operand( op, opnd, tmp_opnd1, opnd1, &ops );
 	OP_srcpos(OPS_last(&ops)) = OP_srcpos(op);
 	Set_OP_opnd( op, opnd, tmp_opnd1 );
       }
@@ -5472,7 +5508,7 @@ void Move_Operand(BB* bb, OP* op, INT opnum, TN* dest_tn)
   }
 
   // copying operand
-  Exp_COPY(dest_tn, src_tn, &pre_ops);
+  Copy_Operand(op, opnum, dest_tn, src_tn, &pre_ops);
   OP_srcpos(OPS_last(&pre_ops)) = OP_srcpos(op);
 
   Set_OP_opnd(op, opnum, dest_tn);
@@ -5591,12 +5627,14 @@ Preallocate_Single_Register_Subclasses (BB* bb)
         }
       }
       BOOL has_use = FALSE;
+      INT use_opnd = 0;
       TN* new_opnd_tn = NULL;
       for (j = 0; j < OP_opnds(op); j++) {
         if (OP_opnd(op, j) == old_tn) {
 	  new_opnd_tn = Build_TN_Like( OP_opnd(op,j) );
           Set_OP_opnd(op, j, new_opnd_tn);
           has_use = TRUE;
+          use_opnd = j;
         }
       }
       OPS post_ops = OPS_EMPTY;
@@ -5618,7 +5656,7 @@ Preallocate_Single_Register_Subclasses (BB* bb)
 
       if (has_use) {
         OPS pre_ops = OPS_EMPTY;
-        Exp_COPY(new_opnd_tn, old_tn, &pre_ops);
+        Copy_Operand(op, use_opnd, new_opnd_tn, old_tn, &pre_ops);
 	OP_srcpos(OPS_last(&pre_ops)) = OP_srcpos(op);
         BB_Insert_Ops_Before(bb, op, &pre_ops);
       }

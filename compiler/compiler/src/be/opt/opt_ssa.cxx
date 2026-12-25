@@ -73,6 +73,7 @@ static char *rcs_id = 	opt_ssa_CXX"$Revision: 1.24 $";
 #include "bb_node_set.h"
 #include "tracing.h"
 
+#include "wn_lower.h"	// for Block_Copy_TY
 #include "opt_defs.h"
 #include "opt_config.h"
 #include "opt_htable.h"
@@ -1023,7 +1024,7 @@ SSA::Get_zero_version_CR(AUX_ID aux_id, OPT_STAB *opt_stab, VER_ID du)
 	  rtype = Mtype_TransferSign(MTYPE_U4, rtype);
 #endif
       }
-      ty = MTYPE_To_TY(rtype);
+      ty = Block_Copy_TY(rtype);
     }
     CODEREP *cr = _htable->Add_def(aux_id, 0, NULL, rtype, dtype,
 				   opt_stab->St_ofst(aux_id), ty, 0, TRUE);
@@ -1120,7 +1121,7 @@ SSA::Du2cr( CODEMAP *htable, OPT_STAB *opt_stab, VER_ID du,
 	    rtype = Mtype_TransferSign(MTYPE_U4, rtype);
 #endif
 	}
-        ty = MTYPE_To_TY(rtype);
+        ty = Block_Copy_TY(rtype);
       }
 
       cr = htable->Add_def(opt_stab->Du_aux_id(du),

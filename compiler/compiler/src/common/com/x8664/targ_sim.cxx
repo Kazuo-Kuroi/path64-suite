@@ -165,14 +165,78 @@ static enum X86_64_PARM_CLASS Merge_Classes(enum X86_64_PARM_CLASS class1,
   return X86_64_SSE_CLASS;
 }
 
+/* Merge the classes of the parts of <ty>, which is at <offset> in an aggregate
+ * of <slots> eightbytes, into classes. Return FALSE if the aggregate must be
+ * passed in memory: an object in it is not aligned (it is packed). Like GCC,
+ * look only at the first element of an array for that. */
+static BOOL Classify_Part(const TY_IDX ty, UINT64 offset, INT slots,
+			  BOOL check_align,
+			  enum X86_64_PARM_CLASS classes[MAX_CLASSES])
+{
+  if (TY_size(ty) == 0)
+    return TRUE;
+
+  if (TY_kind(ty) == KIND_STRUCT) {
+    if (TY_is_non_pod(ty))
+      return FALSE;
+    if (TY_fld(ty).Is_Null())
+      return TRUE;
+    FLD_ITER fld_iter = Make_fld_iter(TY_fld(ty));
+    do {
+      FLD_HANDLE fld(fld_iter);
+      if (FLD_is_bit_field(fld)) {
+	if (FLD_bsize(fld) != 0) {
+	  const UINT64 bit = (offset + FLD_ofst(fld)) * 8 + FLD_bofst(fld);
+	  const UINT64 last = (bit + FLD_bsize(fld) - 1) / 64;
+	  for (UINT64 slot = bit / 64; slot <= last && slot < slots; ++slot)
+	    classes[slot] = Merge_Classes(classes[slot], X86_64_INTEGER_CLASS);
+	}
+      }
+      else if (!Classify_Part(FLD_type(fld), offset + FLD_ofst(fld), slots,
+			      check_align, classes))
+	return FALSE;
+    } while (!FLD_last_field(fld_iter++));
+    return TRUE;
+  }
+
+  if (TY_kind(ty) == KIND_ARRAY) {
+    /* An array can start in one eightbyte and end in the next. */
+    const UINT64 elem_size = TY_size(TY_etype(ty));
+    if (elem_size == 0)
+      return TRUE;
+    for (UINT64 i = 0; i + elem_size <= TY_size(ty); i += elem_size) {
+      if (!Classify_Part(TY_etype(ty), offset + i, slots,
+			 check_align && i == 0, classes))
+	return FALSE;
+    }
+    return TRUE;
+  }
+
+  UINT64 align = TY_size(ty);
+  if (MTYPE_is_complex(TY_mtype(ty)))
+    align /= 2;
+  if (check_align && offset % align != 0)
+    return FALSE;
+
+  enum X86_64_PARM_CLASS subclasses[MAX_CLASSES];
+  const INT n = Classify_Aggregate(ty, subclasses);
+  if (n == 0)
+    return FALSE;
+  const UINT64 first = offset / 8;
+  const UINT64 last = (offset + TY_size(ty) - 1) / 8;
+  for (UINT64 slot = first; slot <= last && slot < slots; slot++)
+    classes[slot] = Merge_Classes(classes[slot],
+				  subclasses[MIN(slot - first, n - 1)]);
+  return TRUE;
+}
+
 /* return the number of doublewords passed in register, with classes giving
  * the register class used; return 0 if whole aggregate is passed in memory.
  * Implemented according to the X86-64 ABI */
 INT Classify_Aggregate(const TY_IDX ty, 
 			  enum X86_64_PARM_CLASS classes[MAX_CLASSES])
 {
-  INT i, n;
-  enum X86_64_PARM_CLASS subclasses[MAX_CLASSES];
+  INT i;
 
   if (TY_size(ty) > 16 || TY_size(ty) == 0 ||
       TY_is_non_pod(ty) /* || TY_is_packed(ty) bug 11892 */)
@@ -183,36 +247,8 @@ INT Classify_Aggregate(const TY_IDX ty,
     classes[i] = X86_64_NO_CLASS;
   if (TY_kind(ty) == KIND_STRUCT ||
       TY_kind(ty) == KIND_ARRAY) {
-    if (TY_kind(ty) == KIND_STRUCT) {
-      FLD_ITER fld_iter = Make_fld_iter(TY_fld(ty));
-      do {
-        FLD_HANDLE fld(fld_iter);
-        if (FLD_is_bit_field(fld)) {
-          if (FLD_bsize(fld) != 0) {
-            const UINT64 bit = FLD_ofst(fld) * 8 + FLD_bofst(fld);
-            const UINT64 last = (bit + FLD_bsize(fld) - 1) / 64;
-            for (UINT64 slot = bit / 64; slot <= last && slot < size_in_dwords; ++slot)
-              classes[slot] = Merge_Classes(classes[slot], X86_64_INTEGER_CLASS);
-          }
-          continue;
-        }
-        if (TY_size(FLD_type(fld)) == 0)
-	  continue;
-        n = Classify_Aggregate(FLD_type(fld), subclasses);
-        if (n == 0)
-	  return 0;
-        INT inx =	FLD_ofst(fld) / 8;
-        for (i = 0; i < n; i++) 
-	  classes[i + inx] = Merge_Classes(classes[i + inx], subclasses[i]);
-      } while (!FLD_last_field(fld_iter++));
-    }
-    else { /* (TY_kind(ty) == KIND_ARRAY) */
-      n = Classify_Aggregate(TY_etype(ty), subclasses);
-      if (n == 0)
-        return 0;
-      for (i = 0; i < size_in_dwords; i++)
-        classes[i] = subclasses[i % n];
-    }
+    if (!Classify_Part(ty, 0, size_in_dwords, TRUE, classes))
+      return 0;
     /* post merger cleanup */
     for (i = 0; i < size_in_dwords; i++) {
       if (classes[i] == X86_64_MEMORY_CLASS)

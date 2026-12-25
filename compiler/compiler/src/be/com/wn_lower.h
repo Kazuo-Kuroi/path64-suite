@@ -33,6 +33,13 @@
 
 #include "opt_alias_interface.h"
 
+/* The type for a load or store of part of an object as <mtype> that says
+ * nothing about the types in the object: a block copy, or an access that the
+ * compiler made up.  Unlike the predefined type, it may alias an object of any
+ * type under -OPT:alias=typed.
+ */
+extern TY_IDX Block_Copy_TY (TYPE_ID mtype);
+
 #ifdef __cplusplus
 extern "C" {
 #endif

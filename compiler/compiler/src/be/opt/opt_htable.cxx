@@ -92,6 +92,7 @@
 #include "bb_node_set.h"
 #include "opt_bb.h"
 #include "opt_cvtl_rule.h"
+#include "wn_lower.h"		// for Block_Copy_TY
 
 #include <strings.h>   // bcopy
 
@@ -1282,12 +1283,12 @@ CODEREP::Create_cpstmt(CODEREP *a, MEM_POOL*p)
     if (Kind() == CK_CONST) {
       a->Set_dtyp_strictly(Dtyp());
       a->Set_dsctyp(Dtyp());
-      a->Set_lod_ty(MTYPE_To_TY(Dtyp()));
+      a->Set_lod_ty(Block_Copy_TY(Dtyp()));
     }
     else {
       a->Set_dtyp(Dtyp());
       a->Set_dsctyp(Dtyp()); // in case 'this' is an expression
-      a->Set_lod_ty(MTYPE_To_TY(Dtyp()));
+      a->Set_lod_ty(Block_Copy_TY(Dtyp()));
     }
     a->Set_sign_extension_flag();
   }

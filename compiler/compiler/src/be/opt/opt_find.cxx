@@ -81,6 +81,7 @@ static char *rcs_id = 	opt_find_CXX"$Revision: 1.7 $";
 #include "opt_htable.h"
 #include "opt_mu_chi.h"
 #include "opt_ssa.h"
+#include "wn_lower.h"		// for Block_Copy_TY
 #include "bb_node_set.h"
 
 
@@ -347,7 +348,7 @@ BB_NODE::Find_def(const CODEREP *cr)
 		  retcr->Is_flag_set(CF_MADEUP_TYPE)) {
                 retcr->Set_dtyp(cr->Dtyp());
                 retcr->Set_dsctyp(cr->Dsctyp()); 
-                retcr->Set_lod_ty(MTYPE_To_TY(cr->Dsctyp()));
+                retcr->Set_lod_ty(Block_Copy_TY(cr->Dsctyp()));
 		retcr->Set_sign_extension_flag();
 		retcr->Reset_flag(CF_MADEUP_TYPE);
               }
@@ -406,7 +407,7 @@ BB_NODE::Find_def(const CODEREP *cr)
 		retcr->Is_flag_set(CF_MADEUP_TYPE)) {
               retcr->Set_dtyp(cr->Dtyp());
               retcr->Set_dsctyp(cr->Dsctyp()); 
-              retcr->Set_lod_ty(MTYPE_To_TY(cr->Dsctyp()));
+              retcr->Set_lod_ty(Block_Copy_TY(cr->Dsctyp()));
 	      retcr->Set_sign_extension_flag();
 	      retcr->Reset_flag(CF_MADEUP_TYPE);
             }

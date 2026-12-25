@@ -6412,7 +6412,7 @@ static WN *lower_return_mstid(WN *block, WN *tree, LOWER_ACTIONS actions)
 #endif
       wn = WN_CreateStid(OPR_STID, MTYPE_V, desc, 
 		         WN_store_offset(tree)+i*MTYPE_byte_size(mtype),
-			 WN_st_idx(tree), Be_Type_Tbl(desc), n_rhs);
+			 WN_st_idx(tree), Block_Copy_TY(desc), n_rhs);
       wn  = lower_store (block, wn, actions);
       WN_Set_Linenum(wn, current_srcpos);
     }
@@ -6482,7 +6482,7 @@ static WN *lower_return_mistore(WN *block, WN *tree, LOWER_ACTIONS actions)
       base_expr = WN_COPY_Tree(WN_kid1(tree));
       wn = WN_CreateIstore(OPR_ISTORE, MTYPE_V, mtype, 
 		           WN_store_offset(tree)+i*MTYPE_byte_size(mtype),
-			   Make_Pointer_Type(Be_Type_Tbl(mtype), FALSE), 
+			   Make_Pointer_Type(Block_Copy_TY(mtype), FALSE), 
 			   n_rhs, base_expr);
       WN_Set_Linenum(wn, WN_Get_Linenum(tree));
       wn  = lower_store (block, wn, actions);
@@ -7725,7 +7725,7 @@ static WN *lower_small_mstore(WN *mstore, LOWER_ACTIONS actions)
     WN *value;
     if (var[0])
       value = WN_CreateLdid(OPR_LDID, rtype, quantum, base[0] + offset, var[0],
-			    MTYPE_To_TY(quantum));
+			    Block_Copy_TY(quantum));
     else {
       TY_IDX src_ty = struct_memop_type(quantum, ty[0]);
       value = WN_CreateIload(OPR_ILOAD, rtype, quantum, base[0] + offset,
@@ -7738,7 +7738,7 @@ static WN *lower_small_mstore(WN *mstore, LOWER_ACTIONS actions)
     WN *store;
     if (var[1])
       store = WN_CreateStid(OPR_STID, MTYPE_V, quantum, base[1] + offset,
-			    var[1], MTYPE_To_TY(quantum), value);
+			    var[1], Block_Copy_TY(quantum), value);
     else {
       TY_IDX dst_ty = struct_memop_type(quantum, ty[1]);
       store = WN_CreateIstore(OPR_ISTORE, MTYPE_V, quantum, base[1] + offset,
@@ -7755,14 +7755,35 @@ static WN *lower_small_mstore(WN *mstore, LOWER_ACTIONS actions)
   return lower_block(newblock, actions);
 }
 
+// See wn_lower.h.
+TY_IDX
+Block_Copy_TY (TYPE_ID mtype)
+{
+  static TY_IDX copy_ty[MTYPE_LAST + 1];
+
+  if (!Alias_Pointer_Types)
+    return MTYPE_To_TY(mtype);
+  if (copy_ty[mtype] == TY_IDX_ZERO) {
+    TY_IDX predef = MTYPE_To_TY(mtype);
+    TY_IDX idx;
+    TY &ty = New_TY(idx);
+    TY_Init(ty, TY_size(predef), KIND_SCALAR, mtype, Save_Str(".block_copy"));
+    Set_TY_no_ansi_alias(ty);
+    Set_TY_align(idx, TY_align(predef));
+    copy_ty[mtype] = idx;
+  }
+  return copy_ty[mtype];
+}
+
 // If the size of the mtype (used in load/store) is the same as the size of 
-// the struct, return the struct's type, otherwise, return a predefined
-// type corresponding to mtype.
+// the struct, return the struct's type, otherwise, return a type for copying
+// part of it.
 static inline TY_IDX
 struct_memop_type (TYPE_ID mtype, TY_IDX struct_type)
 {
-    if (TY_size (struct_type) != MTYPE_byte_size (mtype))
-	Set_TY_IDX_index (struct_type, TY_IDX_index(MTYPE_To_TY (mtype)));
+    if (TY_kind (struct_type) != KIND_STRUCT ||
+	TY_size (struct_type) != MTYPE_byte_size (mtype))
+	Set_TY_IDX_index (struct_type, TY_IDX_index(Block_Copy_TY (mtype)));
     return struct_type;
 }
 
@@ -8877,7 +8898,7 @@ static WN *lower_mload(WN * /*block*/, WN *mload, LOWER_ACTIONS actions)
       WN	*value, *eval;
 
       // use quantum TY rather than srcTY since want quantum-sized loads.
-      value = WN_IloadLdid(quantum, offset, MTYPE_To_TY(quantum),
+      value = WN_IloadLdid(quantum, offset, Block_Copy_TY(quantum),
 			   MTYPE_To_PREG(Pointer_type), srcPreg);
 
       lower_copy_maps(mload, value, actions);
@@ -10924,7 +10945,7 @@ static WN *lower_return_val(WN *block, WN *tree, LOWER_ACTIONS actions)
 	algn = TY_align(ty_idx);
 	for (i = 0; i < RETURN_INFO_count(return_info); i++) {
 	  mtype = RETURN_INFO_mtype(return_info, i);
-	  ty_idx_used = Be_Type_Tbl(mtype);
+	  ty_idx_used = Block_Copy_TY(mtype);
 	  Set_TY_align(ty_idx_used, algn);
 	  preg    = RETURN_INFO_preg (return_info, i);
 	  preg_st = MTYPE_is_float(mtype) ? Float_Preg : Int_Preg;
@@ -10951,7 +10972,7 @@ static WN *lower_return_val(WN *block, WN *tree, LOWER_ACTIONS actions)
 	algn = TY_align(ty_idx);
 	for (i = 0; i < RETURN_INFO_count(return_info); i++) {
           mtype = RETURN_INFO_mtype(return_info, i);
-	  ty_idx_used = Be_Type_Tbl(mtype);
+	  ty_idx_used = Block_Copy_TY(mtype);
 	  Set_TY_align(ty_idx_used, algn);
 	  if (i == 0)
 	    n_rhs = WN_kid0(o_rhs);
@@ -10976,7 +10997,7 @@ static WN *lower_return_val(WN *block, WN *tree, LOWER_ACTIONS actions)
 	algn = TY_align(TY_pointed(WN_load_addr_ty(o_rhs)));
 	for (i = 0; i < RETURN_INFO_count(return_info); i++) {
           mtype = RETURN_INFO_mtype(return_info, i);
-	  ty_idx_used = Be_Type_Tbl(mtype);
+	  ty_idx_used = Block_Copy_TY(mtype);
 	  Set_TY_align(ty_idx_used, algn);
 	  if (i == 0)
 	    n_rhs = WN_kid0(o_rhs);

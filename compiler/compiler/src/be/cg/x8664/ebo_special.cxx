@@ -1092,26 +1092,10 @@ Special_Store_Load_Sequence (OP *load_op,
 
       BB_Insert_Op_After(OP_bb(load_op), load_op, new_op);
 
-      // Increment the reference counts for first_load_op's base/index TNs.
-      if (base_tninfo != NULL)
-	inc_ref_count(base_tninfo);
-      if (index_tninfo != NULL)
-	inc_ref_count(index_tninfo);
-
-      // Decrement the reference counts for load_op's base/index TNs.
-      INT idx;
-      idx = TOP_Find_Operand_Use(OP_code(load_op), OU_base);
-      if (idx >= 0 &&
-	  load_actual_tninfo[idx] != NULL) {
-	dec_ref_count(load_actual_tninfo[idx]);
-      }
-
-      idx = TOP_Find_Operand_Use(OP_code(load_op), OU_index);
-      if (idx >= 0 &&
-	  load_actual_tninfo[idx] != NULL) {
-	dec_ref_count(load_actual_tninfo[idx]);
-      }
-
+      // Leave the reference counts alone.  The caller decrements those of
+      // load_op's operands, and increments those of new_op's when it gets to
+      // it.  Decrementing twice can delete the definition of an address that
+      // the store still uses.
       return TRUE;
     }
   }

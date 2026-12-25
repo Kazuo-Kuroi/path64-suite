@@ -3645,6 +3645,17 @@ static BOOL check_size(WN *size, WN *src, WN *dst)
 }
 
 
+/* The pointee for the MLOAD and MSTORE of a memcpy or memset: bytes with the
+ * alignment of <wn>. The type that <wn> points to says nothing about the object
+ * there, and would be used by -OPT:alias=typed.
+ */
+static TY_IDX aux_bytes_type(WN *wn)
+{
+  TY_IDX ty = aux_compute_alignment(wn);
+  Set_TY_IDX_index(ty, TY_IDX_index(MTYPE_To_TY(MTYPE_U1)));
+  return ty;
+}
+
 static void aux_memory_msg(const char *msg, WN *tree, WN *mstore)
 {
 #if 0
@@ -3699,7 +3710,7 @@ static WN *aux_memset(WN *var, WN *con, WN *size)
   *  The mstore TY_align will determine the eventual alignment of the
   *  component ISTOREs, so improve the alignment if possible
   */
-  align = aux_compute_alignment(var);
+  align = aux_bytes_type(var);
 
  /*
   *  The semantics of memset require replicating the byte constant
@@ -3724,7 +3735,7 @@ static WN *aux_memcpy(WN *block, WN *src, WN *dst, WN *size)
   *  The TY_align will determine the eventual alignment of the
   *  component ILOAD/ISTOREs, so improve the alignment if possible
   */
-  srcTY = aux_compute_alignment(src);
+  srcTY = aux_bytes_type(src);
 
   if (TY_size(srcTY) != 0 &&
       WN_const_val(size) % TY_size(srcTY) != 0) {
@@ -3758,7 +3769,7 @@ static WN *aux_memcpy(WN *block, WN *src, WN *dst, WN *size)
   wn = WN_Ldid(Pointer_type, 0, st_src, srcTY_ptr);
   mload = WN_CreateMload(0, srcTY_ptr, wn, size);
 
-  dstTY = aux_compute_alignment(dst);
+  dstTY = aux_bytes_type(dst);
   dstTY_ptr = Make_Pointer_Type(dstTY);
 
   Set_TY_is_restrict(dstTY_ptr);
@@ -3775,7 +3786,7 @@ static WN *aux_memcpy(WN *block, WN *src, WN *dst, WN *size)
 #else
 
   mload = WN_CreateMload(0, srcTY_ptr, src, size);
-  dstTY = aux_compute_alignment(dst);
+  dstTY = aux_bytes_type(dst);
   dstTY_ptr = Make_Pointer_Type(dstTY);
   mstore = aux_CreateMstore(0, dstTY_ptr, mload, dst, WN_COPY_Tree(size));
 

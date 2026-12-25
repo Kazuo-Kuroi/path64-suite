@@ -88,6 +88,7 @@
 #include "tracing.h"	/* for TFile */
 #include "cxx_memory.h"
 
+#include "wn_lower.h"	// for Block_Copy_TY
 #include "opt_defs.h"
 #include "idx_32_set.h"
 #include "opt_cfg.h"
@@ -676,7 +677,7 @@ OPT_REVISE_SSA::Update_phis(BB_NODE *bb)
         rtype = OPCODE_rtype(Ldid_from_mtype(desc));
 #endif
       if (rtype != MTYPE_UNKNOWN && rtype != MTYPE_M) {
-        ty = MTYPE_To_TY(rtype);
+        ty = Block_Copy_TY(rtype);
       }      
       phi_res = _htable->Add_def(i, -1, NULL, rtype, desc, 
 			 _opt_stab->St_ofst(i), ty, 0, TRUE);
@@ -737,7 +738,7 @@ OPT_REVISE_SSA::Update_chi_list_for_old_var(STMTREP *stmt, AUX_ID i)
 #endif
 
 	if (rtype != MTYPE_UNKNOWN && rtype != MTYPE_M) {
-	  ty = MTYPE_To_TY(rtype);
+	  ty = Block_Copy_TY(rtype);
 	}
 	
 	chi_res = _htable->Add_def(i, -1, stmt, rtype, desc, 
@@ -774,7 +775,7 @@ OPT_REVISE_SSA::Update_chi_list_for_old_var(STMTREP *stmt, AUX_ID i)
 #endif
 	    
 	if (rtype != MTYPE_UNKNOWN && rtype != MTYPE_M) {
-	  ty = MTYPE_To_TY(rtype);
+	  ty = Block_Copy_TY(rtype);
 	}
 	
 	chi_res->Set_dtyp(rtype);
@@ -899,7 +900,7 @@ OPT_REVISE_SSA::Insert_mu_and_chi_list_for_new_var(STMTREP *stmt, AUX_ID i)
 #endif
 
 	if (rtype != MTYPE_UNKNOWN && rtype != MTYPE_M) {
-	  ty = MTYPE_To_TY(rtype);
+	  ty = Block_Copy_TY(rtype);
 	}    
 
     UINT field_id = sym->Field_id();
@@ -1427,7 +1428,7 @@ OPT_REVISE_SSA::Fold_lda_iloads(CODEREP *cr)
 #if 1 // bug fix sep-4-02
     if (x->Field_id() == 0 && dsctyp != MTYPE_M && 
 	TY_size(x->Lod_ty()) != MTYPE_byte_size(dsctyp))
-      x->Set_lod_ty(MTYPE_To_TY(dsctyp));
+      x->Set_lod_ty(Block_Copy_TY(dsctyp));
 #endif
     if (dsctyp == MTYPE_BS) // cannot use offset from opt_stab
       x->Set_offset(cr->Offset()+cr->Ilod_base()->Offset());
@@ -1563,7 +1564,7 @@ OPT_REVISE_SSA::Fold_lda_indirects(void)
 #if 1 // bug fix sep-4-02
 	  if (stmt->Lhs()->Field_id() == 0 && stmt->Lhs()->Dsctyp() != MTYPE_M && 
 	      TY_size(stmt->Lhs()->Lod_ty()) != MTYPE_byte_size(stmt->Lhs()->Dsctyp()))
-	    stmt->Lhs()->Set_lod_ty(MTYPE_To_TY(stmt->Lhs()->Dsctyp()));
+	    stmt->Lhs()->Set_lod_ty(Block_Copy_TY(stmt->Lhs()->Dsctyp()));
 #endif
 	  if (lhs->Dsctyp() == MTYPE_BS) // cannot use offset from opt_stab
 	    stmt->Lhs()->Set_offset(lhs->Offset()+lhs->Istr_base()->Offset());
