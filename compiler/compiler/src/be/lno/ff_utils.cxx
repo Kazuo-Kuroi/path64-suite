@@ -1106,6 +1106,19 @@ extern void Init_Ref_Stmt_Counter() {
   Gather_Ref_Stmt_Counter=0;
 }
 
+extern WN* Widest_Scalar_Ref(SCALAR_NODE* node)
+{
+  WN* widest=node->Bottom_nth(0)->Wn;
+  for (INT i=0; i<node->Elements(); i++) {
+    WN* wn=node->Bottom_nth(i)->Wn;
+    if (WN_desc(wn)==MTYPE_M)
+      return wn;
+    if (MTYPE_byte_size(WN_desc(wn)) > MTYPE_byte_size(WN_desc(widest)))
+      widest=wn;
+  }
+  return widest;
+}
+
 // Add all reads, writes and params in the tree 'wn' to the
 // appropriate list.
 // Return number of ARRAY references gathered or '-1'
@@ -1327,11 +1340,11 @@ extern BOOL Generate_Scalar_Dependence_For_Statement_Dependence_Graph(
   for (si=0; si<scalar_writes->Elements(); si++) {
   
     SCALAR_NODE *sinode = scalar_writes->Bottom_nth(si);
-    WN *scalar_write = sinode->Bottom_nth(0)->Wn;
+    WN *scalar_write = Widest_Scalar_Ref(sinode);
 
     for (INT sj=si; sj<scalar_writes->Elements(); sj++) {
       SCALAR_NODE *sjnode = scalar_writes->Bottom_nth(sj);
-      WN *scalar_write1 = sjnode->Bottom_nth(0)->Wn;
+      WN *scalar_write1 = Widest_Scalar_Ref(sjnode);
 
       if (Aliased(Alias_Mgr,scalar_write,scalar_write1)!=NOT_ALIASED) {
       // TODO: should check if Overlapped_Base should be used
@@ -1401,11 +1414,11 @@ extern BOOL Generate_Scalar_Dependence_For_Statement_Dependence_Graph(
   for (si=0; si<scalar_reads->Elements(); si++) {
   
     SCALAR_NODE *sinode = scalar_reads->Bottom_nth(si);
-    WN *scalar_read = sinode->Bottom_nth(0)->Wn;
+    WN *scalar_read = Widest_Scalar_Ref(sinode);
 
     for (INT sj=0; sj<scalar_writes->Elements(); sj++) {
       SCALAR_NODE *sjnode = scalar_writes->Bottom_nth(sj);
-      WN *scalar_write = sjnode->Bottom_nth(0)->Wn;
+      WN *scalar_write = Widest_Scalar_Ref(sjnode);
 
       if (Aliased(Alias_Mgr,scalar_read,scalar_write)!=NOT_ALIASED) {
 
@@ -1481,7 +1494,7 @@ extern BOOL Generate_Scalar_Dependence_For_Statement_Dependence_Graph(
     INT sj;
     for (sj=0; sj<scalar_writes->Elements(); sj++) {
       SCALAR_NODE *sjnode = scalar_writes->Bottom_nth(sj);
-      WN *scalar_write = sjnode->Bottom_nth(0)->Wn;
+      WN *scalar_write = Widest_Scalar_Ref(sjnode);
 
       if (Aliased(Alias_Mgr,param,scalar_write)!=NOT_ALIASED) {
 
@@ -1514,7 +1527,7 @@ extern BOOL Generate_Scalar_Dependence_For_Statement_Dependence_Graph(
 
     for (sj=0; sj<scalar_reads->Elements(); sj++) {
       SCALAR_NODE *sjnode = scalar_reads->Bottom_nth(sj);
-      WN *scalar_read = sjnode->Bottom_nth(0)->Wn;
+      WN *scalar_read = Widest_Scalar_Ref(sjnode);
 
       if (Aliased(Alias_Mgr,param,scalar_read)!=NOT_ALIASED) {
 

@@ -1106,6 +1106,23 @@ static BOOL Is_Aliased_With_Home(TN *tn, OP* op)
 
 /* ======================================================================
  *
+ * May_Overwrite_Home
+ *
+ * Path64: Determine if an op is a store that can change a part of the home
+ * location of tn, as a store of 4 bytes at w+6 does if the home is w+8.
+ *
+ * ======================================================================*/
+static BOOL May_Overwrite_Home(TN *tn, OP* op)
+{
+  if (!OP_store(op))
+    return FALSE;
+  WN *wn = Get_WN_From_Memory_OP(op);
+  return wn != NULL &&
+	 Aliased(Alias_Manager, TN_home(tn), wn) != NOT_ALIASED;
+}
+
+/* ======================================================================
+ *
  * CGSPILL_Insert_Ops_Before_First_Use
  *
  * See interface description
@@ -1119,8 +1136,11 @@ CGSPILL_Insert_Ops_Before_First_Use (TN *tn, BB *bb, OPS *ops)
   for (op = BB_first_op(bb); op != NULL; op = OP_next(op)) {
     INT i;
     for (i = 0; i < OP_opnds(op); i++) {
+      // Path64: a store that overlaps the home can come before the first use,
+      // if EBO replaced a copy of tn by tn itself.
       if (OP_opnd(op,i) == tn || 
-	  (TN_is_gra_homeable(tn) && Is_Aliased_With_Home(tn, op))) {
+	  (TN_is_gra_homeable(tn) &&
+	   (Is_Aliased_With_Home(tn, op) || May_Overwrite_Home(tn, op)))) {
 	CGSPILL_Insert_Ops_Before(bb, op, ops);
 	if (Trace_GRA_spill_placement) {
 	  #pragma mips_frequency_hint NEVER

@@ -4098,6 +4098,33 @@ BOOL OPT_STAB::Safe_to_speculate(AUX_ID id)
 }
 
 #if defined( KEY)
+// Path64: a store to a part of reg_sym becomes a store to all of it.  Check
+// whether that also writes a part of another symbol, which the original store
+// need not have touched, as with 4 bytes at w+6 and 4 bytes at w+8.  1- and
+// 2-byte symbols inside of reg_sym are no problem: they become parts of it, too.
+// A symbol that contains reg_sym is aliased with the original store.
+BOOL OPT_STAB::Overlaps_other_symbol(AUX_ID reg_sym)
+{
+  const INT64 start = aux_stab[reg_sym].Base_byte_ofst();
+  const INT64 end = start + aux_stab[reg_sym].Byte_size();
+  for (AUX_ID cur = aux_stab[reg_sym].St_group();
+       cur != 0 && cur != reg_sym;
+       cur = aux_stab[cur].St_group()) {
+    if (aux_stab[cur].Base() != aux_stab[reg_sym].Base())
+      continue;
+    const INT64 cur_start = aux_stab[cur].Base_byte_ofst();
+    const INT64 cur_end = cur_start + aux_stab[cur].Byte_size();
+    if (cur_end <= start || cur_start >= end)
+      continue;
+    if (cur_start <= start && cur_end >= end)
+      continue;
+    if (cur_start >= start && cur_end <= end && aux_stab[cur].Byte_size() < 4)
+      continue;
+    return TRUE;
+  }
+  return FALSE;
+}
+
 // x is a 1- or 2-byte-sized symbol.  checks whether it is part of an existing
 // 4- or 8-byte-sized symbol; if so, return that aux_id; otherwise, return 0
 AUX_ID OPT_STAB::Part_of_reg_size_symbol(AUX_ID x)
@@ -4128,7 +4155,8 @@ AUX_ID OPT_STAB::Part_of_reg_size_symbol(AUX_ID x)
 	continue;
       if (aux_stab[cur].Base_byte_ofst() <= aux_stab[x].Base_byte_ofst() &&
           (aux_stab[cur].Base_byte_ofst() + aux_stab[cur].Byte_size()) >= 
-	  (aux_stab[x].Base_byte_ofst() + aux_stab[x].Byte_size()))
+	  (aux_stab[x].Base_byte_ofst() + aux_stab[x].Byte_size()) &&
+	  !Overlaps_other_symbol(cur))
         break; 
     }
     if (cur != x)

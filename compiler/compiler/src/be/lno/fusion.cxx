@@ -717,12 +717,13 @@ static WN* Scalar_Dependence_Prevent_Fusion(WN* in_loop1, WN* in_loop2)
     INT si;
     for (si=0; si<scalar_writes1->Elements(); si++) {
       SCALAR_NODE* sinode=scalar_writes1->Bottom_nth(si);
-      WN* write1=sinode->Bottom_nth(0)->Wn;
+      WN* write1=Widest_Scalar_Ref(sinode);
       INT sj;
       for (sj=0; sj<scalar_writes2->Elements(); sj++) {
         SCALAR_NODE* sjnode=scalar_writes2->Bottom_nth(sj);
-        WN* write2=sjnode->Bottom_nth(0)->Wn;
-        if (Aliased(Alias_Mgr,write1,write2)!=NOT_ALIASED) {
+        WN* write2=Widest_Scalar_Ref(sjnode);
+        if (Aliased(Alias_Mgr,Widest_Scalar_Ref(sinode),
+                    Widest_Scalar_Ref(sjnode))!=NOT_ALIASED) {
           for (INT sii=0; sii<sinode->Elements(); sii++) {
             write1=sinode->Bottom_nth(sii)->Wn;
             REDUCTION_TYPE red_type;
@@ -743,8 +744,9 @@ static WN* Scalar_Dependence_Prevent_Fusion(WN* in_loop1, WN* in_loop2)
       }
       for (sj=0; sj<scalar_reads2->Elements(); sj++) {
         SCALAR_NODE* sjnode=scalar_reads2->Bottom_nth(sj);
-        WN* read2=sjnode->Bottom_nth(0)->Wn;
-        if (Aliased(Alias_Mgr,write1,read2)!=NOT_ALIASED) {
+        WN* read2=Widest_Scalar_Ref(sjnode);
+        if (Aliased(Alias_Mgr,Widest_Scalar_Ref(sinode),
+                    Widest_Scalar_Ref(sjnode))!=NOT_ALIASED) {
           for (INT sii=0; sii<sinode->Elements(); sii++) {
             write1=sinode->Bottom_nth(sii)->Wn;
             REDUCTION_TYPE red_type;
@@ -771,7 +773,8 @@ static WN* Scalar_Dependence_Prevent_Fusion(WN* in_loop1, WN* in_loop2)
         //   and
         //   k= ..
         //    = call(&m)        <= not aliased
-        if (Aliased(Alias_Mgr,param,write1)!=NOT_ALIASED) {
+        if (Aliased(Alias_Mgr,param,
+                    Widest_Scalar_Ref(sinode))!=NOT_ALIASED) {
           MEM_POOL_Pop(&FUSION_default_pool);
           return write1;
         }
@@ -779,7 +782,7 @@ static WN* Scalar_Dependence_Prevent_Fusion(WN* in_loop1, WN* in_loop2)
     }
     for (si=0; si<scalar_reads1->Elements(); si++) {
       SCALAR_NODE* sinode=scalar_reads1->Bottom_nth(si);
-      WN* read1=sinode->Bottom_nth(0)->Wn;
+      WN* read1=Widest_Scalar_Ref(sinode);
       for (INT sj=0; sj<params2->Elements(); sj++) {
         SCALAR_REF sjnode=params2->Bottom_nth(sj);
         WN* param=sjnode.Wn;
@@ -788,7 +791,8 @@ static WN* Scalar_Dependence_Prevent_Fusion(WN* in_loop1, WN* in_loop2)
         //   and
         //    = .. k
         //    = call(&m)        <= not aliased
-        if (Aliased(Alias_Mgr,param,read1)!=NOT_ALIASED) {
+        if (Aliased(Alias_Mgr,param,
+                    Widest_Scalar_Ref(sinode))!=NOT_ALIASED) {
           MEM_POOL_Pop(&FUSION_default_pool);
           return read1;
         }
@@ -797,12 +801,13 @@ static WN* Scalar_Dependence_Prevent_Fusion(WN* in_loop1, WN* in_loop2)
 
     for (si=0; si<scalar_writes2->Elements(); si++) {
       SCALAR_NODE* sinode=scalar_writes2->Bottom_nth(si);
-      WN* write2=sinode->Bottom_nth(0)->Wn;
+      WN* write2=Widest_Scalar_Ref(sinode);
       INT sj;
       for (sj=0; sj<scalar_reads1->Elements(); sj++) {
         SCALAR_NODE* sjnode=scalar_reads1->Bottom_nth(sj);
-        WN* read1=sjnode->Bottom_nth(0)->Wn;
-        if (Aliased(Alias_Mgr,write2,read1)!=NOT_ALIASED) {
+        WN* read1=Widest_Scalar_Ref(sjnode);
+        if (Aliased(Alias_Mgr,Widest_Scalar_Ref(sinode),
+                    Widest_Scalar_Ref(sjnode))!=NOT_ALIASED) {
           for (INT sii=0; sii<sinode->Elements(); sii++) {
             write2=sinode->Bottom_nth(sii)->Wn;
             REDUCTION_TYPE red_type;
@@ -829,7 +834,8 @@ static WN* Scalar_Dependence_Prevent_Fusion(WN* in_loop1, WN* in_loop2)
         //   and
         //   k= ..
         //    = call(&m)        <= not aliased
-        if (Aliased(Alias_Mgr,param,write2)!=NOT_ALIASED) {
+        if (Aliased(Alias_Mgr,param,
+                    Widest_Scalar_Ref(sinode))!=NOT_ALIASED) {
           MEM_POOL_Pop(&FUSION_default_pool);
           return write2;
         }
@@ -837,7 +843,7 @@ static WN* Scalar_Dependence_Prevent_Fusion(WN* in_loop1, WN* in_loop2)
     }
     for (si=0; si<scalar_reads2->Elements(); si++) {
       SCALAR_NODE* sinode=scalar_reads2->Bottom_nth(si);
-      WN* read2=sinode->Bottom_nth(0)->Wn;
+      WN* read2=Widest_Scalar_Ref(sinode);
       for (INT sj=0; sj<params1->Elements(); sj++) {
         SCALAR_REF sjnode=params1->Bottom_nth(sj);
         WN* param=sjnode.Wn;
@@ -846,7 +852,8 @@ static WN* Scalar_Dependence_Prevent_Fusion(WN* in_loop1, WN* in_loop2)
         //   and
         //    = .. k
         //    = call(&m)        <= not aliased
-        if (Aliased(Alias_Mgr,param,read2)!=NOT_ALIASED) {
+        if (Aliased(Alias_Mgr,param,
+                    Widest_Scalar_Ref(sinode))!=NOT_ALIASED) {
           MEM_POOL_Pop(&FUSION_default_pool);
           return read2;
         }
@@ -2973,11 +2980,12 @@ static void Fusion_Du_Update(
     INT si;
     for (si=0; si<scalar_writes2->Elements(); si++) {
       SCALAR_NODE* sinode=scalar_writes2->Bottom_nth(si);
-      WN* write=sinode->Bottom_nth(0)->Wn;
+      WN* write=Widest_Scalar_Ref(sinode);
       for (INT sj=0; sj<scalar_reads1->Elements(); sj++) {
         SCALAR_NODE* sjnode=scalar_reads1->Bottom_nth(sj);
-        WN* read=sjnode->Bottom_nth(0)->Wn;
-        if (Aliased(Alias_Mgr,write,read)!=NOT_ALIASED) {
+        WN* read=Widest_Scalar_Ref(sjnode);
+        if (Aliased(Alias_Mgr,Widest_Scalar_Ref(sinode),
+                    Widest_Scalar_Ref(sjnode))!=NOT_ALIASED) {
           for (INT sii=0; sii<sinode->Elements(); sii++) {
             write=sinode->Bottom_nth(sii)->Wn;
             for (INT sjj=0; sjj<sjnode->Elements(); sjj++) {
@@ -2994,11 +3002,12 @@ static void Fusion_Du_Update(
     // to all reads in the second loop
     for (si=0; si<scalar_writes1->Elements(); si++) {
       SCALAR_NODE* sinode=scalar_writes1->Bottom_nth(si);
-      WN* write=sinode->Bottom_nth(0)->Wn;
+      WN* write=Widest_Scalar_Ref(sinode);
       for (INT sj=0; sj<scalar_reads2->Elements(); sj++) {
         SCALAR_NODE* sjnode=scalar_reads2->Bottom_nth(sj);
-        WN* read=sjnode->Bottom_nth(0)->Wn;
-        if (Aliased(Alias_Mgr,write,read)!=NOT_ALIASED) {
+        WN* read=Widest_Scalar_Ref(sjnode);
+        if (Aliased(Alias_Mgr,Widest_Scalar_Ref(sinode),
+                    Widest_Scalar_Ref(sjnode))!=NOT_ALIASED) {
           for (INT sii=0; sii<sinode->Elements(); sii++) {
             write=sinode->Bottom_nth(sii)->Wn;
             for (INT sjj=0; sjj<sjnode->Elements(); sjj++) {
@@ -3018,8 +3027,9 @@ static void Fusion_Du_Update(
       INT si;
       for (si=0; si<scalar_writes1->Elements(); si++) {
         SCALAR_NODE* sinode=scalar_writes1->Bottom_nth(si);
-        WN* write=sinode->Bottom_nth(0)->Wn;
-        if (Aliased(Alias_Mgr,param,write)!=NOT_ALIASED) {
+        WN* write=Widest_Scalar_Ref(sinode);
+        if (Aliased(Alias_Mgr,param,
+                    Widest_Scalar_Ref(sinode))!=NOT_ALIASED) {
           for (INT sii=0; sii<sinode->Elements(); sii++) {
             write=sinode->Bottom_nth(sii)->Wn;
             Du_Mgr->Delete_Def_Use(write,param);
@@ -3030,8 +3040,9 @@ static void Fusion_Du_Update(
       }
       for (si=0; si<scalar_writes2->Elements(); si++) {
         SCALAR_NODE* sinode=scalar_writes2->Bottom_nth(si);
-        WN* write=sinode->Bottom_nth(0)->Wn;
-        if (Aliased(Alias_Mgr,param,write)!=NOT_ALIASED) {
+        WN* write=Widest_Scalar_Ref(sinode);
+        if (Aliased(Alias_Mgr,param,
+                    Widest_Scalar_Ref(sinode))!=NOT_ALIASED) {
           for (INT sii=0; sii<sinode->Elements(); sii++) {
             write=sinode->Bottom_nth(sii)->Wn;
             Du_Mgr->Delete_Def_Use(write,param);
@@ -3042,8 +3053,9 @@ static void Fusion_Du_Update(
       }
       for (si=0; si<scalar_reads1->Elements(); si++) {
         SCALAR_NODE* sinode=scalar_reads1->Bottom_nth(si);
-        WN* read=sinode->Bottom_nth(0)->Wn;
-        if (Aliased(Alias_Mgr,param,read)!=NOT_ALIASED) {
+        WN* read=Widest_Scalar_Ref(sinode);
+        if (Aliased(Alias_Mgr,param,
+                    Widest_Scalar_Ref(sinode))!=NOT_ALIASED) {
           for (INT sii=0; sii<sinode->Elements(); sii++) {
             read=sinode->Bottom_nth(sii)->Wn;
             Du_Mgr->Delete_Def_Use(LWN_Get_Parent(param),read);
@@ -3054,8 +3066,9 @@ static void Fusion_Du_Update(
       }
       for (si=0; si<scalar_reads2->Elements(); si++) {
         SCALAR_NODE* sinode=scalar_reads2->Bottom_nth(si);
-        WN* read=sinode->Bottom_nth(0)->Wn;
-        if (Aliased(Alias_Mgr,param,read)!=NOT_ALIASED) {
+        WN* read=Widest_Scalar_Ref(sinode);
+        if (Aliased(Alias_Mgr,param,
+                    Widest_Scalar_Ref(sinode))!=NOT_ALIASED) {
           for (INT sii=0; sii<sinode->Elements(); sii++) {
             read=sinode->Bottom_nth(sii)->Wn;
             Du_Mgr->Delete_Def_Use(LWN_Get_Parent(param),read);

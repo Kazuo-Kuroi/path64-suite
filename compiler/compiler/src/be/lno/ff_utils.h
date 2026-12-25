@@ -114,6 +114,11 @@ extern WN* Find_SCF_Inside(WN* parent_wn, OPCODE opc);
 
 extern void FF_Mark_Inner_Loop_Info(WN* loop);
 
+// Path64: the references of a SCALAR_NODE start at the same address, but can
+// have different sizes.  Return the largest one, which overlaps everything that
+// any of them overlaps.
+extern WN* Widest_Scalar_Ref(SCALAR_NODE* node);
+
 extern void Init_Ref_Stmt_Counter();
 
 extern INT32 New_Gather_References(WN *wn, REF_LIST_STACK *writes,

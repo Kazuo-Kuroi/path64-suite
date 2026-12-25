@@ -1387,6 +1387,7 @@ public:
   BOOL     Safe_to_speculate(AUX_ID);
 
 #ifdef KEY
+  BOOL     Overlaps_other_symbol(AUX_ID);
   AUX_ID   Part_of_reg_size_symbol(AUX_ID);
 #endif
 
