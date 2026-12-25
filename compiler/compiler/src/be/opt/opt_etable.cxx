@@ -1423,22 +1423,40 @@ EXP_WORKLST::Insert_occurrence(EXP_OCCURS *occ, ETABLE *etable)
 //  Leaf nodes are CK_VAR, CK_LDA, CK_CONST, CK_RCONST and 
 //   PARM nodes of INTRINSIC_OP.
 //
+//  Path64: loads of one variable that extend it in different ways, as in
+//  (long)(int)u and (long)u, give different values.  Two versions of the
+//  variable can have different types, so compare them unless ignore_ext.
+//
 static BOOL
-Are_different(CODEREP *cr1, CODEREP *cr2)
+Extended_differently(const CODEREP *var1, const CODEREP *var2)
+{
+#ifdef TARG_X8664
+  return MTYPE_is_integral(var1->Dtyp()) && MTYPE_is_integral(var2->Dtyp()) &&
+	 MTYPE_size_min(var1->Dsctyp()) < MTYPE_size_min(var1->Dtyp()) &&
+	 MTYPE_size_min(var2->Dsctyp()) < MTYPE_size_min(var2->Dtyp()) &&
+	 var1->Is_sign_extd() != var2->Is_sign_extd();
+#else
+  return FALSE;
+#endif
+}
+
+static BOOL
+Are_different(CODEREP *cr1, CODEREP *cr2, BOOL ignore_ext = FALSE)
 {
   if (cr1 == cr2) return FALSE;
   if (cr1->Kind() != cr2->Kind()) return TRUE;
 
   switch (cr1->Kind()) {
   case CK_VAR:
-    return cr1->Aux_id() != cr2->Aux_id();
+    return cr1->Aux_id() != cr2->Aux_id() ||
+	   (!ignore_ext && Extended_differently(cr1, cr2));
   case CK_IVAR:
     if (cr1->Opr() == OPR_PARM ) {
       // must have same opcode
       if ( cr1->Op() != cr2->Op() ) return TRUE;
 
       // same opcodes, but check if kids are different
-      if (Are_different( cr1->Ilod_base(), cr2->Ilod_base()))
+      if (Are_different( cr1->Ilod_base(), cr2->Ilod_base(), ignore_ext))
 	  return TRUE;
 
       if ((cr1->Ivar_mu_node() == NULL) != (cr2->Ivar_mu_node() == NULL))
@@ -1464,7 +1482,7 @@ Are_different(CODEREP *cr1, CODEREP *cr2)
 //  With LPRE and SPRE, both must be CK_VAR.
 //
 BOOL
-EXP_WORKLST::Is_the_same_as(const CODEREP *cr)
+EXP_WORKLST::Is_the_same_as(const CODEREP *cr, BOOL ignore_ext)
 {
 
 #ifdef Is_True_On
@@ -1515,11 +1533,11 @@ EXP_WORKLST::Is_the_same_as(const CODEREP *cr)
       gcr = Exp()->Istr_base();
     if (lcr == NULL) 
       lcr = cr->Istr_base();
-    if (Are_different(lcr, gcr))
+    if (Are_different(lcr, gcr, ignore_ext))
       return FALSE;
 
     if (cr->Opr() == OPR_ILOADX) {
-      if (Are_different(cr->Index(), Exp()->Index()))
+      if (Are_different(cr->Index(), Exp()->Index(), ignore_ext))
 	return FALSE;
     }
     else {
@@ -1543,7 +1561,7 @@ EXP_WORKLST::Is_the_same_as(const CODEREP *cr)
       lcr = cr->Mload_size();
       if (lcr == NULL)
 	lcr = cr->Mstore_size();
-      if (Are_different(lcr, gcr))
+      if (Are_different(lcr, gcr, ignore_ext))
 	return FALSE;
     }
     else if (OPERATOR_is_scalar_iload (cr->Opr())) {
@@ -1595,7 +1613,7 @@ EXP_WORKLST::Is_the_same_as(const CODEREP *cr)
 #endif
 
     for (IDX_32 i=0; i<Exp()->Kid_count(); i++) {
-      if (Are_different(cr->Opnd(i),Exp()->Opnd(i)))
+      if (Are_different(cr->Opnd(i),Exp()->Opnd(i), ignore_ext))
 	return FALSE;
     }
 
@@ -2389,7 +2407,8 @@ ETABLE::Schedule_for_ocopy(EXP_OCCURS *const occ)
 // Path64: EXP was generated from ORIG by replacing variables by the operands
 // of their phis (Generate_cur_expr).  Such an operand has the type of its own
 // definition.  If ORIG loads a 32-bit variable as a 64-bit value, the operand
-// has to be extended too.  Return EXP itself if nothing has to be done.
+// has to be extended too, or converted if its load extends it the other way.
+// Return EXP itself if nothing has to be done.
 // =====================================================================
 static CODEREP *
 Extend_phi_operands(CODEREP *exp, const CODEREP *orig, CODEMAP *htable)
@@ -2403,18 +2422,26 @@ Extend_phi_operands(CODEREP *exp, const CODEREP *orig, CODEMAP *htable)
   for (INT i = 0; i < exp->Kid_count(); i++) {
     CODEREP *kid = exp->Opnd(i);
     const CODEREP *orig_kid = orig->Opnd(i);
+    CODEREP *new_kid = NULL;
     if (kid->Kind() == CK_VAR && orig_kid->Kind() == CK_VAR &&
+	Extended_differently(kid, orig_kid))
+      new_kid = kid->Var_type_conversion(htable, orig_kid->Dtyp(),
+					 orig_kid->Dsctyp(), orig_kid->Lod_ty(),
+					 orig_kid->Field_id());
+    else if (kid->Kind() == CK_VAR && orig_kid->Kind() == CK_VAR &&
 	(orig_kid->Dsctyp() == MTYPE_I4 || orig_kid->Dsctyp() == MTYPE_U4) &&
 	(orig_kid->Dtyp() == MTYPE_I8 || orig_kid->Dtyp() == MTYPE_U8) &&
-	(kid->Dtyp() == MTYPE_I4 || kid->Dtyp() == MTYPE_U4)) {
+	(kid->Dtyp() == MTYPE_I4 || kid->Dtyp() == MTYPE_U4))
+      new_kid = kid->Fixup_loaded_type(orig_kid->Dtyp(), orig_kid->Dsctyp(),
+				       htable);
+    if (new_kid != NULL) {
       if (cr == NULL) {
 	cr = Alloc_stack_cr(exp->Extra_ptrs_used());
 	cr->Copy(*exp);
 	cr->Set_usecnt(0);
 	cr->Set_coderep_id(0);
       }
-      cr->Set_opnd(i, kid->Fixup_loaded_type(orig_kid->Dtyp(),
-					     orig_kid->Dsctyp(), htable));
+      cr->Set_opnd(i, new_kid);
     }
   }
   if (cr != NULL)
@@ -2471,12 +2498,12 @@ ETABLE::Perform_deferred_ocopy_and_get_new_exprs(EXP_WORKLST *const worklist)
 #ifdef Is_True_On
     // The saved value may have been truncated and then extended, too.
     CODEREP *saved_exp = stmt->Rhs();
-    while (!worklist->Is_the_same_as(saved_exp) &&
+    while (!worklist->Is_the_same_as(saved_exp, TRUE) &&
 	   saved_exp->Kind() == CK_OP &&
 	   (saved_exp->Opr() == OPR_CVT || saved_exp->Opr() == OPR_CVTL))
       saved_exp = saved_exp->Opnd(0);
 #endif
-    Is_True(worklist->Is_the_same_as(saved_exp),
+    Is_True(worklist->Is_the_same_as(saved_exp, TRUE),
 	    ("ETABLE::Perform_deferred_ocopy_and_get_new_exprs: "
 	     "Store to temp must save current expression"));
     Is_True(occ->Occurrence() == stmt->Rhs() ||

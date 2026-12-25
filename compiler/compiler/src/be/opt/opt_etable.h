@@ -1640,7 +1640,7 @@ public:
   BOOL            Remove_real_occurrence(STMTREP *stmt);
 
   // 'this' is the same as 'cr'
-  BOOL            Is_the_same_as(const CODEREP *cr);
+  BOOL            Is_the_same_as(const CODEREP *cr, BOOL ignore_ext = FALSE);
 
   // Given a BB, find the phi occurrence (if any) in that BB
   EXP_OCCURS     *Lookup_phi_occ(const BB_NODE *bb);

@@ -1129,7 +1129,20 @@ WN* Replace_Wnexp_With_Exp_Copy(WN* wn, WN* expr, DU_MANAGER* du,
   TYPE_ID    mtype = WN_rtype(wn);
   TYPE_ID    ctype = WN_rtype(copy);
   if (mtype != ctype && MTYPE_is_integral(mtype)) {
-    WN* new_copy = LWN_Int_Type_Conversion(copy, mtype);
+    WN* new_copy;
+    // A 64-bit load of a 32-bit variable extends it by the type of the variable,
+    // whatever the type of the expression that was stored there:
+    //   int a[]; long b[];  a[i] = u4_expr; b[i] = a[i];
+    if ((WN_operator(wn) == OPR_LDID || WN_operator(wn) == OPR_ILOAD) &&
+	(WN_desc(wn) == MTYPE_I4 || WN_desc(wn) == MTYPE_U4) &&
+	(ctype == MTYPE_I4 || ctype == MTYPE_U4) &&
+	(mtype == MTYPE_I8 || mtype == MTYPE_U8)) {
+      new_copy = WN_Cvt(WN_desc(wn), mtype, copy);
+      if (new_copy != copy && WN_kid_count(new_copy) > 0 &&
+	  WN_kid0(new_copy) == copy)
+	LWN_Set_Parent(copy, new_copy);
+    } else
+      new_copy = LWN_Int_Type_Conversion(copy, mtype);
     if (copy != new_copy && 
         (WN_operator(new_copy) == OPR_CVT || 
          WN_operator(new_copy) == OPR_CVTL))

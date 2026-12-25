@@ -2243,6 +2243,9 @@ Load_Gives_Same_Value( ARC *arc )
     return OP_result_size( pred, 0 ) == OP_result_size( succ, 0 );
   if ( OP_result_size( succ, 0 ) != bytes * 8 )
     return FALSE;
+  // A copy of a float TN moves only as many bytes as the TN has.
+  if ( rclass == ISA_REGISTER_CLASS_float && TN_size( value ) < bytes )
+    return FALSE;
   // The upper half of a 64-bit value, which the store dropped, must not come
   // back.
   return ! Is_Target_64bit() || rclass != ISA_REGISTER_CLASS_integer ||
@@ -2616,6 +2619,12 @@ CIO_RWTRAN::Append_TN_Copy( TN *tn_dest, TN *tn_from, OP *point, UINT8 omega )
   // Make sure only one OP was inserted
   Is_True( OP_next( op_copy ) == old_op_next,
 	   ( "CIO_RWTRAN::Append_TN_Copy appended more than one new OP" ) );
+#ifdef TARG_X8664
+  // Path64: a 64-bit store of a TN of 4 bytes writes all of the register.
+  if ( OP_code( op_copy ) == TOP_mov32 && Is_Target_64bit() &&
+       TN_size( tn_dest ) == 8 )
+    OP_Change_Opcode( op_copy, TOP_mov64 );
+#endif
   OP_srcpos( op_copy ) = OP_srcpos( point );
   if ( Is_DB_OP_Init( point ) )
     DB_Copy_Aux_OP( op_copy, point );
@@ -3287,6 +3296,19 @@ CIO_RWTRAN::CICSE_Transform( BB *body )
 	    change.new_tns[res] = Build_TN_Like( change.new_tns[res] );
 	}
     }
+
+#ifdef TARG_X8664
+    // Path64: a small constant that a 64-bit store writes is in a TN of 4 bytes,
+    // as in p[i] += k; p[i+2] = 3.  The value that the prolog supplies to the
+    // first iterations needs all of the register.
+    if ( index_dup < 0 )
+      for ( INT res = OP_results( change.op ) - 1; res >= 0; --res ) {
+	TN *tn_result = OP_result( change.op, res );
+	if ( TN_register_class( tn_result ) == ISA_REGISTER_CLASS_integer &&
+	     TN_size( change.new_tns[res] ) < TN_size( tn_result ) )
+	  change.new_tns[res] = Build_TN_Like( tn_result );
+      }
+#endif
 
     // Path64: two sources can hold the same TN, as in p[i+1] = x; p[i+2] = x.
     // The values that they supply to the first iterations differ, so each

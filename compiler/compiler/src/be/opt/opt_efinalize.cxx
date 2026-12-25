@@ -109,9 +109,9 @@ EXP_WORKLST::Insert_one_operand(      ETABLE  *const etable,
   // In the following assertion, checking
   // (was_integral_load_store && Is_the_same_as(insert_cr->Opnd(0)))
   // first is not OK because insert_cr can be a CK_VAR node.
-  Is_True(Is_the_same_as(insert_cr) ||
+  Is_True(Is_the_same_as(insert_cr, TRUE) ||
 	  (was_integral_load_store && 
-	   Is_the_same_as(insert_cr->Opnd(0))),
+	   Is_the_same_as(insert_cr->Opnd(0), TRUE)),
 	  ("EXP_WORKLST::Insert_one_operand: Rehashing must not "
 	   "change expression"));
   Is_Trace(etable->Tracing(), (TFile, "Inserted expression:\n"));
