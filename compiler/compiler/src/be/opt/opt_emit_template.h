@@ -164,6 +164,10 @@ Gen_exp_wn(CODEREP *exp, EMITTER *emitter)
 	      if (exp->Dsctyp() == MTYPE_U4 && exp->Dtyp() == MTYPE_I8) {
 		kid->Set_dtyp(MTYPE_U8);
 	      }
+	      // The signedness of the load comes from the source type.
+	      else if (exp->Dsctyp() == MTYPE_I4 && exp->Dtyp() == MTYPE_U8) {
+		kid->Set_dtyp(MTYPE_I8);
+	      }
 	      kid->Set_dsctyp(Mtype_TransferSign(kid->Dtyp(), kid->Dsctyp()));
 	      wn = Gen_exp_wn(kid, emitter);
 	      kid->Set_dtyp(mtype_d);
@@ -215,8 +219,7 @@ Gen_exp_wn(CODEREP *exp, EMITTER *emitter)
 	    // Leave U8U4LDID and not U4U4LDID as the operand of a 64-bit
 	    // expression.  The next WOPT phase could not tell that a value which
 	    // it propagates there has to be zero-extended.
-	    if (Is_Target_64bit() &&
-		(exp->Op() == OPC_U8U4CVT || exp->Op() == OPC_I8U4CVT) &&
+	    if ((exp->Op() == OPC_U8U4CVT || exp->Op() == OPC_I8U4CVT) &&
 		(WN_opcode(opnd) == OPC_U4U4LDID ||
 		 WN_opcode(opnd) == OPC_U4U4ILOAD))
 	      WN_set_rtype(opnd, MTYPE_U8);

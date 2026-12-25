@@ -678,30 +678,40 @@ static void  Expand_Split_Int_Cmp( TOP cmp_opcode, TN* src1_lo, TN* src2_lo,
 
   Cur_BB = bb_exit;
 
-  if( result != tmp_result ){
+  if( result != tmp_result )
     Exp_COPY( result, tmp_result, ops );
-    if( Get_TN_Pair( result ) == NULL )
-      return;
-  }
 
-  TN* result_hi = Create_TN_Pair( result, MTYPE_I8 );
-  Build_OP( TOP_ldc32, result_hi, Gen_Literal_TN(0,4), ops );
+  // The result has 32 bits.  Do not create an upper half: <result> may belong
+  // to a 32-bit variable that is set elsewhere without one.
+  if( Get_TN_Pair( result ) != NULL )
+    Build_OP( TOP_ldc32, Get_TN_Pair( result ), Gen_Literal_TN(0,4), ops );
 }
 
 
 static void Expand_Split_Cvtl( TYPE_ID mtype, TOP top, TN* result, TN* src, OPS* ops )
 {
+  // Do not read a dedicated <result> again: the copy to it has to be last.
+  if( TN_is_dedicated( result ) ){
+    TN* tmp = Build_TN_Like( result );
+    Create_TN_Pair( tmp, mtype );
+    Expand_Split_Cvtl( mtype, top, tmp, src, ops );
+    Expand_Copy( result, tmp, mtype, ops );
+    return;
+  }
+
   TN* result_hi = Create_TN_Pair( result, mtype );
 
   switch( top ){
   case TOP_movsbq:
+    // bit 31 of <src> is not the sign of the 8-bit value
     Build_OP( TOP_movsbl, result, src, ops );
-    Build_OP( TOP_sari32,  result_hi, src, Gen_Literal_TN(31,4), ops );
+    Build_OP( TOP_sari32,  result_hi, result, Gen_Literal_TN(31,4), ops );
     break;
 
   case TOP_movswq:
+    // bit 31 of <src> is not the sign of the 16-bit value
     Build_OP( TOP_movswl, result, src, ops );
-    Build_OP( TOP_sari32,  result_hi, src, Gen_Literal_TN(31,4), ops );
+    Build_OP( TOP_sari32,  result_hi, result, Gen_Literal_TN(31,4), ops );
     break;
 
   case TOP_movslq:
@@ -1232,6 +1242,9 @@ void Expand_Convert_Length ( TN *dest, TN *src, TN *length_tn, TYPE_ID mtype,
       
     } else {
       Build_OP( TOP_andi32, dest, src, Gen_Literal_TN((1<<val)-1, 4), ops );
+      if( OP_NEED_PAIR(mtype) )
+	Build_OP( TOP_ldc32, Create_TN_Pair( dest, mtype ),
+		  Gen_Literal_TN(0, 4), ops );
     }
 
     return;
@@ -6752,7 +6765,10 @@ Exp_COPY (TN *tgt_tn, TN *src_tn, OPS *ops, BOOL copy_pair)
     ISA_REGISTER_CLASS src_rc = TN_register_class(src_tn);
 
     if (tgt_rc == src_rc && tgt_rc == ISA_REGISTER_CLASS_integer) {
-      Build_OP( is_64bit ? TOP_mov64 : TOP_mov32, tgt_tn, src_tn, ops );
+      // In m32 an integer register holds 32 bits, whatever the TNs' size: an
+      // 8-byte TN is then one half of a pair, or a value whose high half is 0.
+      const TOP mov = is_64bit && Is_Target_64bit() ? TOP_mov64 : TOP_mov32;
+      Build_OP( mov, tgt_tn, src_tn, ops );
       Set_OP_copy (OPS_last(ops));
 
       // Copy the hi part of a TN pair.  Bug 8755.
@@ -6770,7 +6786,7 @@ Exp_COPY (TN *tgt_tn, TN *src_tn, OPS *ops, BOOL copy_pair)
 	    hi_tgt_tn != NULL) {
 	  Is_True((hi_tgt_tn != NULL) && (hi_src_tn != NULL),
 		  ("Exp_COPY: src or target TN pair missing"));
-	  Build_OP(is_64bit ? TOP_mov64 : TOP_mov32, hi_tgt_tn, hi_src_tn, ops);
+	  Build_OP(mov, hi_tgt_tn, hi_src_tn, ops);
 	  Set_OP_copy (OPS_last(ops));
 	}
       }

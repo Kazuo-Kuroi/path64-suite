@@ -2994,6 +2994,33 @@ At_Unallocated_Op_Definition(INT fat_opnum, INT cur_opnum,
   return(FALSE);
 }
 
+/* GRA gives the TNs that it makes for one variable the same spill location.
+ * Return TRUE if some other TN of the variable is stored there while the TN
+ * of <lr> is live, so that the TN cannot be saved there as well.  In
+ *   t1 = t0 + x
+ *   store t0, loc
+ *   store t1, loc
+ * a store of t1 right after its definition would be overwritten by t0.
+ */
+static BOOL
+Spill_Location_Is_Shared (LIVE_RANGE *lr)
+{
+  TN *tn = LR_tn(lr);
+  if (!TN_has_spill(tn)) return FALSE;
+
+  ST *spill_loc = TN_spill(tn);
+  INT first = LR_exposed_use(lr) ? 1 : LR_first_def(lr);
+  INT last = MIN(LR_last_use(lr), VECTOR_size(Insts_Vector) - 1);
+  for (INT i = MAX(first, 1); i <= last; i++) {
+    OP *op = OP_VECTOR_element(Insts_Vector, i);
+    if (op == NULL || !Is_OP_Spill_Store(op, spill_loc)) continue;
+    INT n = TOP_Find_Operand_Use(OP_code(op), OU_storeval);
+    if (n < 0 || !TNs_Are_Equivalent(OP_opnd(op, n), tn)) return TRUE;
+  }
+  return FALSE;
+}
+
+
 /* This procedure tracks exactly what will happen in Spill_Live_Range to
  * get an accurate estimate of the spill-cost.
  */
@@ -3013,7 +3040,8 @@ Analyze_Spilling_Live_Range (
   BOOL def_available = FALSE;
   BOOL pending_store = FALSE;
   BOOL spill_store_deleted = FALSE;
-  BOOL already_spilled = (TN_spill(spill_tn) == NULL) ? FALSE : TRUE;
+  BOOL already_spilled = TN_spill(spill_tn) != NULL &&
+			 !Spill_Location_Is_Shared(spill_lr);
   BOOL reloadable = (already_spilled || Is_LR_Reloadable(spill_lr)) ? TRUE : FALSE;
   float store_cost, restore_cost;
   float cost = 0.0;
@@ -3466,6 +3494,8 @@ Spill_Live_Range (
   BOOL spill_store_deleted = FALSE;
   BOOL def_available = FALSE;
 #ifdef KEY
+  if (Spill_Location_Is_Shared(spill_lr))
+    Set_TN_spill(spill_tn, NULL);	// Get a location of its own below.
   const BOOL already_spilled = TN_has_spill(spill_tn);
 #else
   BOOL already_spilled = (TN_spill(spill_tn) == NULL) ? FALSE : TRUE;

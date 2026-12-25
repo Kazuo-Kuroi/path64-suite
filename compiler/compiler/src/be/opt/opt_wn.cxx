@@ -1338,13 +1338,21 @@ UINT Actual_data_size(CODEREP *cr, OPT_STAB *opt_stab, INT &signess)
 	    
 	    INT ks = 0;
 	    actual_size = Actual_data_size(cr->Opnd(0), opt_stab, ks);
+	    // The bits above the size of the operand are not 0 if it is
+	    // sign-extended, and a logical shift moves them down.
+	    BOOL is_signed = cr->Opr() == OPR_ASHR;
+	    if (is_signed) {
+	      if (!(ks & SIGN_1_EXTD)) {
+		if ((ks & SIGN_0_EXTD) && actual_size < MTYPE_size_min(rtype))
+		  is_signed = FALSE;
+		else
+		  actual_size = MTYPE_size_min(rtype);
+	      }
+	    } else if (!(ks & SIGN_0_EXTD))
+	      actual_size = MTYPE_size_min(rtype);
 	    actual_size -= bit_cnt;
 	    if (actual_size < 0) actual_size = 0;
-	    if (cr->Opr() == OPR_ASHR) {
-	      signess |= SIGN_1_EXTD;
-	    } else {
-	      signess |= SIGN_0_EXTD;
-	    }
+	    signess |= is_signed ? SIGN_1_EXTD : SIGN_0_EXTD;
 	    if (actual_size > MTYPE_size_min(rtype)) // pv 364274
 	      actual_size = MTYPE_size_min(rtype);
 	    return actual_size;

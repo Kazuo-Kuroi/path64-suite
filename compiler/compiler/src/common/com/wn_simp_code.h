@@ -1872,6 +1872,16 @@ static simpnode  simp_cvt(OPCODE opc, simpnode k0, simpnode k1,
 	 }
       }
       
+      /* The inner CVT can have an operand that is narrower than what it reads:
+	 bitwise DCE turns I4I8CVT(I8SUB) into I4I8CVT(I4SUB). There is nothing
+	 but the lower half to extend then, I8I4CVT of that is not a no-op. */
+      TYPE_ID operand_type = OPCODE_rtype(SIMPNODE_opcode(k0k0));
+      if (MTYPE_is_integral(source_type) && MTYPE_is_integral(operand_type) &&
+	  MTYPE_is_integral(outer_type) &&
+	  MTYPE_size_min(operand_type) < MTYPE_size_min(source_type) &&
+	  MTYPE_size_min(operand_type) == MTYPE_size_min(outer_type))
+	 source_type = outer_type;
+
       if (convert_precise(source_value_type,inter_type)) {
 	 if (Is_Valid_Opcode_Parts(OPR_CVT,dest_type,source_type)) {
 	    newopc = OPCODE_make_op(OPR_CVT,dest_type,source_type);

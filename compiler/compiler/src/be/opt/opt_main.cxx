@@ -1210,11 +1210,14 @@ Pre_Optimizer(INT32 phase, PU *pu, WN *wn_tree, DU_MANAGER *du_mgr,
 	!PU_is_nested_func(Get_Current_PU()) && !PU_uplevel(Get_Current_PU()) &&
 	!PU_mp(Get_Current_PU()) && !PU_has_mp(Get_Current_PU())) {
       Clear_local_symtab_addr_flags(Scope_tab[CURRENT_SYMTAB]);
-      Recompute_addr_saved_stmt(wn_tree);
       if (!PU_ftn_lang(Get_Current_PU()))
 	Set_addr_saved_stmt(wn_tree, CXX_Alias_Const ||
 	  (OPT_IPA_addr_analysis && PU_ipa_addr_analysis(Get_Current_PU())));
     }
+    // It also saves addresses in pregs, as in a[i] = s, where a is a local
+    // array. That must always be recorded: otherwise no pointer is assumed to
+    // refer to the variable, and the stores to it are deleted.
+    Recompute_addr_saved_stmt(wn_tree);
 
 #ifdef TARG_X8664
     BOOL target_64bit = Is_Target_64bit();

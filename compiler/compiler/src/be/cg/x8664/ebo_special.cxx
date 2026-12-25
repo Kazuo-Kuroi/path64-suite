@@ -658,6 +658,40 @@ Copy_Stored_Value(TN *result, TN *storeval, INT size, OPS *ops)
     Exp_COPY(result, storeval, ops);
 }
 
+/* Return TRUE if the flags are read after 'op' before they are set again.  A
+   comparison of floating-point values may be read by branches in two blocks:
+     BB1:  fucomi; je BB3    BB2:  mov    BB3:  jnp                          */
+static BOOL
+Rflags_Live_After (OP *op)
+{
+  for (OP *next_op = OP_next(op); next_op != NULL; next_op = OP_next(next_op)) {
+    if (OP_reads_rflags(next_op))
+      return TRUE;
+    if (TOP_is_change_rflags(OP_code(next_op)))
+      return FALSE;
+  }
+
+  BBLIST *edge;
+  FOR_ALL_BB_SUCCS(OP_bb(op), edge) {
+    for (OP *next_op = BB_first_op(BBLIST_item(edge)); next_op != NULL;
+	 next_op = OP_next(next_op)) {
+      if (OP_reads_rflags(next_op))
+	return TRUE;
+      if (TOP_is_change_rflags(OP_code(next_op)))
+	break;
+    }
+  }
+  return FALSE;
+}
+
+
+/* Return TRUE if an op after 'op' reads the flags that 'op' sets. */
+static BOOL
+Rflags_Read_After (OP *op)
+{
+  return TOP_is_change_rflags(OP_code(op)) && Rflags_Live_After(op);
+}
+
 
 BOOL
 delete_subset_mem_op(OP *op,
@@ -770,13 +804,8 @@ delete_subset_mem_op(OP *op,
      op will affect the rflags. Thus, make a check first to avoid ruinning the
      rflags.
   */
-  for( OP* next_op = OP_next(op); next_op != NULL; next_op = OP_next( next_op ) ){
-    if( OP_reads_rflags( next_op ) )
-      return FALSE;
-
-    if( TOP_is_change_rflags( OP_code(next_op) ) )
-      break;
-  }
+  if (Rflags_Live_After(op))
+    return FALSE;
 
   INT bit_size = size_succ*8;
   INT succ_offset = (offset_succ - offset_pred);
@@ -1465,15 +1494,8 @@ delete_duplicate_op (OP *op,
     /* Take good care of the rflags cases.
      */
 
-    if( TOP_is_change_rflags( OP_code(op) ) ){
-      for( OP* next_op = OP_next(op); next_op != NULL; next_op = OP_next( next_op ) ){
-	if( OP_reads_rflags( next_op ) )
-	  return FALSE;
-
-	if( TOP_is_change_rflags( OP_code(next_op) ) )
-	  break;
-      }
-    }
+    if (Rflags_Read_After(op))
+      return FALSE;
 
     /* There is no easy way to copy FCC registers, so skip this optimization
      *  if the result is of register class FCC. */
@@ -1536,6 +1558,19 @@ static TOP TOP_with_Imm_Opnd( OP* op, int opnd, INT64 imm_val )
 }
 
 
+/* Load a constant into 'result' only.  Under m32 'result' may be half of a
+   64-bit pair, and Expand_Immediate writes both halves then. */
+static void
+EBO_Load_Immediate (TN *result, TN *value, BOOL is_signed, OPS *ops)
+{
+  if (Is_Target_32bit() && TN_has_value(value) &&
+      TN_register_class(result) == ISA_REGISTER_CLASS_integer)
+    Build_OP(TOP_ldc32, result, Gen_Literal_TN((INT32)TN_value(value), 4), ops);
+  else
+    Expand_Immediate(result, value, is_signed, ops);
+}
+
+
 /* Attempt to convert an add of 'tn' + 'imm_val' into an addi. Return
    TRUE if we succeed, FALSE otherwise. */
 static BOOL
@@ -1546,18 +1581,10 @@ Convert_Imm_Add (OP *op, TN *tnr, TN *tn, INT64 imm_val, EBO_TN_INFO *tninfo)
 #endif
   OP *new_op = NULL;
   TOP new_opcode;
-  BOOL is_64bit = (TN_size(tnr) == 8);
+  BOOL is_64bit = Is_Target_64bit() && TN_size(tnr) == 8;
   if (imm_val == 0) {
-    if( Is_Target_32bit() ){
-      for( OP* next_op = OP_next(op); next_op != NULL; next_op = OP_next( next_op ) ){
-	if( OP_reads_rflags( next_op ) ){
-	  return FALSE;
-	}
-
-	if( TOP_is_change_rflags( OP_code(next_op) ) )
-	  break;
-      }
-    }
+    if (Is_Target_32bit() && Rflags_Live_After(op))
+      return FALSE;
 
     new_opcode = is_64bit ? TOP_mov64 : TOP_mov32;
     new_op = Mk_OP(new_opcode, tnr, tn);
@@ -1567,16 +1594,9 @@ Convert_Imm_Add (OP *op, TN *tnr, TN *tn, INT64 imm_val, EBO_TN_INFO *tninfo)
 	 OP_code(op) == TOP_lea32 || OP_code(op) == TOP_lea64 )
       return FALSE;
     new_opcode = is_64bit ? TOP_addi64 : TOP_addi32;
-    BOOL rflags_read = FALSE;
     // If there is an instruction that is awaiting a rflags update then, 
     // do not convert the current op.
-    for( OP* next_op = OP_next(op); next_op != NULL;
-	 next_op = OP_next( next_op ) ){
-      if( OP_reads_rflags( next_op ) )
-	rflags_read = TRUE;
-      if( TOP_is_change_rflags( OP_code(next_op) ) )
-	break;
-    }
+    const BOOL rflags_read = Rflags_Live_After(op);
     if( !rflags_read && EBO_in_peep &&
 	!TNs_Are_Equivalent(tnr,tn) )
       new_opcode = is_64bit ? TOP_lea64 : TOP_lea32;      
@@ -1647,7 +1667,7 @@ Constant_Operand_Value (OP *op, INT idx, TN *tnc)
     TN *other = OP_opnd(op, 1 - idx);
     is_64bit = TN_is_register(other) && TN_size(other) == 8;
   }
-  return is_64bit ? (INT64)(UINT32)val : val;
+  return is_64bit && Is_Target_64bit() ? (INT64)(UINT32)val : val;
 }
 
 
@@ -1743,10 +1763,10 @@ static BOOL Convert_Imm_And( OP* op, TN *tnr, TN *tn, INT64 imm_val, EBO_TN_INFO
         return FALSE;
     }
 
-    new_top = TN_size(tnr) == 8 ? TOP_movzbq : TOP_movzbl;
+    new_top = Is_Target_64bit() && TN_size(tnr) == 8 ? TOP_movzbq : TOP_movzbl;
 
   } else if( imm_val == 0xffff ){
-    new_top = TN_size(tnr) == 8 ? TOP_movzwq : TOP_movzwl;
+    new_top = Is_Target_64bit() && TN_size(tnr) == 8 ? TOP_movzwq : TOP_movzwl;
     
   } else if( imm_val == 0xffffffff && TN_size(tnr) != 8){
     new_top = TOP_mov32;
@@ -1878,15 +1898,15 @@ static BOOL Convert_Imm_Mul( OP *op, TN *tnr, TN *tn, INT64 imm_val, EBO_TN_INFO
   TN* tnr1 = ( OP_results(op) == 2 ) ? OP_result( op, 1 ) : NULL;
 
   OP *new_op = NULL;
-  const BOOL is_64bit = (TN_size(tnr) == 8);
+  const BOOL is_64bit = Is_Target_64bit() && TN_size(tnr) == 8;
   const TYPE_ID mtype = is_64bit ? MTYPE_I8 : MTYPE_I4;
   INT64 val = imm_val < 0 ? -imm_val : imm_val;
   OPS ops = OPS_EMPTY;
 
   if( imm_val == 0 ){
-    Exp_Immediate( tnr, Gen_Literal_TN(0,4), false, &ops );
+    EBO_Load_Immediate( tnr, Gen_Literal_TN(0,4), false, &ops );
     if( tnr1 != NULL ){
-      Exp_Immediate( tnr1, Gen_Literal_TN(0,4), false, &ops );
+      EBO_Load_Immediate( tnr1, Gen_Literal_TN(0,4), false, &ops );
     }
     BB_Insert_Ops_After( OP_bb(op), op, &ops );
     return TRUE;
@@ -1899,7 +1919,7 @@ static BOOL Convert_Imm_Mul( OP *op, TN *tnr, TN *tn, INT64 imm_val, EBO_TN_INFO
     else
       Exp_COPY( tnr, tn, &ops );
     if( tnr1 != NULL ){
-      Exp_Immediate( tnr1, Gen_Literal_TN(0,4), false, &ops );
+      EBO_Load_Immediate( tnr1, Gen_Literal_TN(0,4), false, &ops );
     }
     BB_Insert_Ops_After( OP_bb(op), op, &ops );
     return TRUE;
@@ -2052,8 +2072,11 @@ Constant_Operand1 (OP *op,
 
   TOP pred_opcode = OP_code(pred_op);
 
-  /* Look for a sequence of two addi that can be combined. */
+  /* Look for a sequence of two addi that can be combined. The sum is the same,
+     but the carry is not: the upper half of a 64-bit addition may need it. */
   if (OP_iadd(op) && OP_iadd(pred_op) &&
+      !OP_reads_rflags(op) && !OP_reads_rflags(pred_op) &&
+      !Rflags_Read_After(op) &&
       TN_size(OP_result(op, 0)) == TN_size(OP_result(pred_op, 0)))
   {
     INT ptn0_idx = 0;
@@ -2134,15 +2157,8 @@ Fold_Constant_Expression (OP *op,
   /* Don't remove an op that will change the rflag, and this rflag is necessary
      for the following op.
   */
-  if( TOP_is_change_rflags( OP_code(op) ) ){
-    for( OP* next_op = OP_next(op); next_op != NULL; next_op = OP_next( next_op ) ){
-      if( OP_reads_rflags( next_op ) )
-	return FALSE;
-
-      if( TOP_is_change_rflags( OP_code(next_op) ) )
-	break;
-    }
-  }
+  if (Rflags_Read_After(op))
+    return FALSE;
 
   if (EBO_Trace_Execution)
   {
@@ -2226,6 +2242,9 @@ Fold_Constant_Expression (OP *op,
 	opcode == TOP_subi32 || opcode == TOP_subi64)
     {
       result_val = tn0_val - tn1_val;
+      if (opcode == TOP_sub32 || opcode == TOP_subi32)
+	result_val = TN_size(tnr) == 8 ? TRUNC_32(result_val)
+				       : (INT32)result_val;
       goto Constant_Created;
     }
 
@@ -2322,11 +2341,16 @@ Fold_Constant_Expression (OP *op,
   }
   else
   {
-    const int size = Get_TN_Pair(tnr) == NULL ? TN_size(tnr) : 8;
+    INT size = TN_size(tnr);
+    if (Is_Target_32bit()) {
+      // <tnr> may be half of a 64-bit pair, but OP computes 32 bits only.
+      result_val = (INT32)result_val;
+      size = 4;
+    }
     tnc = Gen_Literal_TN(result_val, size);
   }
   
-  Expand_Immediate (tnr, tnc, OP_result_is_signed(op,0), &ops);
+  EBO_Load_Immediate(tnr, tnc, OP_result_is_signed(op,0), &ops);
 
   /* If generating the literal requires more than one instruction,
      then just keep the original instruction. It's not clear that this
@@ -2718,6 +2742,15 @@ static BOOL move_ext_is_replaced( OP* op, const EBO_TN_INFO* tninfo )
       ( op_size_ext_info.src_size <= pred_size_ext_info.src_size ) ?
       op_size_ext_info.src_size : pred_size_ext_info.src_size;
 
+    // Not every register has a low byte under m32:
+    //   eax = movzwl edi;  ebp = movzbl eax
+    if( Is_Target_32bit() && size == 1 &&
+	has_assigned_reg( OP_opnd(pred,0) ) &&
+	!REGISTER_SET_MemberP(
+	  REGISTER_SUBCLASS_members( ISA_REGISTER_SUBCLASS_m32_8bit_regs ),
+	  TN_register( OP_opnd(pred,0) ) ) )
+      return FALSE;
+
     Expand_Convert_Length( OP_result( op, 0 ), OP_opnd( pred, 0 ),
 			   Gen_Literal_TN( 8*size, 4 ),
 			   mtype,
@@ -2982,8 +3015,8 @@ BOOL Special_Sequence( OP *op, TN **opnd_tn, EBO_TN_INFO **opnd_tninfo )
 
       /* x / x = 1 */
       OPS ops = OPS_EMPTY;
-      Expand_Immediate( quotient,  Gen_Literal_TN( 1, 4 ), false, &ops );
-      Expand_Immediate( remainder, Gen_Literal_TN( 0, 4 ), false, &ops );
+      EBO_Load_Immediate( quotient,  Gen_Literal_TN( 1, 4 ), false, &ops );
+      EBO_Load_Immediate( remainder, Gen_Literal_TN( 0, 4 ), false, &ops );
       BB_Insert_Ops_After( OP_bb(op), op, &ops );
 
       OP_srcpos(OPS_first(&ops)) = OP_srcpos(op);
@@ -3063,8 +3096,7 @@ BOOL Special_Sequence( OP *op, TN **opnd_tn, EBO_TN_INFO **opnd_tninfo )
     }
   } else if ( top == TOP_ldc32 || top == TOP_ldc64 ) {
     TN* tn0 = OP_opnd(op, 0);
-    BOOL rflags_read = FALSE;
-      
+
     /* Don't mess with symbols. */
     if (TN_is_symbol(tn0))
       return FALSE;
@@ -3075,14 +3107,7 @@ BOOL Special_Sequence( OP *op, TN **opnd_tn, EBO_TN_INFO **opnd_tninfo )
       
     // If there is an instruction that is awaiting a rflags update then, 
     // do not convert the current op.
-    for( OP* next_op = OP_next(op); next_op != NULL;
-	 next_op = OP_next( next_op ) ){
-      if( OP_reads_rflags( next_op ) )
-	rflags_read = TRUE;
-      if( TOP_is_change_rflags( OP_code(next_op) ) )
-	break;
-    }
-    if (!rflags_read && CG_use_xortozero) {
+    if (CG_use_xortozero && !Rflags_Live_After(op)) {
       OP* new_op = Mk_OP(top == TOP_ldc32? TOP_zero32: TOP_zero64, 
 		     OP_result(op, 0));
       BB_Insert_Op_After(OP_bb(op), op, new_op);
@@ -6323,17 +6348,14 @@ EBO_Lea_Insertion( OP* op, TN** opnd_tn, EBO_TN_INFO** actual_tninfo )
   INT64 offset, offset_tmp;
   INT shift; 
   ST *base, *base_tmp;
-  BOOL rflags_read = FALSE;
 
   // If there is an instruction that is awaiting a rflags update then,
   // do not convert the current op. 
-  for( OP* next_op = OP_next(op); next_op != NULL; 
-	next_op = OP_next( next_op ) ){
-    if( OP_reads_rflags( next_op ) )
-      rflags_read = TRUE;
-    if( TOP_is_change_rflags( OP_code(next_op) ) )
-      break;
-  }
+  // Merging two additions keeps the sum, but not the carry, which the upper
+  // half of a 64-bit addition reads under m32.
+  const BOOL rflags_read = Rflags_Live_After(op);
+  if (rflags_read)
+    return FALSE;
 
   base = base_tmp = NULL;
 

@@ -1265,6 +1265,28 @@ VHO_Lower_Compgoto ( WN * wn )
 } /* VHO_Lower_Compgoto */
 
 
+/* Path64: the x87 registers change the bits of a signaling NaN.  So a float or
+   double cannot be copied through them if it may hold something else, e.g. an
+   int in a union.  Such a struct is copied as a block instead. */
+static BOOL
+VHO_Copy_May_Change_Bits ( TY_IDX fty_idx )
+{
+#ifdef TARG_X8664
+  if ( Is_Target_32bit () && ! Is_Target_SSE2 () ) {
+    switch ( TY_mtype ( fty_idx ) ) {
+      case MTYPE_F4:
+      case MTYPE_F8:
+      case MTYPE_C4:
+      case MTYPE_C8:
+        return TRUE;
+      default:
+        break;
+    }
+  }
+#endif
+  return FALSE;
+}
+
 /* ============================================================================
  *
  * static void
@@ -1311,6 +1333,10 @@ VHO_Get_Field_List ( WN_OFFSET offset, TY_IDX sty_idx )
       case KIND_SCALAR:
       case KIND_POINTER:
 
+        if ( VHO_Copy_May_Change_Bits (fty_idx) ) {
+          VHO_Struct_Can_Be_Lowered = FALSE;
+          break;
+        }
 
         field_offset = offset + FLD_ofst(fld);
 
@@ -1374,6 +1400,10 @@ VHO_Get_Field_List ( WN_OFFSET offset, TY_IDX sty_idx )
 	TY_IDX  ety_idx;
 		  
         ety_idx = Ty_Table [fty_idx].Etype();
+        if ( VHO_Copy_May_Change_Bits (ety_idx) ) {
+          VHO_Struct_Can_Be_Lowered = FALSE;
+          break;
+        }
 #ifdef KEY // bug 5273: array element size can be zero
 	if (TY_size(Ty_Table[ety_idx]) == 0)
 	  array_elem_num = 0;

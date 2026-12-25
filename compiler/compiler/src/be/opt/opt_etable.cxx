@@ -2468,10 +2468,15 @@ ETABLE::Perform_deferred_ocopy_and_get_new_exprs(EXP_WORKLST *const worklist)
 	    worklist->Pre_kind() == PK_LPRE,
 	    ("ETABLE::Perform_deferred_ocopy_and_get_new_exprs: "
 	     "Found store, but store isn't inserted"));
-    Is_True(worklist->Is_the_same_as(stmt->Rhs()) ||
-	    ((stmt->Rhs()->Opr() == OPR_CVT ||
-	      stmt->Rhs()->Opr() == OPR_CVTL) &&
-	     worklist->Is_the_same_as(stmt->Rhs()->Opnd(0))),
+#ifdef Is_True_On
+    // The saved value may have been truncated and then extended, too.
+    CODEREP *saved_exp = stmt->Rhs();
+    while (!worklist->Is_the_same_as(saved_exp) &&
+	   saved_exp->Kind() == CK_OP &&
+	   (saved_exp->Opr() == OPR_CVT || saved_exp->Opr() == OPR_CVTL))
+      saved_exp = saved_exp->Opnd(0);
+#endif
+    Is_True(worklist->Is_the_same_as(saved_exp),
 	    ("ETABLE::Perform_deferred_ocopy_and_get_new_exprs: "
 	     "Store to temp must save current expression"));
     Is_True(occ->Occurrence() == stmt->Rhs() ||

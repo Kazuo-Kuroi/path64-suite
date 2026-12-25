@@ -833,6 +833,16 @@ CGSPILL_Load_From_Memory (TN *tn, ST *mem_loc, OPS *ops, CGSPILL_CLIENT client,
 	ErrMsg (EC_Unimplemented,
 		"CGSPILL_Restore: cannot handle WHIRL node");
       }
+#ifdef TARG_X8664
+      // <tn> alone is reloaded.  If it is the lower half of a 64-bit pair, the
+      // upper half is a TN with a reload of its own; do not write to it here.
+      if (Is_Target_32bit() &&
+	  TN_register_class(tn) == ISA_REGISTER_CLASS_integer) {
+	Build_OP (TOP_ldc32, tn,
+		  Gen_Literal_TN ((INT32) WN_const_val(home), 4), ops);
+	break;
+      }
+#endif
       Exp_OP1 (opcode, tn, const_tn, ops);
       break;
     default:

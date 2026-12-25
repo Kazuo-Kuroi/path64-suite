@@ -172,7 +172,7 @@ ETABLE::Generate_stid_to_preg( CODEREP *lhs, CODEREP *rhs, MTYPE rhs_type,
 #ifdef TARG_X8664
   // A 32-bit expression leaves the upper half of the register clear, so it has
   // to be sign-extended to be saved for a use as a signed 64-bit value.
-  if (Is_Target_64bit() && rhs->Dtyp() == MTYPE_I4 &&
+  if (rhs->Dtyp() == MTYPE_I4 &&
       (lhs->Dsctyp() == MTYPE_I8 || lhs->Dsctyp() == MTYPE_U8)) {
     new_cr->Init_expr(OPC_I8I4CVT, rhs);
     rhs = Rehash_exp(new_cr, Gvn(rhs));
@@ -222,6 +222,13 @@ No_truncation_by_value_size(MTYPE     to_mtype,
     return ((aux_entry->Value_size() <= MTYPE_size_min(to_mtype)) &&
 	    (sign_extd && aux_entry->Is_sign_extd() || 
 	     !sign_extd && aux_entry->Is_zero_extd()));
+
+  // Loading a bit-field extends it from its own size, however it was defined.
+  // The size of MTYPE_BS says nothing.
+  if (rhs->Dsctyp() == MTYPE_BS)
+    return aux_entry->Bit_size() > 0 &&
+	   aux_entry->Bit_size() <= MTYPE_size_min(to_mtype) &&
+	   !sign_extd == !rhs->Is_sign_extd();
 
   // The secondary screen of variable with direct definition
   if (rhs->Is_flag_set(CF_DEF_BY_CHI) || rhs->Is_flag_set(CF_IS_ZERO_VERSION))
@@ -288,7 +295,7 @@ Saved_in_64bit(EXP_WORKLST *wk, CODEREP *pregcr)
 {
 #ifdef TARG_X8664
   CODEREP *exp = wk->Exp();
-  return Is_Target_64bit() && exp->Is_integral_load_store() &&
+  return exp->Is_integral_load_store() &&
     exp->Dsctyp() != MTYPE_BS && MTYPE_size_min(exp->Dsctyp()) == 32 &&
     MTYPE_is_integral(pregcr->Dsctyp()) &&
     MTYPE_byte_size(pregcr->Dsctyp()) == 8;

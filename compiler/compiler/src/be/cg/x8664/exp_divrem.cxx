@@ -437,6 +437,15 @@ Expand_Integer_Divide_By_Constant(TN *result, TN *numer_tn, INT64 denom_val,
 
       s += n;
 
+      // m32: the upper half of the 32-bit numerator, if it has one, is not
+      // defined here.
+      TN* wide_tn = numer_tn;
+      if (Is_Target_32bit()) {
+	wide_tn = Build_TN_Of_Mtype(MTYPE_U8);
+	Expand_Convert_Length(wide_tn, numer_tn, Gen_Literal_TN(32, 4),
+			      MTYPE_U8, FALSE, ops);
+      }
+
       if (a) {
 	TN* tmp1_tn = Build_TN_Of_Mtype(MTYPE_I8);
 	TN* tmp2_tn = Build_TN_Like(result);
@@ -447,7 +456,7 @@ Expand_Integer_Divide_By_Constant(TN *result, TN *numer_tn, INT64 denom_val,
 	d_tn = Build_TN_Of_Mtype(MTYPE_I8);
 	Expand_Immediate(d_tn, Gen_Literal_TN (m, 8), is_signed, ops);
 	mult_tn = Build_TN_Of_Mtype(MTYPE_I8);
-	Expand_Multiply(mult_tn, numer_tn, d_tn, MTYPE_I8, ops);	
+	Expand_Multiply(mult_tn, wide_tn, d_tn, MTYPE_I8, ops);	
 	Expand_Shift(tmp1_tn, mult_tn, Gen_Literal_TN(32, 4), 
 		     MTYPE_I8, shift_lright, ops);	
 	Expand_Sub(tmp2_tn, numer_tn, tmp1_tn, mtype, ops);
@@ -461,7 +470,7 @@ Expand_Integer_Divide_By_Constant(TN *result, TN *numer_tn, INT64 denom_val,
 	d_tn = Build_TN_Of_Mtype(MTYPE_I8);
 	Expand_Immediate (d_tn, Gen_Literal_TN (m, 8), is_signed, ops);
 	mult_tn = Build_TN_Of_Mtype(MTYPE_I8);
-	Expand_Multiply(mult_tn, numer_tn, d_tn, MTYPE_I8, ops);	
+	Expand_Multiply(mult_tn, wide_tn, d_tn, MTYPE_I8, ops);	
 	Expand_Shift(tmp1_tn, mult_tn, Gen_Literal_TN(32, 4), 
 		     MTYPE_I8, shift_lright, ops);
 	Expand_Shift(result, tmp1_tn, Gen_Literal_TN(s, 4), 

@@ -673,6 +673,11 @@ BOOL WN_Equiv(WN *wn1, WN *wn2)
   if (OPCODE_has_offset(opcode)) {
     if (WN_offset(wn1) != WN_offset(wn2)) return(FALSE);
   }
+  /* the field of a bit-field access, which has the offset of the struct */
+  if (OPCODE_desc(opcode) == MTYPE_BS &&
+      (OPCODE_is_load(opcode) || OPCODE_is_store(opcode))) {
+    if (WN_field_id(wn1) != WN_field_id(wn2)) return(FALSE);
+  }
   if (OPCODE_has_bits(opcode)) {
     if (WN_cvtl_bits(wn1) != WN_cvtl_bits(wn2)) return(FALSE);
   }

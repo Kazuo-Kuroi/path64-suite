@@ -570,15 +570,19 @@ BITWISE_DCE::Mark_tree_bits_live(CODEREP *cr, UINT64 live_bits,
 	Mark_tree_bits_live(cr->Opnd(1), Bits_in_type(dsctyp), stmt_visit);
       }
       return;
+    // A constant makes some bits of the other operand dead.  If both are
+    // constants, only one of them may be reduced that way; keep both.
     case OPR_BIOR: case OPR_BNOR: 
       new_livebits = Livebits(cr) & Bits_in_type(dsctyp);
       if (MTYPE_size_min(dsctyp) == 32 && (Livebits(cr) >> 32) != 0)
 	new_livebits |= (1ULL << 31);  // make the 31st bit live
-      if (cr->Opnd(0)->Kind() == CK_CONST) 
+      if (cr->Opnd(0)->Kind() == CK_CONST &&
+	  cr->Opnd(1)->Kind() != CK_CONST) 
         Mark_tree_bits_live(cr->Opnd(1), new_livebits &
 			    (~cr->Opnd(0)->Const_val()), stmt_visit);
       else Mark_tree_bits_live(cr->Opnd(1), new_livebits, stmt_visit);
-      if (cr->Opnd(1)->Kind() == CK_CONST) 
+      if (cr->Opnd(1)->Kind() == CK_CONST &&
+	  cr->Opnd(0)->Kind() != CK_CONST) 
         Mark_tree_bits_live(cr->Opnd(0), new_livebits &
 			    (~cr->Opnd(1)->Const_val()), stmt_visit);
       else Mark_tree_bits_live(cr->Opnd(0), new_livebits, stmt_visit);
@@ -587,11 +591,13 @@ BITWISE_DCE::Mark_tree_bits_live(CODEREP *cr, UINT64 live_bits,
       new_livebits = Livebits(cr) & Bits_in_type(dsctyp);
       if (MTYPE_size_min(dsctyp) == 32 && (Livebits(cr) >> 32) != 0)
 	new_livebits |= (1ULL << 31);  // make the 31st bit live
-      if (cr->Opnd(0)->Kind() == CK_CONST) 
+      if (cr->Opnd(0)->Kind() == CK_CONST &&
+	  cr->Opnd(1)->Kind() != CK_CONST) 
         Mark_tree_bits_live(cr->Opnd(1), new_livebits &
 			    cr->Opnd(0)->Const_val(), stmt_visit);
       else Mark_tree_bits_live(cr->Opnd(1), new_livebits, stmt_visit);
-      if (cr->Opnd(1)->Kind() == CK_CONST) 
+      if (cr->Opnd(1)->Kind() == CK_CONST &&
+	  cr->Opnd(0)->Kind() != CK_CONST) 
         Mark_tree_bits_live(cr->Opnd(0), new_livebits &
 			    cr->Opnd(1)->Const_val(), stmt_visit);
       else Mark_tree_bits_live(cr->Opnd(0), new_livebits, stmt_visit);
@@ -1506,8 +1512,14 @@ BITWISE_DCE::Delete_cvtls(CODEREP *cr, STMTREP *use_stmt)
     // can also apply to some BAND and BIOR with constants
 
     if (need_rehash) {
+      UINT64 live_bits = Livebits(cr);
       cr->DecUsecnt();
-      return Htable()->Rehash(new_cr);
+      x = Htable()->Rehash(new_cr);
+      // This can be a node that was there already, of which fewer bits were
+      // live. It is used for the bits of <cr> as well now.
+      if (x->Coderep_id() < _livebits_size)
+	Union_livebits(x, live_bits);
+      return x;
     }
     return NULL;
 

@@ -3970,6 +3970,13 @@ make_range (tree exp, int *pin_p, tree *plow, tree *phigh,
       switch (code)
 	{
 	case TRUTH_NOT_EXPR:
+#ifdef KEY
+	  /* As below, we can only do something if the range is testing for
+	     zero.  It is not in (unsigned) !x > 9.  */
+	  if (low == 0 || high == 0
+	      || ! integer_zerop (low) || ! integer_zerop (high))
+	    break;
+#endif
 	  in_p = ! in_p, exp = arg0;
 	  continue;
 

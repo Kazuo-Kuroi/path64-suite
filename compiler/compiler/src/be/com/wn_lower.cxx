@@ -4811,6 +4811,24 @@ static void lower_bit_field_id(WN *wn)
     }
     else bytes_accessed *= 2;
   }
+
+  // Do not access memory after the end of the struct. A store writes back all
+  // that it has loaded, and there can be another variable or a spilled register
+  // that has been changed in the meantime.
+  const INT64 struct_size = TY_size(struct_ty_idx);
+  if (ofst >= 0 && struct_size > 0 && ofst + bytes_accessed > struct_size) {
+    const INT64 first_bit = field_offset * 8 + FLD_bofst(fld);
+    UINT bytes = bytes_accessed;
+    while (bytes > struct_size)
+      bytes /= 2;
+    const INT64 new_ofst = struct_size - bytes;
+    if (new_ofst * 8 <= first_bit &&
+	first_bit + bsize <= (new_ofst + bytes) * 8) {
+      ofst = new_ofst;
+      bofst = first_bit - new_ofst * 8;
+      bytes_accessed = bytes;
+    }
+  }
   WN_load_offset(wn) = WN_load_offset(wn) + ofst;
   TYPE_ID mtype;
 

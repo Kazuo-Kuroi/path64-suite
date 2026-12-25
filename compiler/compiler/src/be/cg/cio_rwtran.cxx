@@ -2206,6 +2206,51 @@ Access_May_Intervene( ARC *arc )
 }
 
 
+#ifdef TARG_X8664
+// Does the succ of <arc>, a load, give the value that the register of the pred
+// holds, which is the operand of a store or the result of a load?  It does not
+// if it extends or converts what it reads, as movslq does in
+//   a[i] = b[i];  b[i+1] = x;       with 64-bit a[] and 32-bit b[].
+static BOOL
+Load_Gives_Same_Value( ARC *arc )
+{
+  OP *pred = ARC_pred( arc );
+  OP *succ = ARC_succ( arc );
+  if ( OP_load_exe( succ ) || OP_load_exe( pred ) ||
+       OP_load_exe_store( pred ) || OP_results( succ ) != 1 )
+    return FALSE;
+
+  TN *value;
+  if ( OP_store( pred ) ) {
+    INT opnd = OP_find_opnd_use( pred, OU_storeval );
+    if ( opnd < 0 ) return FALSE;
+    value = OP_opnd( pred, opnd );
+  } else {
+    if ( OP_results( pred ) != 1 ) return FALSE;
+    value = OP_result( pred, 0 );
+  }
+
+  TN *result = OP_result( succ, 0 );
+  const ISA_REGISTER_CLASS rclass = TN_register_class( result );
+  const INT bytes = CGTARG_Mem_Ref_Bytes( succ );
+  if ( ! TN_is_register( value ) || TN_register_class( value ) != rclass ||
+       CGTARG_Mem_Ref_Bytes( pred ) != bytes )
+    return FALSE;
+  if ( rclass != ISA_REGISTER_CLASS_integer &&
+       rclass != ISA_REGISTER_CLASS_float )
+    return TRUE;
+  if ( OP_load( pred ) )
+    return OP_result_size( pred, 0 ) == OP_result_size( succ, 0 );
+  if ( OP_result_size( succ, 0 ) != bytes * 8 )
+    return FALSE;
+  // The upper half of a 64-bit value, which the store dropped, must not come
+  // back.
+  return ! Is_Target_64bit() || rclass != ISA_REGISTER_CLASS_integer ||
+	 TN_size( value ) <= bytes;
+}
+#endif
+
+
 inline BOOL
 CIO_RWTRAN::Read_Candidate_Arc( ARC *arc )
 {
@@ -2215,6 +2260,9 @@ CIO_RWTRAN::Read_Candidate_Arc( ARC *arc )
 	   && ARC_pred( arc ) != ARC_succ( arc )
 	   && ARC_omega( arc ) <= CIO_rw_max_omega
 	   && ARC_omega( arc ) < MAX_OMEGA
+#ifdef TARG_X8664
+	   && Load_Gives_Same_Value( arc )
+#endif
 	   && ! Store_May_Intervene( arc ) );
 }
 

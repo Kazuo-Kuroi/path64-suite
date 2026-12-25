@@ -729,6 +729,17 @@ static BOOL Unit_Stride_Reference(
       return TRUE; // I think this is not necessary
     }// endif
 
+    // The step is 1 only in units of the element size, which is larger than
+    // the value for x[2*i] written as an array of pairs, and for structs.
+    if (WN_operator(wn) == OPR_ILOAD || WN_operator(wn) == OPR_ISTORE) {
+      WN* array = WN_operator(wn) == OPR_ILOAD ? WN_kid0(wn) : WN_kid1(wn);
+      if (WN_operator(array) == OPR_ARRAY &&
+	  WN_desc(wn) != MTYPE_M && WN_desc(wn) != MTYPE_BS &&
+	  ABS(WN_element_size(array)) != MTYPE_byte_size(WN_desc(wn)) &&
+	  !Is_Loop_Invariant_Exp(array, loop))
+	return FALSE;
+    }
+
     if(WN_operator(wn) == OPR_ARRAY && 
        (in_simd || !Is_Loop_Invariant_Exp(wn, loop))){
       
@@ -1041,29 +1052,6 @@ static BOOL Is_Well_Formed_Simd ( WN* wn, WN* loop, BOOL is_256_bits)
 	  }
   }
 
-  //bug 14155: we don't know how to unroll the statement, so give up for now
-  if(WN_operator(kid0) == OPR_ILOAD && WN_operator(WN_kid0(kid0)) == OPR_ARRAY){
-    WN * stmt = Find_Stmt_Under(wn, WN_do_body(loop));
-    if(stmt && WN_operator(stmt)==OPR_STID && Is_Unroll_Statement(stmt, WN_do_body(loop))){
-     if(WN_element_size(WN_kid0(kid0)) != MTYPE_byte_size(WN_desc(stmt)))
-      return FALSE;
-    }
-  }
-  if(kid1 && WN_operator(kid1) == OPR_ILOAD && WN_operator(WN_kid0(kid1)) == OPR_ARRAY){
-    WN * stmt = Find_Stmt_Under(wn, WN_do_body(loop));
-    if(stmt && WN_operator(stmt)==OPR_STID && Is_Unroll_Statement(stmt, WN_do_body(loop))){
-     if(WN_element_size(WN_kid0(kid1)) != MTYPE_byte_size(WN_desc(stmt)))
-      return FALSE;
-    }
-  }
-  if((kid_count > 2 )&& WN_operator(kid2) == OPR_ILOAD && WN_operator(WN_kid0(kid2)) == OPR_ARRAY){
-    WN * stmt = Find_Stmt_Under(wn, WN_do_body(loop));
-    if(stmt && WN_operator(stmt)==OPR_STID && Is_Unroll_Statement(stmt, WN_do_body(loop))){
-     if(WN_element_size(WN_kid0(kid2)) != MTYPE_byte_size(WN_desc(stmt)))
-      return FALSE;
-    }
-  }
- 
   if(!Is_Vectorizable_Tree(kid0, is_256_bits)||!Is_Vectorizable_Tree(kid1,is_256_bits)
   	||(!Is_Vectorizable_Tree(kid2,is_256_bits)))
    return FALSE;
@@ -1165,6 +1153,26 @@ static BOOL Is_Well_Formed_Simd ( WN* wn, WN* loop, BOOL is_256_bits)
        WN_rtype(kid2) != WN_desc(kid2) &&
        WN_desc(kid1) != WN_desc(stmt)))
     return FALSE;
+
+  // With a store of shorter elements in the loop, the vectors of a statement
+  // hold only a part of the elements of an iteration.  Simd_Unroll_Statement
+  // makes the other copies for an ISTORE, but not for a scalar, as in
+  // "s += i4[i]; i2[i] = j2[i]".  (bug 14155)
+  if (stmt && WN_operator(stmt) == OPR_STID &&
+      Is_Unroll_Statement(stmt, WN_do_body(loop)))
+    return FALSE;
+
+  // A sum of wider elements in a narrow variable, "short s; s += i4[i]": the
+  // vectors hold elements of the type of the variable.
+  if (stmt && WN_operator(stmt) == OPR_STID &&
+      MTYPE_is_integral(WN_desc(stmt))) {
+    for (INT i = 0; i < WN_kid_count(wn); i++) {
+      WN* kid = WN_kid(wn, i);
+      if (WN_operator(kid) == OPR_ILOAD && MTYPE_is_integral(WN_desc(kid)) &&
+	  MTYPE_byte_size(WN_desc(kid)) > MTYPE_byte_size(WN_desc(stmt)))
+	return FALSE;
+    }
+  }
 
   // Bug 568
   // For Fortran loops that copy array sections, the lowerer may return
@@ -2549,13 +2557,13 @@ static INT Simd_Compute_Best_Align (INT offset, INT fn, INT size, INT align_byte
   return (A == 0 ? A : ((align_bytes - A)/size));
 }
 
-// Have we created a vector type preg to create unroll copies for the use of 
-// induction variable. Note that the index variable can only be updated by 
-// factors : 1, 2, 4, 8. So, we only need to create these 4 types of pregs 
-// utmost and can reuse every time the loop induction variable is used inside
-// the loop.
-BOOL vec_unroll_preg_created[4]; 
-WN *vec_unroll_preg_store[4]; 
+// The vector pregs that Create_Unroll_Copy made in this loop to advance the
+// vector of the loop's index from the first copy of a statement to the others.
+// They are indexed by the distance from the first copy, which is less than the
+// number of elements in the longest vector.
+#define MAX_UNROLL_DISTANCE 32
+static BOOL vec_unroll_preg_created[MAX_UNROLL_DISTANCE];
+static WN *vec_unroll_preg_store[MAX_UNROLL_DISTANCE];
 
 // Descend unroll copy and update the index into the last dimension for all 
 // arrays. Assumes all operators inside WN copy are vectorizable.
@@ -2624,15 +2632,8 @@ Create_Unroll_Copy(WN* copy, INT add_to_base,
       FmtAssert(MTYPE_is_vector(WN_desc(copy)), ("Handle this case"));
 
       TYPE_ID vec_type = WN_desc(copy);
-      INT unroll_type;
-
-      switch(add_to_base) {
-      case 1: unroll_type = 0; break;
-      case 2: unroll_type = 1; break;
-      case 4: unroll_type = 2; break;
-      case 8: unroll_type = 3; break;
-      default: FmtAssert(FALSE, ("NYI"));
-      }
+      INT unroll_type = add_to_base;
+      FmtAssert(unroll_type > 0 && unroll_type < MAX_UNROLL_DISTANCE, ("NYI"));
 
       if (!vec_unroll_preg_created[unroll_type]) {
 	WN* body = WN_do_body(loop);
@@ -5048,6 +5049,7 @@ static void Simd_Unroll_Statement( INT unroll_times, INT add_to_base,
                                    WN *innerloop, TYPE_ID index_type)
 {
     WN *copy_simd_op, *copy, *iload_copy=NULL, *origA=NULL;
+    WN *last_copy = istore;
 
     for (INT k = 1, sum = add_to_base; k < unroll_times; k ++){
       copy = LWN_Copy_Tree(istore, TRUE, LNO_Info_Map);
@@ -5081,29 +5083,15 @@ static void Simd_Unroll_Statement( INT unroll_times, INT add_to_base,
             Create_Unroll_Copy(WN_kid(WN_kid0(copy), k), add_to_base,
                            WN_kid(WN_kid0(istore), k), index_type,
                            vec_index_preg_store, innerloop);
-		else{// iload_copy is NULL
-		/*
-		 case here also need to unroll copy index
-		  V16I4V16I4LDID 65 <1,28,.preg_V16I4> T<4,.predef_I4,4> # _i_0
-		 V16F4V16I4CVT(PAREN)
-		  U8LDA 0 <1,53,a> T<54,anon_ptr.,8>
-		  U4INTCONST 1000 (0x3e8)
-		   I4I4LDID 54 <1,4,.preg_I4> T<4,.predef_I4,4> # _i_0
-		  I8I4CVT
-		 U8ARRAY 1 4
-		V16F4ISTORE 0 T<66,anon_ptr.,1>
-		*/
-		  WN *cvtload = WN_kid(WN_kid0(copy),k);
-		  WN *cvt_origA = WN_kid(WN_kid0(istore), k);
-		  if((WN_operator(copy_simd_op) == OPR_CVT|| WN_operator(copy_simd_op) == OPR_PAREN)&& 
-		  	 vec_index_preg_store &&
-		  	 WN_operator(cvtload) == OPR_LDID &&
-		  	 WN_has_sym(cvtload) &&
-		  	 SYMBOL(vec_index_preg_store) == SYMBOL(cvtload)){
-		  	 Create_Unroll_Copy(cvtload, add_to_base,cvt_origA, index_type, vec_index_preg_store,innerloop);
-		  }
-		}
-	   
+        else { // iload_copy is NULL
+          // The vector of the loop's index has to advance from copy to copy.
+          WN *index = WN_kid(copy_simd_op, k);
+          if (vec_index_preg_store &&
+              WN_operator(index) == OPR_LDID &&
+              SYMBOL(vec_index_preg_store) == SYMBOL(index))
+            Create_Unroll_Copy(index, add_to_base, WN_kid(WN_kid0(istore), k),
+                               index_type, vec_index_preg_store, innerloop);
+        }
      }//END kid handling
        
       //Now handle ISTORE's array
@@ -5116,8 +5104,11 @@ static void Simd_Unroll_Statement( INT unroll_times, INT add_to_base,
       // Parentize copy
       LWN_Parentize(copy);
 
-      // Now, insert the new copy of the istore after istore inside innerloop.
-      LWN_Insert_Block_After(LWN_Get_Parent(istore),istore,copy);
+      // Insert the new copy after the previous one.  The copies have to stay in
+      // the order of the iterations: in p[i] = p[i+2] a copy loads elements that
+      // the next one stores.
+      LWN_Insert_Block_After(LWN_Get_Parent(istore),last_copy,copy);
+      last_copy = copy;
 
       // Add the vertices of copy to array dependence graph.
       Add_Vertices(copy);
@@ -6447,7 +6438,7 @@ static INT Simd(WN* innerloop, BOOL Is_256_bits)
 //START: Vectorization Module 
   WN* reduction_node= NULL;
   WN *vec_index_preg_store = NULL;
-  for(INT ii=0; ii<4; ii++){
+  for(INT ii=0; ii<MAX_UNROLL_DISTANCE; ii++){
     vec_unroll_preg_created[ii] = FALSE;
     vec_unroll_preg_store[ii] = NULL;
   }

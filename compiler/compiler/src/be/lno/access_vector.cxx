@@ -2085,6 +2085,9 @@ void ACCESS_VECTOR::Add_Sum(WN *wn, INT64 coeff, DOLOOP_STACK *stack,
     } else {
       Too_Messy = TRUE;
     }
+  } else if (WN_operator(wn) == OPR_LDID && WN_desc(wn) == MTYPE_BS) {
+    // A SYMBOL has no field id: s.a - s.b would become 0 for two bit-fields.
+    Too_Messy = TRUE;
   } else if (WN_operator(wn) == OPR_LDID) {
     SYMBOL symb(wn);
     Add_Symbol((INT64) coeff,symb,stack,wn);
@@ -2265,7 +2268,7 @@ SUMPROD_LIST *ACCESS_VECTOR::Add_Nonlin(WN *wn, SUMPROD_LIST *list,
     }
     return list;
   }
-  if (oper == OPR_LDID) {
+  if (oper == OPR_LDID && WN_desc(wn) != MTYPE_BS) {
     SYMBOL symbol(wn);
     SUMPROD_ITER iter(list);
 

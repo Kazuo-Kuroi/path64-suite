@@ -650,7 +650,7 @@ CODEREP::Convert_type(CODEMAP *htable, CODEREP *expr, BOOL icopy_phase)
 #ifdef TARG_X8664
   // The same for an I8I1 or I8I2 load that is replaced by a 32-bit expression,
   // which has the right value but does not extend it to 64 bits.
-  if (Is_Target_64bit() && Dtyp() != expr->Dtyp() &&
+  if (Dtyp() != expr->Dtyp() &&
       (Dtyp() == MTYPE_I8 || Dtyp() == MTYPE_U8) &&
       (Dsctyp() == MTYPE_I1 || Dsctyp() == MTYPE_I2) &&
       (expr->Dtyp() == MTYPE_I4 || expr->Dtyp() == MTYPE_U4)) {

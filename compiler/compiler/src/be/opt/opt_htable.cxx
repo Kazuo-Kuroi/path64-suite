@@ -1748,14 +1748,28 @@ CODEMAP::Hash_Ivar(CODEREP *cr, INT32 mu_vsym_depth)
 
   /* CVTL-RELATED start (correctness) */
   // change {I,U}4{I,U}8ILOD to {I,U}4{I,U}8CVT({I,U}8{I,U}8ILOD) (truncation)
-  if (cr->Dsctyp() != MTYPE_BS &&
-      MTYPE_is_integral(cr->Dtyp()) && MTYPE_is_integral(cr->Dsctyp()) &&
-      MTYPE_size_min(cr->Dsctyp()) > MTYPE_size_min(cr->Dtyp())) {
-    need_cvt = Need_type_conversion(cr->Dsctyp(), cr->Dtyp(), &opc);
+  MTYPE full_dtyp = cr->Dsctyp();
+  if (cr->Dsctyp() == MTYPE_BS && cr->Ilod_base() != NULL &&
+      cr->Opr() == OPR_ILOAD && cr->I_field_id() != 0 &&
+      MTYPE_is_integral(cr->Dtyp()) && MTYPE_size_min(cr->Dtyp()) == 32) {
+    // A bit-field of more than 32 bits loaded into 32 bits: Match() ignores
+    // the result type, so this node must not stand for the whole field.
+    UINT cur_field_id = 0;
+    FLD_HANDLE fld = FLD_get_to_field(cr->Ilod_ty(), cr->I_field_id(),
+				      cur_field_id);
+    if (! fld.Is_Null() && FLD_is_bit_field(fld) && FLD_bsize(fld) > 32)
+      full_dtyp = MTYPE_signed(TY_mtype(FLD_type(fld))) ? MTYPE_I8 : MTYPE_U8;
+  }
+  if (full_dtyp != MTYPE_BS &&
+      MTYPE_is_integral(cr->Dtyp()) && MTYPE_is_integral(full_dtyp) &&
+      MTYPE_size_min(full_dtyp) > MTYPE_size_min(cr->Dtyp())) {
+    need_cvt = Need_type_conversion(full_dtyp, cr->Dtyp(), &opc);
     Is_True(need_cvt == NEED_CVT, ("CODEMAP::Hash_Ivar: type err"));
 
     cr->IncUsecnt();
-    cr->Set_dtyp(cr->Dsctyp());
+    cr->Set_dtyp(full_dtyp);
+    if (cr->Dsctyp() == MTYPE_BS)
+      cr->Set_sign_extension_flag();
     hash_idx = Hash_ivar(cr, cr->Ilod_base()?cr->Ilod_base():cr->Istr_base());
     exist_cr = Find_CR(hash_idx,cr,mu_vsym_depth,TRUE);
     if (exist_cr == NULL) {

@@ -1600,8 +1600,11 @@ Handle_LDID (WN *ldid,
 
 #ifdef TARG_X8664
     // The upper half of a 32-bit PREG is zero, so I8I4LDID has to sign-extend.
-    if (Is_Target_64bit() &&
-	WN_desc(ldid) == MTYPE_I4 &&
+    // Under m32 there is no upper half until it is made here; this includes I1
+    // and I2, which are kept extended to 32 bits.
+    if ((WN_desc(ldid) == MTYPE_I4 ||
+	 (Is_Target_32bit() &&
+	  (WN_desc(ldid) == MTYPE_I1 || WN_desc(ldid) == MTYPE_I2))) &&
 	(WN_rtype(ldid) == MTYPE_I8 || WN_rtype(ldid) == MTYPE_U8) &&
 	TN_register_class(ldid_result) == ISA_REGISTER_CLASS_integer) {
       if (result == NULL) result = Allocate_Result_TN (ldid, NULL);
@@ -1617,6 +1620,49 @@ Handle_LDID (WN *ldid,
     if (Is_Target_64bit() &&
 	WN_desc(ldid) == MTYPE_U4 && MTYPE_is_integral(WN_rtype(ldid)) &&
 	TN_is_dedicated(ldid_result) &&
+	TN_register_class(ldid_result) == ISA_REGISTER_CLASS_integer) {
+      if (result == NULL) result = Allocate_Result_TN (ldid, NULL);
+      Expand_Convert_Length (result, ldid_result, Gen_Literal_TN(32, 4),
+			     MTYPE_U8, FALSE, &New_OPs);
+      return result;
+    }
+#endif
+
+#ifdef TARG_X8664
+    // m32: many 64-bit operations are expanded into several BBs.  Copy a value
+    // that was returned in %eax and %edx first, so that they do not read these
+    // registers after others have been set.
+    if (Is_Target_32bit() && result == NULL &&
+	TN_is_dedicated(ldid_result) &&
+	TN_register_class(ldid_result) == ISA_REGISTER_CLASS_integer &&
+	!TN_is_sp_reg(ldid_result) && !TN_is_fp_reg(ldid_result) &&
+	MTYPE_is_integral(WN_desc(ldid)) &&
+	MTYPE_byte_size(WN_desc(ldid)) == 8 &&
+	MTYPE_byte_size(WN_rtype(ldid)) == 8 &&
+	Get_TN_Pair(ldid_result) != NULL) {
+      result = Allocate_Result_TN (ldid, NULL);
+      Expand_Copy (result, ldid_result, MTYPE_I8, &New_OPs);
+      return result;
+    }
+
+    // m32: a floating point value is returned on the x87 stack.  Copy it first
+    // if this type is kept in an SSE register.
+    if (Is_Target_32bit() && result == NULL &&
+	TN_is_dedicated(ldid_result) &&
+	TN_register_class(ldid_result) == ISA_REGISTER_CLASS_x87) {
+      TN *tmp = Allocate_Result_TN (ldid, NULL);
+      if (TN_register_class(tmp) == ISA_REGISTER_CLASS_float) {
+	Exp_COPY (tmp, ldid_result, &New_OPs);
+	return tmp;
+      }
+    }
+#endif
+
+#ifdef TARG_X8664
+    if (Is_Target_32bit() &&
+	(WN_desc(ldid) == MTYPE_U4 || WN_desc(ldid) == MTYPE_U1 ||
+	 WN_desc(ldid) == MTYPE_U2) &&
+	(WN_rtype(ldid) == MTYPE_I8 || WN_rtype(ldid) == MTYPE_U8) &&
 	TN_register_class(ldid_result) == ISA_REGISTER_CLASS_integer) {
       if (result == NULL) result = Allocate_Result_TN (ldid, NULL);
       Expand_Convert_Length (result, ldid_result, Gen_Literal_TN(32, 4),
@@ -2152,6 +2198,35 @@ Handle_STID (WN *stid, OPCODE opcode)
 	Expand_Convert_Length (result, tmp, Gen_Literal_TN(32, 4), MTYPE_U4,
 			       FALSE, &New_OPs);
       } else
+      // m32: a 64-bit value is stored in a 32-bit PREG.  Do not give the PREG an
+      // upper half, which would be used when the PREG is extended later.
+      if (Is_Target_32bit() &&
+	  MTYPE_is_integral(WN_desc(stid)) &&
+	  !MTYPE_is_vector(WN_desc(stid)) &&
+	  MTYPE_byte_size(WN_desc(stid)) <= 4 &&
+	  OP_NEED_PAIR(WN_rtype(kid)) &&
+	  !WN_operator_is(kid, OPR_INTCONST) &&
+	  TN_register_class(result) == ISA_REGISTER_CLASS_integer) {
+	TN *tmp = Expand_Expr (kid, stid, NULL);
+	if (TN_is_register(tmp))
+	  Build_OP (TOP_mov32, result, tmp, &New_OPs);
+	else
+	  Exp_COPY (result, tmp, &New_OPs);
+      } else
+      // m32: a 32-bit value is stored in a 64-bit PREG.  The upper half has to
+      // be set even if it does not exist yet: another store may create it.
+      if (OP_NEED_PAIR(WN_desc(stid)) &&
+	  MTYPE_is_integral(WN_rtype(kid)) &&
+	  !MTYPE_is_vector(WN_rtype(kid)) &&
+	  MTYPE_byte_size(WN_rtype(kid)) < 8 &&
+	  TN_register_class(result) == ISA_REGISTER_CLASS_integer &&
+	  !(TN_is_dedicated(result) && Get_TN_Pair(result) == NULL)) {
+	const BOOL is_signed = MTYPE_is_signed(WN_rtype(kid));
+	TN *tmp = Expand_Expr (kid, stid, NULL);
+	Expand_Convert_Length (result, tmp, Gen_Literal_TN(32, 4),
+			       is_signed ? MTYPE_I8 : MTYPE_U8, is_signed,
+			       &New_OPs);
+      } else
       // A signed 8 or 16-bit variable in a 64-bit PREG is loaded without
       // another extension, so a 32-bit value has to be extended here.
       if (Is_Target_64bit() &&
@@ -2176,27 +2251,6 @@ Handle_STID (WN *stid, OPCODE opcode)
 	Exp_COPY(old_result, result, &New_OPs);
       }
 #endif
-
-#if defined(TARG_X8664)
-      const TYPE_ID stid_type = OPCODE_desc(opcode);
-      const TYPE_ID kid0_type = WN_rtype(WN_kid0(stid));
-
-      if( OP_NEED_PAIR(stid_type)     &&
-	  Get_TN_Pair(result) != NULL &&
-	  MTYPE_byte_size(kid0_type) < MTYPE_byte_size(stid_type) ){
-
-	// Decide what to do if this case arises.
-	FmtAssert(old_result == NULL, ("Handle_STID: old_result not NULL"));
-
-	if( MTYPE_is_signed(kid0_type) ){
-	  DevWarn( "the higher 32-bit of PREG %d is set to 0",
-		   WN_store_offset(stid) );
-	}
-
-	TN* result_hi = Get_TN_Pair( result );
-	Expand_Immediate( result_hi, Gen_Literal_TN(0,4), FALSE, &New_OPs );
-      }
-#endif // TARG_X8664
 
 #endif // IA_32
       if (In_Glue_Region) {
@@ -3782,10 +3836,14 @@ Expand_Expr (
     //     U8CVTL 32
     //    U4STID
     // Under m32, don't generate TN pair for CVTL result.  Bug 14794.
+    // Keep the sign: I4CVTL 16 may be stored in an unsigned variable.
     if (Is_Target_32bit() &&
 	parent != NULL &&
 	WN_opcode(parent) == OPC_U4STID) {
-      opcode = OPC_U4CVTL;
+      if (opcode == OPC_U8CVTL)
+	opcode = OPC_U4CVTL;
+      else if (opcode == OPC_I8CVTL)
+	opcode = OPC_I4CVTL;
     }
 #endif
     break;
