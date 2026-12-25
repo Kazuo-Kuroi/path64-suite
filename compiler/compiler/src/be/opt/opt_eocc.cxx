@@ -213,7 +213,9 @@ EOCC::Collect_real_occurrences( void )
 	      actual_type = rhs_cr->Dsctyp();
 	    else
 	      actual_type = rhs_cr->Dtyp();
-	    if (MTYPE_size_min(lhs->Dsctyp()) <= MTYPE_size_min(actual_type)) {
+	    if (MTYPE_size_min(lhs->Dsctyp()) <= MTYPE_size_min(actual_type) &&
+		(rhs_cr->Opr() != OPR_CVTL ||
+		 MTYPE_size_min(lhs->Dsctyp()) <= rhs_cr->Offset())) {
 	      stmt->Set_rhs(rhs_cr->Get_opnd(0));
 	    }
 	  }

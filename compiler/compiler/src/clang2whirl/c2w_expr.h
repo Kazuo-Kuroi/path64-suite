@@ -162,7 +162,8 @@ private:
   
   Result ConvertCompoundLiteralExpr(const clang::CompoundLiteralExpr *expr, Result dest);
   
-  Result ConvertConditionalOperator(const clang::ConditionalOperator *expr, Result dest, BOOL retv);
+  Result ConvertConditionalOperator(const clang::ConditionalOperator *expr, Result dest, BOOL retv,
+                                    BOOL load = FALSE);
   Result ConvertWideBitFieldConditional(const clang::ConditionalOperator *expr, WN *condition);
   
   Result ConvertCStyleCastExpr(const clang::CStyleCastExpr *expr, Result dest);
@@ -269,7 +270,7 @@ private:
 
   Result ConvertPrePostIncDec(const clang::UnaryOperator *expr, WN *wn_sub, TY_IDX dst_ty, RV rv);
 
-  Result ConvertUnaryOperator(const clang::UnaryOperator *expr, BOOL retv);
+  Result ConvertUnaryOperator(const clang::UnaryOperator *expr, BOOL retv, BOOL load = FALSE);
   
   Result ConvertUserDefinedLiteral(const clang::UserDefinedLiteral *expr, BOOL retv);
   

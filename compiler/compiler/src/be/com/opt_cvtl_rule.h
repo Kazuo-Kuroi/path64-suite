@@ -53,6 +53,11 @@ extern TYPE_ID Adjust_signed_type(TYPE_ID rtype, INT size, WN *wn);
 // return the actual type.
 extern TYPE_ID Actual_cvtl_type(OPCODE opc, INT bits);
 
+/* Actual_cvtl_type rounds up to the next type.  Return TRUE if it is not
+ * rounded: a CVTL to 31 or 7 bits, as for the value of a bit-field, does not
+ * go away when the result is stored as, or loaded from, 32 or 8 bits. */
+extern BOOL Cvtl_bits_fill_type(OPCODE opc, INT bits);
+
 extern TYPE_ID Actual_result_type(WN *wn);
 
 extern TYPE_ID Actual_signed_type(TYPE_ID rtype, INT size, WN *wn);

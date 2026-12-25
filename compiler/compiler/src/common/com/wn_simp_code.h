@@ -5664,6 +5664,7 @@ simpnode simp_cvtl(OPCODE opc, INT16 cvtl_bits, simpnode k0)
    } else if (OPCODE_is_load(SIMPNODE_opcode(k0)) &&
       	      !(SIMPNODE_operator(k0) == OPR_LDID && ST_class(SIMPNODE_st(k0)) == CLASS_PREG /* bug 14951 */) &&
 	      OPCODE_rtype(SIMPNODE_opcode(k0)) == dest_ty &&
+	      OPCODE_desc(SIMPNODE_opcode(k0)) != MTYPE_BS /* any number of bits */ &&
 	      SIMP_TYPE_SIZE(OPCODE_desc(SIMPNODE_opcode(k0))) == cvtl_bits) {
        r = k0;
 #endif
@@ -5702,8 +5703,10 @@ simpnode simp_cvtl(OPCODE opc, INT16 cvtl_bits, simpnode k0)
 							     SIMPNODE_kid0(k1)));
 	 SIMP_DELETE(k1);
 	 SIMP_DELETE(k0);
-      } else if (opr0 == OPR_LNOT) {
-	 /* Since this returns 0 or 1, we don't need to CVTL it */
+      } else if (opr0 == OPR_LNOT &&
+		 (cvtl_bits > 1 || !MTYPE_is_signed(dest_ty))) {
+	 /* Since this returns 0 or 1, we don't need to CVTL it, except to a
+	    signed bit, where 1 is -1 */
 	 r = k0;
       }
       break;
@@ -5729,8 +5732,10 @@ simpnode simp_cvtl(OPCODE opc, INT16 cvtl_bits, simpnode k0)
     case OPR_NE:
     case OPR_LIOR:
     case OPR_LAND:
-      /* Since these return 0 or 1, we don't need to CVTL them at all */
-      r = k0;
+      /* Since these return 0 or 1, we don't need to CVTL them, except to a
+	 signed bit, where 1 is -1 */
+      if (cvtl_bits > 1 || !MTYPE_is_signed(dest_ty))
+	 r = k0;
       break;
 
     case OPR_ADD:

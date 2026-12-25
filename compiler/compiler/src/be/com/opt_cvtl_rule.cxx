@@ -361,7 +361,8 @@ INT Actual_data_size(WN *wn)
 
   case OPR_LDID:
   case OPR_ILOAD:
-    if (MTYPE_is_signed(rtype))  // pv 361929
+    if (MTYPE_is_signed(rtype) ||  // pv 361929
+        WN_desc(wn) == MTYPE_BS)   // which stands for any number of bits
       return MTYPE_size_min(rtype);
     else
       return MTYPE_size_min(WN_desc(wn));
@@ -424,6 +425,11 @@ INT Actual_data_size(WN *wn)
 TYPE_ID Actual_cvtl_type(OPCODE opc, INT bits)
 {
   return Rebuild_rtype(OPCODE_rtype(opc), bits);
+}
+
+BOOL Cvtl_bits_fill_type(OPCODE opc, INT bits)
+{
+  return bits == MTYPE_size_min(Actual_cvtl_type(opc, bits));
 }
 
 // Actual_result_type returns the data type of the tree with the

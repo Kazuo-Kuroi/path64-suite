@@ -303,6 +303,7 @@ private:
 				      // nodes for this aux_id
   } v;
   mUINT16 _field_id;		      // used only for MTYPE_BS; 0 otherwise
+  TY_IDX  _field_ty;		      // the struct that _field_id counts from
   POINTS_TO points_to;                // memory that this memop access	
 
   AUX_ID       st_group;	      // for scalar variables that are
@@ -374,6 +375,7 @@ private:
 		  _more_flags = 0;
 		  _spre_node = NULL;
 		  _field_id = 0;
+		  _field_ty = TY_IDX_ZERO;
 		  v._nonzerophis = NULL;
 		  _home_symbol = ILLEGAL_AUX_ID;
 		  _value_size = 0;
@@ -576,6 +578,8 @@ public:
   EXP_WORKLST *Spre_node(void) const     { return _spre_node; }
   UINT	   Field_id(void) const		{ return _field_id; }
   void	   Set_field_id(UINT i) 	{ _field_id = i; }
+  TY_IDX   Field_ty(void) const		{ return _field_ty; }
+  void	   Set_field_ty(TY_IDX ty)	{ _field_ty = ty; }
   
   //   Access to POINTS_TO information
   //

@@ -1372,7 +1372,7 @@ UINT Actual_data_size(CODEREP *cr, OPT_STAB *opt_stab, INT &signess)
 	else 
 	  signess |= SIGN_0_EXTD;
 	return aux_entry->Bit_size() ?
-	    cr->Bit_size () : MTYPE_size_min(cr->Dsctyp());
+	    aux_entry->Bit_size() : MTYPE_size_min(cr->Dsctyp());
       }
     }
   case CK_IVAR:
@@ -1382,6 +1382,12 @@ UINT Actual_data_size(CODEREP *cr, OPT_STAB *opt_stab, INT &signess)
 	  signess |= SIGN_1_EXTD;
 	else 
 	  signess |= SIGN_0_EXTD;
+	if (cr->Dsctyp() == MTYPE_BS) {	// MTYPE_BS stands for any bit size
+	  UINT cur_field_id = 0;
+	  FLD_HANDLE fld = FLD_get_to_field(cr->Ilod_ty(), cr->I_field_id(),
+					    cur_field_id);
+	  return fld.Is_Null() ? MTYPE_size_min(rtype) : FLD_bsize(fld);
+	}
 	return cr->Opr() == OPR_ILDBITS ?
 	    cr->I_bit_size () : MTYPE_size_min(cr->Dsctyp());
       }

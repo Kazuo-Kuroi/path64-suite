@@ -90,6 +90,26 @@ Fits_in_31_bits(const WN *wn)
 }
 
 
+// The offset for a load or store of the bit-field variable VAR.  In WHIRL the
+// offset is that of the struct that the field id counts from.  A coderep that
+// was made from the symbol table instead of from a WHIRL node, as for a phi or
+// for the final value of a loop, has the offset of the field itself.
+static inline mINT32
+Bit_field_wn_offset(CODEREP *var, AUX_STAB_ENTRY *aux)
+{
+  if (var->Dsctyp() != MTYPE_BS || var->Field_id() == 0 ||
+      aux->Bit_size() == 0 || ST_class(aux->St()) == CLASS_PREG)
+    return var->Offset();
+  UINT cur_field_id = 0;
+  UINT64 field_offset = 0;
+  FLD_HANDLE fld = FLD_And_Offset_From_Field_Id(var->Lod_ty(), var->Field_id(),
+						cur_field_id, field_offset);
+  if (fld.Is_Null())
+    return var->Offset();
+  return aux->St_ofst() - field_offset;
+}
+
+
 template < class EMITTER >WN*
 Gen_exp_wn(CODEREP *exp, EMITTER *emitter)
 {
@@ -224,6 +244,7 @@ Gen_exp_wn(CODEREP *exp, EMITTER *emitter)
 	    actual_opnd_type = kid->Dsctyp();
 	    if (MTYPE_is_integral(actual_opnd_type) &&
 		MTYPE_is_integral(exp->Dtyp()) &&
+		Cvtl_bits_fill_type(exp->Op(), exp->Offset()) &&
 		! (Only_Unsigned_64_Bit_Ops && MTYPE_signed(exp->Dtyp()))) {
 	      if (MTYPE_size_min(actual_opnd_type)<MTYPE_size_min(MTYPE_I4) &&
 		  MTYPE_size_min(actual_type)==MTYPE_size_min(actual_opnd_type)) {
@@ -316,7 +337,8 @@ Gen_exp_wn(CODEREP *exp, EMITTER *emitter)
 	    if (new_type) actual_type = new_type;
 	  }
 
-	  if (actual_type != actual_opnd_type)
+	  if (actual_type != actual_opnd_type ||
+	      !Cvtl_bits_fill_type(exp->Op(), exp->Offset()))
 	    wn = WN_CreateCvtl(exp->Op(), (INT16)exp->Offset(), opnd);
 	  else {
 	    wn = opnd;
@@ -744,7 +766,7 @@ Gen_exp_wn(CODEREP *exp, EMITTER *emitter)
 	WN_load_offset(wn) = new_preg_num;
       }
       else {
-	WN_load_offset(wn) = exp->Offset();
+	WN_load_offset(wn) = Bit_field_wn_offset(exp, aux_entry);
       }
       emitter->Alias_Mgr()->Gen_alias_id(wn, exp->Points_to(emitter->Opt_stab()));
       // update the RVI home WN alias id
@@ -1006,7 +1028,9 @@ Gen_stmt_wn(STMTREP *srep, STMT_CONTAINER *stmt_container, EMITTER *emitter)
 	  else
 	    actual_type = rhs_cr->Dtyp();
 	  if ( ST_class(emitter->Opt_stab()->St(lhs->Aux_id())) != CLASS_PREG
-	      && MTYPE_size_min(lhs->Dsctyp())<=MTYPE_size_min(actual_type) ) {
+	      && MTYPE_size_min(lhs->Dsctyp())<=MTYPE_size_min(actual_type)
+	      && (rhs_cr->Opr() != OPR_CVTL ||
+		  MTYPE_size_min(lhs->Dsctyp()) <= rhs_cr->Offset()) ) {
 	    rhs_cr = rhs_cr->Get_opnd(0);
 	  } else {
 	    FOLD ftmp;
@@ -1042,7 +1066,7 @@ Gen_stmt_wn(STMTREP *srep, STMT_CONTAINER *stmt_container, EMITTER *emitter)
 	  }
 	}
 	else {
-	  lhs_offset = lhs->Offset();
+	  lhs_offset = Bit_field_wn_offset(lhs, aux_entry);
 	}
 	ST* st = emitter->Opt_stab()->St(lhs->Aux_id());
 	TY_IDX ty_idx = lhs->Lod_ty();
@@ -1140,7 +1164,9 @@ Gen_stmt_wn(STMTREP *srep, STMT_CONTAINER *stmt_container, EMITTER *emitter)
 	  actual_type = rhs_cr->Dsctyp();
 	else
 	  actual_type = rhs_cr->Dtyp();
-	if ( MTYPE_size_min(lhs->Dsctyp()) <= MTYPE_size_min(actual_type) ) {
+	if ( MTYPE_size_min(lhs->Dsctyp()) <= MTYPE_size_min(actual_type) &&
+	     (rhs_cr->Opr() != OPR_CVTL ||
+	      MTYPE_size_min(lhs->Dsctyp()) <= rhs_cr->Offset()) ) {
 	  rhs_cr = rhs_cr->Get_opnd(0);
 	} else {
 	  FOLD ftmp;
@@ -1200,7 +1226,9 @@ Gen_stmt_wn(STMTREP *srep, STMT_CONTAINER *stmt_container, EMITTER *emitter)
 	  ) {
 	MTYPE actual_type = (rhs_cr->Opr() == OPR_CVT) ? 
 	  rhs_cr->Dsctyp() : Actual_cvtl_type(rhs_cr->Op(),rhs_cr->Offset());
-	if ( MTYPE_size_min(lhs->Dsctyp()) <= MTYPE_size_min(actual_type) ) {
+	if ( MTYPE_size_min(lhs->Dsctyp()) <= MTYPE_size_min(actual_type) &&
+	     (rhs_cr->Opr() != OPR_CVTL ||
+	      MTYPE_size_min(lhs->Dsctyp()) <= rhs_cr->Offset()) ) {
 	  rhs_cr = rhs_cr->Get_opnd(0);
 	} else {
 	  FOLD ftmp;

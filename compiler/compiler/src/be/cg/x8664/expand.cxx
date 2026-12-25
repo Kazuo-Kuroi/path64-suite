@@ -1216,23 +1216,19 @@ void Expand_Convert_Length ( TN *dest, TN *src, TN *length_tn, TYPE_ID mtype,
   if( val != 8 && val != 16  && val != 32 ){
     // Bug046
     if( signed_extension || val >= 32 ){
-      TN* tmp1 = Build_TN_Like( dest );
-      TN* tmp2 = Build_TN_Like( dest );
+      // The left shift drops the upper bits of src.
+      TN* tmp = Build_TN_Like( dest );
       const int shift_amt = is_64bit ? 64 - val : 32 - val;
 
-      if ( val < 32 )
-        Build_OP( TOP_andi32, tmp1, src, Gen_Literal_TN((1<<val)-1, 4), ops );
-      else {
-	TN* tmp3 = Build_TN_Like( dest );
-	if( Is_Target_32bit() && is_64bit && Get_TN_Pair(tmp3) == 0 )
-	  (void *) Create_TN_Pair( tmp3, mtype );
-	Exp_Immediate( tmp3, Gen_Literal_TN ((1LL<<val)-1LL, 8), FALSE, ops );
-	Expand_Binary_And(tmp1, src, tmp3, mtype, ops);
+      if ( val < 32 ) {
+	TN* low = Build_TN_Like( dest );
+        Build_OP( TOP_andi32, low, src, Gen_Literal_TN((1<<val)-1, 4), ops );
+	src = low;
       }
-      Expand_Shift( tmp2, tmp1, Gen_Literal_TN( shift_amt, 4 ),
+      Expand_Shift( tmp, src, Gen_Literal_TN( shift_amt, 4 ),
 		    mtype, shift_left, ops );
-      Expand_Shift( dest, tmp2, Gen_Literal_TN( shift_amt, 4 ),
-		    mtype, shift_aright, ops );
+      Expand_Shift( dest, tmp, Gen_Literal_TN( shift_amt, 4 ), mtype,
+		    signed_extension ? shift_aright : shift_lright, ops );
       
     } else {
       Build_OP( TOP_andi32, dest, src, Gen_Literal_TN((1<<val)-1, 4), ops );

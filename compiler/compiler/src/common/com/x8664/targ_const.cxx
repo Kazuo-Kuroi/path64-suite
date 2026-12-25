@@ -936,6 +936,7 @@ Targ_WhirlOp ( OPCODE op, TCON c0, TCON c1, BOOL *folded )
          case OPR_GT: TCON_I4(c0) = TCON_I4(c0) >  TCON_I4(c1); break;
          case OPR_GE: TCON_I4(c0) = TCON_I4(c0) >= TCON_I4(c1); break;
        } 
+       TCON_v1(c0) = 0;	// the result may be 64 bits wide
        break;
      case MTYPE_U4: 
        switch (opr) {
@@ -946,6 +947,7 @@ Targ_WhirlOp ( OPCODE op, TCON c0, TCON c1, BOOL *folded )
          case OPR_GT: TCON_I4(c0) = TCON_U4(c0) >  TCON_U4(c1); break;
          case OPR_GE: TCON_I4(c0) = TCON_U4(c0) >= TCON_U4(c1); break;
        } 
+       TCON_v1(c0) = 0;	// the result may be 64 bits wide
        break;
      case MTYPE_I8:
        switch (opr) {

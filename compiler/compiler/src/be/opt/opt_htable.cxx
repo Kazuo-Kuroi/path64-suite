@@ -2325,6 +2325,12 @@ CODEMAP::Add_def(IDTYPE st, mINT16 version, STMTREP *stmt,
     if (aux->Field_id() != 0) {
       dsctyp = MTYPE_BS;		// we're in preopt with H WHIRL
       cr->Set_dsctyp(MTYPE_BS);
+      // A phi or chi result has no WHIRL node to take these from.  A bit-field
+      // cannot be loaded or stored without them.
+      if (field_id == 0 && aux->Field_ty() != TY_IDX_ZERO) {
+	cr->Set_field_id(aux->Field_id());
+	cr->Set_lod_ty(aux->Field_ty());
+      }
     }
     else if (dsctyp != MTYPE_BS) {
       cr->Set_bit_field_valid();
@@ -4025,6 +4031,8 @@ STMTREP::Enter_lhs(CODEMAP *htable, OPT_STAB *opt_stab, COPYPROP *copyprop)
 	            MTYPE_size_min(_desc) &&
 	      (opr == OPR_ISTORE && 
 	       (opt_stab->Aux_stab_entry(vaux)->Bit_size() == 0 ||
+		// 0 in both: the variable is from an LDBITS, not this whole word
+		opt_stab->Aux_stab_entry(vaux)->Field_id() != 0 &&
 		opt_stab->Aux_stab_entry(vaux)->Field_id() == WN_field_id(Wn())) ||
 	       opr == OPR_ISTBITS &&
 	       opt_stab->Aux_stab_entry(vaux)->Bit_ofst() == WN_bit_offset(Wn()) &&

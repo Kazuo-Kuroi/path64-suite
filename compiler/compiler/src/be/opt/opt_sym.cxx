@@ -889,6 +889,8 @@ OPT_STAB::Enter_symbol(OPERATOR opr, ST* st, INT64 ofst,
   sym->Set_home_sym((AUX_ID) 0);
   sym->Set_zero_cr(NULL);
   sym->Set_field_id(field_id);
+  sym->Set_field_ty(wn != NULL && field_id != 0 && OPERATOR_has_sym(opr) &&
+		    WN_desc(wn) == MTYPE_BS ? WN_ty(wn) : TY_IDX_ZERO);
   sym->Set_mclass(0);
   sym->Set_mtype(MTYPE_UNKNOWN);
 #if defined( KEY)

@@ -666,6 +666,22 @@ WhirlExprBuilder::EmitWideBitFieldAssignment(Result lhs, WN *block, WN *value, R
                           : Result::nwNode(block, 0);
 }
 
+// Must this address be computed only once?  It has side effects, or it depends
+// on memory that a store to it can change, such as: a[i++] = x, a[a[0]] = x
+static BOOL
+Compute_address_once(WN *addr) {
+  switch (WN_operator(addr)) {
+    case OPR_COMMA: case OPR_RCOMMA: case OPR_CSELECT: case OPR_ILOAD:
+      return TRUE;
+    default:
+      break;
+  }
+  for (INT i = 0; i < WN_kid_count(addr); i++)
+    if (Compute_address_once(WN_kid(addr, i)))
+      return TRUE;
+  return FALSE;
+}
+
 Result
 WhirlExprBuilder::EmitAssignNode(Result lhs, Result rhs, TY_IDX ty, RV rv) {
   Is_True(lhs.isNode() || lhs.isSym(),
@@ -711,7 +727,8 @@ WhirlExprBuilder::EmitAssignNode(Result lhs, Result rhs, TY_IDX ty, RV rv) {
           ofst = 0;
         }
       }
-      if (WN_hasReturnValueLDID(lhs.Node())) {
+      if (WN_hasReturnValueLDID(lhs.Node()) ||
+          (rv != R_NVALUE && Compute_address_once(lhs.Node()))) {
         WN *lhs_wn = Handle_expr_for_copy(block, lhs.Node(), pty, GetSrcPos());
         if (lhs_wn != lhs.Node()) {
           lhs = Result::nwNode(lhs_wn, pty);
@@ -779,7 +796,30 @@ WhirlExprBuilder::EmitAssignNode(Result lhs, Result rhs, TY_IDX ty, RV rv) {
 
   WN_Set_Linenum(ret, GetSrcPos());
 
-  if (rv == R_LVALUE) {
+  if (rv == R_LVALUE && TY_mtype(ty) == MTYPE_BS) {
+    // An address does not say which bits of the word are meant: give the
+    // address of the struct, and keep the field id.
+    WN_INSERT_BlockLast(block, ret);
+    WN *base;
+    TY_IDX base_ty = lhs.Ty();
+    if (lhs.isNode())
+      base = WN_COPY_Tree_Without_Commas(lhs.Node());
+    else {
+      ST *st = ST_ptr(lhs.Sym());
+      if ((lhs.IsDeref() || lhs.IsRef()) && TY_kind(ST_type(st)) == KIND_POINTER &&
+          !lhs.IsConstSym())
+        base = WN_Ldid(Pointer_Mtype, 0, st, ST_type(st), 0);
+      else {
+        Set_ST_addr_saved(st);
+        base = WN_Lda(Pointer_Mtype, 0, st, 0);
+        if (!lhs.IsDeref() && !lhs.IsRef())
+          base_ty = Make_Pointer_Type(base_ty);
+      }
+    }
+    rhs = Result::nwNode(WGEN_CreateComma(WN_rtype(base), block, base), base_ty);
+    rhs.SetFieldId(lhs.FieldId());
+  }
+  else if (rv == R_LVALUE) {
     WN_INSERT_BlockLast(block, ret);
     WN *lhs_wn = WN_COPY_Tree(lhs.GetLValue());
     WN *comma = WGEN_CreateComma(WN_rtype(lhs_wn), block, lhs_wn);
@@ -1325,8 +1365,7 @@ WhirlExprBuilder::ConvertBinaryOperator(const BinaryOperator *expr, BOOL retv) {
   SRCPOS spos = SetSrcPos(getLocation(expr));
 
   BinaryOperatorKind opcode = expr->getOpcode();
-  if (opcode == BO_Comma && expr->getObjectKind() == OK_BitField &&
-      Is_wide_integer(expr->getType())) {
+  if (opcode == BO_Comma && expr->getObjectKind() == OK_BitField) {
     // Keep the right operand's field layout with its lvalue.
     ConvertToNode(lhs_expr, Result::nwNone(), FALSE);
     return ConvertExpr(rhs_expr, Result::nwNone(), retv);
@@ -2383,7 +2422,8 @@ WhirlExprBuilder::ConvertWideBitFieldConditional(const ConditionalOperator *expr
 }
 
 Result
-WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Result dest, BOOL retv) {
+WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Result dest, BOOL retv,
+                                             BOOL load) {
   TRACE_FUNC();
   const Expr *cond_expr = expr->getCond();
   const Expr *true_expr = expr->getTrueExpr();
@@ -2400,6 +2440,11 @@ WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Re
 
   if (expr->getObjectKind() == OK_BitField && Is_wide_integer(expr->getType()))
     return ConvertWideBitFieldConditional(expr, cond);
+  if (expr->getObjectKind() == OK_BitField && retv && !load) {
+    // The address of the selected operand does not say which bits to use.
+    ErrMsg(EC_Unimplemented_Feature, "conditional operator that selects a bit-field to store to");
+    return Result::nwNone();
+  }
 
   // A class prvalue constructs one result object in the selected branch.
   // Sharing its destination also keeps inactive branch temporaries out of
@@ -2439,19 +2484,19 @@ WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Re
 
   // convert true expr
   ConditionalArm true_arm(GetSrcPos());
-  WN *true_wn = ConvertToNode(true_expr);
+  WN *true_wn = load ? ConvertLValueToRValue(true_expr).GetRValue() : ConvertToNode(true_expr);
   true_wn = Get_real_wn(true_wn, true_expr, true_ty);
   WN *true_blk = true_arm.Finish();
 
   // convert false expr
   ConditionalArm false_arm(GetSrcPos());
-  WN *false_wn = ConvertToNode(false_expr);
+  WN *false_wn = load ? ConvertLValueToRValue(false_expr).GetRValue() : ConvertToNode(false_expr);
   false_wn = Get_real_wn(false_wn, false_expr, false_ty);
   WN *false_blk = false_arm.Finish();
 
   // convert type
   TY_IDX ty = _builder->TB().ConvertType(expr->getType());
-  if (expr->isGLValue()) {
+  if (expr->isGLValue() && !load) {
     Is_True(TY_mtype(ty) != MTYPE_V, ("void as lvalue"));
     ty = Make_Pointer_Type(ty);
   }
@@ -6110,6 +6155,18 @@ WhirlExprBuilder::ConvertLValueToRValue(const clang::Expr* expr) {
   if (!_builder->Context()->getLangOpts().CPlusPlus && expr->getType()->isAtomicType())
     return ConvertImplicitAtomicLoad(expr);
 #endif
+  // Load from the operand that is selected, instead of selecting an address: a
+  // bit-field has none, and a variable without one can stay in a register.
+  if (const ConditionalOperator *cond = dyn_cast<ConditionalOperator>(expr->IgnoreParens())) {
+    const QualType type = cond->getType();
+    if (!Is_wide_integer(type) && (type->isIntegralOrEnumerationType() ||
+                                   type->isRealFloatingType() || type->isPointerType()))
+      return ConvertConditionalOperator(cond, Result::nwNone(), TRUE, TRUE);
+  }
+  // The value of ++i is at hand, there is no need for the address of i.
+  if (const UnaryOperator *inc = dyn_cast<UnaryOperator>(expr->IgnoreParens()))
+    if (inc->isIncrementDecrementOp() && !Is_wide_integer(inc->getType()))
+      return ConvertUnaryOperator(inc, TRUE, TRUE);
   Result r = ConvertExpr(expr);
   Is_True(r.isNode() || r.isSym() || r.isIntConst(),
           ("invalid lvalue to rvalue convert"));
@@ -6388,11 +6445,16 @@ WhirlExprBuilder::ConvertMemberExpr(const MemberExpr *expr, BOOL retv) {
               TY_kind(TY_pointed(ty)) == KIND_STRUCT,
               ("not return M* for field access"));
     }
+    // for (*p++).f the value is the address of the object, not the object
+    const bool is_address = !expr->isArrow() && base->isGLValue();
+    if (is_address)
+      ty = Make_Pointer_Type(ty);
     temp = Gen_Temp_Symbol(ty, ".mcall.");
     WN *stid = WN_Stid(TY_mtype(ty), 0, temp, ty, comma);
     WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
     WN_Set_Linenum(stid, SetSrcPos(getLocation(expr)));
-    r = Result::nwSym(ST_st_idx(temp), ty);
+    r = is_address ? Result::nwNode(WN_Ldid(Pointer_Mtype, 0, temp, ty), ty)
+                   : Result::nwSym(ST_st_idx(temp), ty);
   }
 
   UINT32 fld_id = 0;
@@ -6775,7 +6837,7 @@ WhirlExprBuilder::ConvertPrePostIncDec(
   WN *comma_blk = NULL;
   if (WN_operator(wn_sub) == OPR_COMMA) {
     comma_blk = WN_kid0(wn_sub);
-    wn_sub = WN_last(wn_sub);
+    wn_sub = WN_kid1(wn_sub);
   }
 
   Is_True(wn_sub != NULL &&
@@ -6796,8 +6858,12 @@ WhirlExprBuilder::ConvertPrePostIncDec(
 
   // get block for internal statements
   WN* block = (rv != R_NVALUE) ? WN_CreateBlock() : WhirlBlockUtil::getCurrentBlock();
-  if (comma_blk)
-    block = comma_blk;
+  if (comma_blk) {
+    if (rv == R_NVALUE)
+      WN_INSERT_BlockLast(block, comma_blk);
+    else
+      block = comma_blk;
+  }
 
   SRCPOS spos = SetSrcPos(getLocation(expr));
   WN_Set_Linenum(block, spos);
@@ -6823,7 +6889,9 @@ WhirlExprBuilder::ConvertPrePostIncDec(
         || strcmp(ST_name(WN_st(addr)), "this") != 0
         || TY_kind(TY_pointed(WN_type(addr))) != KIND_STRUCT) {
 #else
-    if (WN_hasReturnValueLDID(addr))
+    // The value of ++a[i++] is loaded again after the store.
+    if (WN_hasReturnValueLDID(addr) ||
+        (rv != R_NVALUE && expr->isPrefix() && Compute_address_once(addr)))
 #endif
     {
       addr = Handle_expr_for_copy(block, addr, ptr_ty, GetSrcPos());
@@ -6904,6 +6972,28 @@ WhirlExprBuilder::ConvertPrePostIncDec(
   WN_INSERT_BlockLast(block, store);
   WN_Set_Linenum(store, spos);
 
+  if (rv == R_LVALUE && expr->isPrefix()) {
+    // the variable itself, to store to it or to bind a reference to it
+    const bool bits = store_desc == MTYPE_BS;
+    WN *lvalue;
+    TY_IDX lvalue_ty = bits ? (gen_istore ? load_ty : Make_Pointer_Type(ST_type(st)))
+                            : Make_Pointer_Type(dst_ty);
+    if (gen_istore) {
+      lvalue = WN_COPY_Tree_Without_Commas(addr);
+      if (offset != 0)
+        lvalue = WN_Add(Pointer_Mtype, lvalue, WN_Intconst(Pointer_Mtype, offset));
+    }
+    else {
+      Set_ST_addr_saved(st);
+      lvalue = WN_Lda(Pointer_Mtype, offset, st, 0);
+    }
+    Result r = Result::nwNode(WGEN_CreateComma(Pointer_Mtype, block, lvalue), lvalue_ty);
+    if (bits)
+      r.SetFieldId(field_id);
+    r.SetLValue();
+    return r;
+  }
+
   if (rv != R_NVALUE) {
     Is_True(ret_value != NULL, ("ret value is null"));
     WN *comma = WGEN_CreateComma(rtype, block, ret_value);
@@ -6917,7 +7007,7 @@ WhirlExprBuilder::ConvertPrePostIncDec(
 }
 
 Result
-WhirlExprBuilder::ConvertUnaryOperator(const UnaryOperator *expr, BOOL retv) {
+WhirlExprBuilder::ConvertUnaryOperator(const UnaryOperator *expr, BOOL retv, BOOL load) {
   TRACE_FUNC();
   if (expr->isIncrementDecrementOp()) {
 #ifdef TARG_X8664
@@ -7032,7 +7122,7 @@ WhirlExprBuilder::ConvertUnaryOperator(const UnaryOperator *expr, BOOL retv) {
       expr->getOpcode() == UO_PreDec) {
     Result r = ConvertExpr(expr->getSubExpr());
     r = r.ConvertToRValue(dst_ty);
-    RV rv = GetRV(expr, retv);
+    RV rv = load ? R_RVALUE : GetRV(expr, retv);
     Is_True(r.isNode(), ("invalid r"));
     WN *wn_sub = r.Node();
     // fix up for OPR_CSELECT: such as: --(i ? i : j)

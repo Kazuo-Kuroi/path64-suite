@@ -562,6 +562,7 @@ CODEREP::Convert_type(CODEMAP *htable, CODEREP *expr, BOOL icopy_phase)
     else if ( WOPT_Enable_Min_Type && 
 	( expr->Kind() == CK_VAR ||
 	 ( expr->Kind() == CK_IVAR && expr->Ivar_has_e_num() ) )  &&
+	expr->Dsctyp() != MTYPE_BS /* its size is not that of the field */ &&
         MTYPE_size_min(dsc_type) >= MTYPE_size_min(expr->Dsctyp()) &&
 	Is_sign_extd() == expr->Is_sign_extd() )
       ;

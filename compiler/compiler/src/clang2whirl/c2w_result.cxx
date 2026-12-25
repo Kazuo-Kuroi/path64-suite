@@ -213,6 +213,8 @@ Result::GetRValue() {
       WN *addr = WN_Ldid(Pointer_Mtype, 0, st, ty, 0);
       if (TY_kind(sty) == KIND_ARRAY || TY_kind(sty) == KIND_FUNCTION)
         return addr;
+      if (desc == MTYPE_BS)
+        return WN_CreateIload(OPR_ILOAD, rtype, desc, 0, TY_pointed(ty), ty, addr, FieldId());
       return WN_Iload(mty, ofst, TY_pointed(ty), addr, FieldId());
     }
     if (TY_kind(ty) == KIND_POINTER && FieldId() > 0) {
@@ -314,14 +316,20 @@ Result::ConvertToRValue(TY_IDX rty) {
       Is_True(TY_kind(Ty()) == KIND_POINTER, ("not ptr type"));
       TY_IDX lty = TY_pointed(Ty());
       UINT64 ofst = 0;
+      TYPE_ID bits_rtype = MTYPE_UNKNOWN;
       if (FieldId()) {
         UINT32 fld = 0;  // field id (Path64: IDTYPE is pointer-sized)
         Is_True(TY_kind(lty) == KIND_STRUCT, ("not struct type"));
         FLD_HANDLE fh = get_fld_and_offset(lty, FieldId(), fld, ofst);
         Is_True(!fh.Is_Null(), ("not find the field"));
+        if (FLD_is_bit_field(fh))
+          bits_rtype = Mtype_comparison(TY_mtype(FLD_type(fh)));
       }
       WN *addr = WN_Ldid(Pointer_Mtype, 0, st, Ty(), 0);
-      ret = WN_Iload(TY_mtype(rty), ofst, lty, addr, FieldId());
+      if (bits_rtype != MTYPE_UNKNOWN)  // load the field, not the whole word
+        ret = WN_CreateIload(OPR_ILOAD, bits_rtype, MTYPE_BS, 0, lty, Ty(), addr, FieldId());
+      else
+        ret = WN_Iload(TY_mtype(rty), ofst, lty, addr, FieldId());
     }
     else if (IsArrow()) {
       ret = NULL; //WN_Lda();

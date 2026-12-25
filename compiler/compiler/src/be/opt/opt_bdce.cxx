@@ -1341,6 +1341,20 @@ BITWISE_DCE::Copy_propagate(CODEREP *cr, STMTREP *use_stmt) {
 #endif
     return NULL;
 
+  // The definition is deleted below, so it must not define anything else that
+  // is live: a struct copy also defines the fields, which can have uses of
+  // their own.
+  if (cr->Defstmt()->Has_chi()) {
+    CHI_LIST_ITER chi_iter;
+    CHI_NODE *chi;
+    FOR_ALL_NODE(chi, chi_iter, Init(cr->Defstmt()->Chi_list())) {
+      if (chi->Live() &&
+	  ! chi->RESULT()->Is_flag_set(CF_IS_ZERO_VERSION) &&
+	  Livebits(chi->RESULT()) != 0)
+	return NULL;
+    }
+  }
+
   // More elaborate tests could use some of the following from opt_ivr.cxx:
   //   if (! (new_expr->Propagatable_for_ivr(Opt_stab())
   // 	 && new_expr->Propagatable_into_loop(loop)
