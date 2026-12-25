@@ -195,10 +195,10 @@ WhirlTypeBuilder::ConvertBuiltinType(const BuiltinType *type) {
       mtype = MTYPE_U4;
       break;
     case BuiltinType::Long:
-      mtype = MTYPE_I8;
+      mtype = TARGET_64BIT ? MTYPE_I8 : MTYPE_I4;
       break;
     case BuiltinType::ULong:
-      mtype = MTYPE_U8;
+      mtype = TARGET_64BIT ? MTYPE_U8 : MTYPE_U4;
       break;
     case BuiltinType::LongLong:
       mtype = MTYPE_I8;

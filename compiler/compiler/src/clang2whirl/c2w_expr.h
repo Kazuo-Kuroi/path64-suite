@@ -276,6 +276,8 @@ private:
   Result ConvertVAArgExpr(const clang::VAArgExpr *expr);
 
   Result ConvertVAArgExpr32Bit(const clang::VAArgExpr *expr);
+  WN    *Load_va_list_32bit(const clang::Expr *expr, WN *&ap_addr);
+  WN    *Store_va_list_32bit(WN *ap_addr, TY_IDX ap_ty, WN *value);
 
   Result ConvertCXXThisExpr(const clang::CXXThisExpr *expr);
 

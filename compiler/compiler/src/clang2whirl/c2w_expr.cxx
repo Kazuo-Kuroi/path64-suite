@@ -6791,6 +6791,8 @@ WhirlExprBuilder::ConvertPrePostIncDec(
                     ? WN_offset(wn_sub) : 0;
   TYPE_ID dtype = TY_mtype(dst_ty);
   TYPE_ID rtype = Mtype_comparison(dtype);
+  // Store to a bit-field as such, not to the whole word that it is in.
+  const TYPE_ID store_desc = WN_desc(wn_sub) == MTYPE_BS ? MTYPE_BS : dtype;
 
   // get block for internal statements
   WN* block = (rv != R_NVALUE) ? WN_CreateBlock() : WhirlBlockUtil::getCurrentBlock();
@@ -6892,12 +6894,12 @@ WhirlExprBuilder::ConvertPrePostIncDec(
   WN *store = NULL;
   if (gen_istore) {
     Is_True(addr != NULL, ("addr is NULL"));
-    store = WN_CreateIstore(OPR_ISTORE, MTYPE_V, dtype,
+    store = WN_CreateIstore(OPR_ISTORE, MTYPE_V, store_desc,
                             offset, load_ty, rhs, addr, field_id);
   }
   else {
     Is_True(st != NULL, ("st is NULL"));
-    store = WN_Stid(dtype, offset, st, ST_type(st), rhs, field_id);
+    store = WN_Stid(store_desc, offset, st, ST_type(st), rhs, field_id);
   }
   WN_INSERT_BlockLast(block, store);
   WN_Set_Linenum(store, spos);
@@ -7575,6 +7577,36 @@ WhirlExprBuilder::ConvertVAArgExpr(const VAArgExpr *expr) {
 #endif
 }
 
+// 32-bit targets: a va_list is a pointer to the next argument on the stack, and
+// clang passes it to va_arg, va_start and va_copy as an lvalue. Load it.
+// Leaves in ap_addr an address to store it back to, and evaluates EXPR once.
+WN *
+WhirlExprBuilder::Load_va_list_32bit(const Expr *expr, WN *&ap_addr) {
+  const TY_IDX ap_ty = _builder->TB().ConvertType(expr->getType());
+  if (!expr->isGLValue()) {
+    ap_addr = NULL;
+    return ConvertToNode(expr);
+  }
+  ap_addr = ConvertExpr(expr).GetLValue();
+  if (WN_operator(ap_addr) == OPR_LDA)
+    return WN_Ldid(Pointer_Mtype, WN_offset(ap_addr), WN_st(ap_addr), ap_ty);
+  const TY_IDX addr_ty = Make_Pointer_Type(ap_ty);
+  ST *temp = Gen_Temp_Symbol(addr_ty, ".va_list");
+  WN *wn = WN_Stid(Pointer_Mtype, 0, temp, addr_ty, ap_addr);
+  WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), wn);
+  WN_Set_Linenum(wn, GetSrcPos());
+  ap_addr = WN_Ldid(Pointer_Mtype, 0, temp, addr_ty);
+  return WN_Iload(Pointer_Mtype, 0, ap_ty, WN_COPY_Tree(ap_addr));
+}
+
+WN *
+WhirlExprBuilder::Store_va_list_32bit(WN *ap_addr, TY_IDX ap_ty, WN *value) {
+  if (WN_operator(ap_addr) == OPR_LDA)
+    return WN_Stid(Pointer_Mtype, WN_offset(ap_addr), WN_st(ap_addr), ap_ty,
+                   value);
+  return WN_Istore(Pointer_Mtype, 0, Make_Pointer_Type(ap_ty), value, ap_addr);
+}
+
 Result
 WhirlExprBuilder::ConvertVAArgExpr32Bit(const VAArgExpr *expr) {
   SRCPOS spos = SetSrcPos(getLocation(expr));
@@ -7582,58 +7614,34 @@ WhirlExprBuilder::ConvertVAArgExpr32Bit(const VAArgExpr *expr) {
   TYPE_ID mtype = TY_mtype(ty_idx);
   INT64 rounded_size = ((TY_size(ty_idx) + 3) / 4) * 4;
 
-  WN *ap_wn = ConvertToNode(expr->getSubExpr());
-  Is_True(WN_operator(ap_wn) == OPR_LDID ||
-          WN_operator(ap_wn) == OPR_ILOAD,
-          ("unexpected ap_wn operator"));
+  const Expr *ap = expr->getSubExpr();
+  const TY_IDX ap_ty = _builder->TB().ConvertType(ap->getType());
+  WN *ap_addr;
+  WN *wn = Load_va_list_32bit(ap, ap_addr);
+  Is_True(ap_addr != NULL, ("va_arg: va_list is not an lvalue"));
 
-  TY_IDX ap_ty_idx = _builder->TB().ConvertType(expr->getSubExpr()->getType());
-  WN *ap_addr = NULL;
-  TY_IDX ap_addr_ty = TY_IDX_ZERO;
-  ST *ap_st = NULL;
-  WN_OFFSET ap_offset = 0;
-  UINT32 ap_field_id = 0;
-  if (WN_operator(ap_wn) == OPR_LDID) {
-    ap_st = WN_st(ap_wn);
-    ap_offset = WN_offset(ap_wn);
-    ap_field_id = WN_field_id(ap_wn);
-  }
-  else if (WN_operator(ap_wn) == OPR_ILOAD) {
-    ap_offset = WN_offset(ap_wn);
-    ap_field_id = WN_field_id(ap_wn);
-    ap_addr = WN_COPY_Tree(WN_kid0(ap_wn));
-    ap_addr_ty = WN_load_addr_ty(ap_wn);
-  }
-  else {
-    Is_True(FALSE, ("unsupported ap_wn operator"));
-    return Result::nwNone();
-  }
+  // SSE vectors are aligned in the argument list.
+  if (MTYPE_is_vector(mtype) && TY_size(ty_idx) == 16)
+    wn = WN_Band(Pointer_Mtype,
+                 WN_Add(Pointer_Mtype, wn, WN_Intconst(Pointer_Mtype, 15)),
+                 WN_Intconst(Pointer_Mtype, -16));
 
-  // set wn to the next slot
-  WN *wn = WN_Binary(OPR_ADD, Pointer_Mtype, ap_wn,
-                     WN_Intconst(Pointer_Mtype, rounded_size));
-
-  // pad wn for vector types to 8-byte aligned
-  if (MTYPE_is_vector(mtype)) {
-    wn = WN_Add(Pointer_Mtype, wn, WN_Intconst(Pointer_Mtype, 7));
-    wn = WN_Div(Pointer_Mtype, wn, WN_Intconst(Pointer_Mtype, 8));
-    wn = WN_Mpy(Pointer_Mtype, wn, WN_Intconst(Pointer_Mtype, 8));
-  }
-
-  // store wn to ad addr
-  if (ap_st)
-    wn = WN_Stid (Pointer_Mtype, ap_offset, ap_st, ap_ty_idx, wn, ap_field_id);
-  else
-    wn = WN_CreateIstore(OPR_ISTORE, MTYPE_V, Pointer_Mtype, ap_offset,
-                         ap_addr_ty, wn,
-                         WN_COPY_Tree(ap_wn), ap_field_id);
+  // Keep the address of this argument: another va_arg in the same expression
+  // changes the va_list before this value is loaded.
+  const TY_IDX pty = Make_Pointer_Type(ty_idx);
+  ST *arg_st = Gen_Temp_Symbol(pty, ".va_arg");
+  wn = WN_Stid(Pointer_Mtype, 0, arg_st, pty, wn);
   WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), wn);
   WN_Set_Linenum(wn, spos);
 
-  // load value from ap addr
-  wn = WN_CreateIload(OPR_ILOAD, Mtype_comparison(mtype), mtype, -rounded_size,
-                      ty_idx, Make_Pointer_Type(ty_idx, FALSE),
-                      ap_wn);
+  wn = Store_va_list_32bit(ap_addr, ap_ty,
+         WN_Add(Pointer_Mtype, WN_Ldid(Pointer_Mtype, 0, arg_st, pty),
+                WN_Intconst(Pointer_Mtype, rounded_size)));
+  WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), wn);
+  WN_Set_Linenum(wn, spos);
+
+  wn = WN_CreateIload(OPR_ILOAD, Widen_mtype(mtype), mtype, 0, ty_idx, pty,
+                      WN_Ldid(Pointer_Mtype, 0, arg_st, pty));
   return Result::nwNode(wn, ty_idx);
 }
 

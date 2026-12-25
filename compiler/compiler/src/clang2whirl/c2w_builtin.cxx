@@ -805,11 +805,16 @@ WhirlExprBuilder::ConvertBuiltinExpr(const CallExpr *expr, const FunctionDecl *d
       intrinsic_call = TRUE;
     }
     else {
-      WN *arg0 = ConvertToNode(expr->getArg(0));
-      WN *arg1 = ConvertToNode(expr->getArg(1));
-      TY_IDX arg0_ty = _builder->TB().ConvertType(expr->getArg(0)->getType());
-      WN *wn = WN_Istore(Pointer_Mtype, 0, arg0_ty, arg1, arg0, 0);
-      return Result::nwNode(wn, ty);
+      // The variable arguments follow the last named one on the stack.
+      const DeclRefExpr *last =
+        dyn_cast<DeclRefExpr>(expr->getArg(1)->IgnoreParenCasts());
+      Is_True(last != NULL, ("va_start: not a parameter"));
+      ST *last_st = ST_ptr(_builder->Get_decl_st(last->getDecl()));
+      WN *next = WN_Lda(Pointer_Mtype, (TY_size(ST_type(last_st)) + 3) & -4,
+                        last_st);
+      WN *ap_addr = ConvertExpr(expr->getArg(0)).GetLValue();
+      TY_IDX ap_ty = _builder->TB().ConvertType(expr->getArg(0)->getType());
+      return Result::nwNode(Store_va_list_32bit(ap_addr, ap_ty, next), ty);
     }
     break;
 
@@ -823,28 +828,29 @@ WhirlExprBuilder::ConvertBuiltinExpr(const CallExpr *expr, const FunctionDecl *d
 
   case Builtin::BI__builtin_va_copy:
     {
-      Is_True(expr->getNumArgs() == 2, ("wrong arg num for va_start"));
+      Is_True(expr->getNumArgs() == 2, ("wrong arg num for va_copy"));
+      if (!TARGET_64BIT) {
+        WN *src_addr;
+        WN *src = Load_va_list_32bit(expr->getArg(1), src_addr);
+        WN *dst_addr = ConvertExpr(expr->getArg(0)).GetLValue();
+        TY_IDX ap_ty = _builder->TB().ConvertType(expr->getArg(0)->getType());
+        return Result::nwNode(Store_va_list_32bit(dst_addr, ap_ty, src), ty);
+      }
       WN *arg0 = ConvertToNode(expr->getArg(0));
       WN *arg1 = ConvertToNode(expr->getArg(1));
       TY_IDX ty_idx = _builder->TB().ConvertType(expr->getArg(0)->getType());
-      if (TARGET_64BIT) {
-        WN* dst = WGEN_CreateParm(Pointer_Mtype, arg0, ty_idx);
-        WN* src = WGEN_CreateParm(Pointer_Mtype, arg1, ty_idx);
-        WN* size = WGEN_CreateParm(MTYPE_I4,
-                                   WN_Intconst(MTYPE_I4, TY_size(TY_pointed(ty_idx))),
-                                   MTYPE_To_TY(MTYPE_I4));
-        WN* wn = WN_Create(OPR_INTRINSIC_CALL, ret_mtype, MTYPE_V, 3);
-        WN_Set_Linenum(wn, GetSrcPos());
-        WN_intrinsic(wn) = INTRN_MEMCPY;
-        WN_kid0(wn) = dst;
-        WN_kid1(wn) = src;
-        WN_kid2(wn) = size;
-        return Result::nwNode(wn, ty);
-      }
-      else {
-        WN *wn = WN_Istore(Pointer_Mtype, 0, ty_idx, arg1, arg0, 0);
-        return Result::nwNode(wn, ty);
-      }
+      WN* dst = WGEN_CreateParm(Pointer_Mtype, arg0, ty_idx);
+      WN* src = WGEN_CreateParm(Pointer_Mtype, arg1, ty_idx);
+      WN* size = WGEN_CreateParm(MTYPE_I4,
+                                 WN_Intconst(MTYPE_I4, TY_size(TY_pointed(ty_idx))),
+                                 MTYPE_To_TY(MTYPE_I4));
+      WN* wn = WN_Create(OPR_INTRINSIC_CALL, ret_mtype, MTYPE_V, 3);
+      WN_Set_Linenum(wn, GetSrcPos());
+      WN_intrinsic(wn) = INTRN_MEMCPY;
+      WN_kid0(wn) = dst;
+      WN_kid1(wn) = src;
+      WN_kid2(wn) = size;
+      return Result::nwNode(wn, ty);
     }
 
   case Builtin::BI__builtin_stdarg_start:
