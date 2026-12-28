@@ -2346,6 +2346,13 @@ Fold_Constant_Expression (OP *op,
       // <tnr> may be half of a 64-bit pair, but OP computes 32 bits only.
       result_val = (INT32)result_val;
       size = 4;
+    } else if (OP_result_size(op, 0) == 32) {
+      // The operands may be extended to 64 bits in different ways.  OP computes
+      // the lower 32 bits and clears the upper half of a 64-bit register.
+      if (size == 8)
+	result_val = TRUNC_32(result_val);
+      else if (result_val != (INT64)(UINT32)result_val)
+	result_val = (INT32)result_val;
     }
     tnc = Gen_Literal_TN(result_val, size);
   }

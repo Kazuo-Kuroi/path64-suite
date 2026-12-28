@@ -1618,6 +1618,13 @@ perform_integral_promotions (tree expr)
   promoted_type = type_promotes_to (type);
   if (type != promoted_type)
     expr = cp_convert (promoted_type, expr);
+  /* Path64: a bit-field as wide as int has the type int or unsigned int here,
+     even if its declared type is wider, as in unsigned long long f : 32.  Hide
+     the bit-field from decay_conversion, which would convert to that type.  */
+  else if (is_bitfield_expr_with_lowered_type (expr)
+	   && TREE_CODE (type) == INTEGER_TYPE
+	   && TYPE_PRECISION (type) == TYPE_PRECISION (integer_type_node))
+    expr = build_nop (type, expr);
   return expr;
 }
 

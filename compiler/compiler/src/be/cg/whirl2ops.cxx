@@ -2184,6 +2184,16 @@ Handle_STID (WN *stid, OPCODE opcode)
 #endif
       //lets do something here, of course we need to handle this
 #ifdef TARG_X8664
+      // The same truncation as below, for a constant.
+      if (WN_operator_is(kid, OPR_INTCONST) &&
+	  MTYPE_is_integral(WN_desc(stid)) &&
+	  MTYPE_byte_size(WN_desc(stid)) == 4 &&
+	  MTYPE_byte_size(WN_rtype(kid)) == 8 &&
+	  WN_const_val(kid) != (INT64) (UINT32) WN_const_val(kid) &&
+	  TN_register_class(result) == ISA_REGISTER_CLASS_integer) {
+	kid = WN_Intconst(MTYPE_U4, (UINT32) WN_const_val(kid));
+	WN_kid0(stid) = kid;
+      }
       // A store to a 32-bit PREG truncates like a store to memory.  Every
       // reader of a 32-bit PREG relies on the upper half being zero.
       if (Is_Target_64bit() &&

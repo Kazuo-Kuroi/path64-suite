@@ -255,7 +255,9 @@ convert_to_real (tree type, tree expr)
 	   round-to-nearest rounding mode.  */
 	case ABS_EXPR:
 	case NEGATE_EXPR:
+	  /* Path64: not for an integer x, whose -x is 0 and not -0.0 if x is 0.  */
 	  if (!flag_rounding_math
+	      && SCALAR_FLOAT_TYPE_P (TREE_TYPE (expr))
 	      && TYPE_PRECISION (type) < TYPE_PRECISION (TREE_TYPE (expr)))
 	    return build1 (TREE_CODE (expr), type,
 			   fold (convert_to_real (type,

@@ -73,6 +73,7 @@
 #include "targ_const_private.h"		// for TCON-related stuff
 #include "const.h"			// for symbol/TCON-related
 
+#include "config_opt.h"			// for Force_IEEE_Comparisons
 #include "opt_config.h"
 #include "opt_wn.h"
 #include "opt_util.h"
@@ -1376,14 +1377,18 @@ VN_BINARY_EXPR::simplify(VN *v)
       case OPR_EQ:
       case OPR_LE:
       case OPR_GE:
-	 if (_vn[0] == _vn[1])
+	 if (_vn[0] == _vn[1] &&	// a NaN is not equal to itself
+	     (!Force_IEEE_Comparisons ||
+	      MTYPE_is_integral(OPCODE_desc(_opc))))
 	    simplified = Create_Scalar_Literal_From_Int(rty, 1); // TRUE
 	 break;
       
       case OPR_NE:
       case OPR_LT:
       case OPR_GT:
-	 if (_vn[0] == _vn[1])
+	 if (_vn[0] == _vn[1] &&
+	     (opr != OPR_NE || !Force_IEEE_Comparisons ||
+	      MTYPE_is_integral(OPCODE_desc(_opc))))
 	    simplified = Create_Scalar_Literal_From_Int(rty, 0); // FALSE
 	 break;
       

@@ -322,10 +322,34 @@ struct SSA_RENAME : public NULL_TRANSFORM {
       if (tmp->Is_flag_set((CR_FLAG)(CF_DEF_BY_CHI|CF_DEF_BY_PHI))) {
         tmp->Set_field_id(cr->Field_id());
         tmp->Set_lod_ty(cr->Lod_ty());
+#ifdef TARG_X8664
+	// Other loads may already use this version as a 64-bit value and rely on
+	// the extension.  A load that extends differently, or not at all, gets
+	// what it needs from Convert_type.
+	const bool keep_dtyp = 
+	  !tmp->Is_flag_set(CF_IS_ZERO_VERSION) &&
+	  !tmp->Is_flag_set(CF_MADEUP_TYPE) &&
+	  MTYPE_is_integral(tmp->Dtyp()) && MTYPE_is_integral(cr->Dtyp()) &&
+	  MTYPE_is_integral(tmp->Dsctyp()) && MTYPE_is_integral(cr->Dsctyp()) &&
+	  tmp->Dsctyp() != MTYPE_BS && cr->Dsctyp() != MTYPE_BS &&
+	  !MTYPE_is_vector(tmp->Dtyp()) && !MTYPE_is_vector(cr->Dtyp()) &&
+	  MTYPE_byte_size(tmp->Dsctyp()) == MTYPE_byte_size(cr->Dsctyp()) &&
+	  MTYPE_byte_size(tmp->Dtyp()) == 8 &&
+	  MTYPE_byte_size(tmp->Dsctyp()) < 8 &&
+	  tmp->Dtyp() != cr->Dtyp();
+	if (keep_dtyp)
+	  ;
+	else
+#endif
 #if defined( KEY)
 	if (cr->Dtyp() != MTYPE_UNKNOWN)
 #endif
           tmp->Set_dtyp(cr->Dtyp());
+#ifdef TARG_X8664
+	if (keep_dtyp)
+	  ;
+	else
+#endif
 #if defined( KEY)
 	if (cr->Dsctyp() != MTYPE_UNKNOWN)
 #endif

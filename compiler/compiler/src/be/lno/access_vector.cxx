@@ -1920,6 +1920,14 @@ void ACCESS_VECTOR::Set_Condition(WN *wn, DOLOOP_STACK *stack, BOOL negate)
     Too_Messy = TRUE;
     return;
   }
+
+  // The constraints are about integers: there x < y means x+1 <= y, and either
+  // x <= y or y < x is true.  Neither holds for floating-point values, which
+  // can be NaN.
+  if (OPERATOR_is_compare(WN_operator(wn)) && !MTYPE_is_integral(WN_desc(wn))) {
+    Too_Messy = TRUE;
+    return;
+  }
   
   INT sign,offset;
   sign = negate ? -1 : 1;

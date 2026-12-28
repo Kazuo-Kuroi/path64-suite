@@ -894,6 +894,20 @@ static BOOL Is_Well_Formed_Simd ( WN* wn, WN* loop, BOOL is_256_bits)
     kid1 = WN_kid2(wn);
   }
 
+  // Integer MIN and MAX compare the elements as signed.  A 32-bit MIN of
+  // unsigned 1- or 2-byte elements would become a signed one of their size.
+  if ((WN_operator(wn) == OPR_MIN || WN_operator(wn) == OPR_MAX) &&
+      MTYPE_is_integral(WN_rtype(wn))) {
+    for (INT i = 0; i < 2; i++) {
+      WN *kid = WN_kid(wn, i);
+      while (WN_operator(kid) == OPR_CVT || WN_operator(kid) == OPR_CVTL)
+	kid = WN_kid0(kid);
+      if ((WN_operator(kid) == OPR_ILOAD || WN_operator(kid) == OPR_LDID) &&
+	  MTYPE_is_unsigned(WN_desc(kid)) && MTYPE_byte_size(WN_desc(kid)) < 4)
+	return FALSE;
+    }
+  }
+
    //bug 14810 and bug 14811: For comparison vectorization, CG can only handle the case
    // in conditional moves. So here we restrict the comparison vectorization only when 
    // SELECT is involved. 
@@ -4739,10 +4753,21 @@ static TYPE_ID Simd_Get_Vector_Type(WN *istore, WN *simd_op, BOOL is_256_bits)
 }
 
 
+// The symbol for an integer TCON that is repeated in a vector of "type"
+// elements.  The TCON is at least an I4, and a symbol of a smaller type would
+// not have room for it if it is emitted.
+static ST *Simd_Int_Const_Sym(TCON tcon, TYPE_ID type)
+{
+  if (MTYPE_byte_size(type) < MTYPE_byte_size(TCON_ty(tcon)))
+    type = TCON_ty(tcon);
+  return New_Const_Sym(Enter_tcon(tcon), Be_Type_Tbl(type));
+}
+
 static WN *Simd_Vectorize_Constants(WN *const_wn,//to be vectorized 
                                     WN *type_node,  //determine type 
                                     WN *simd_op,
-                                    BOOL is_256_bits) //const_wn's parent
+                                    BOOL is_256_bits, //const_wn's parent
+                                    TYPE_ID lane_type = MTYPE_UNKNOWN)
 {
    FmtAssert(const_wn && (WN_operator(const_wn)==OPR_INTCONST ||
              WN_operator(const_wn)==OPR_CONST),("not a constant operand"));
@@ -4760,6 +4785,8 @@ static WN *Simd_Vectorize_Constants(WN *const_wn,//to be vectorized
           WN_intrinsic(type_node) == INTRN_SUBSU2) {
         type = WN_desc(LWN_Get_Parent(type_node));
     }
+    if (lane_type != MTYPE_UNKNOWN)
+        type = lane_type;
     if (!MTYPE_is_float(type)){
           if (MTYPE_is_size_double(type)){
             INT64 value = (INT64)WN_const_val(const_wn);
@@ -4768,8 +4795,7 @@ static WN *Simd_Vectorize_Constants(WN *const_wn,//to be vectorized
             INT value = (INT)WN_const_val(const_wn);
             tcon = Host_To_Targ(MTYPE_I4, value);
             }
-          sym = New_Const_Sym (Enter_tcon (tcon),
-                               Be_Type_Tbl(type));
+          sym = Simd_Int_Const_Sym (tcon, type);
     }
     switch (type) {
      case MTYPE_V16F4:
@@ -4819,7 +4845,8 @@ static WN *Simd_Vectorize_Constants(WN *const_wn,//to be vectorized
 static WN *Simd_Vectorize_Invariants(WN *inv_wn, 
                                      WN *type_node,
                                      WN *simd_op,
-                                     BOOL is_256_bits)
+                                     BOOL is_256_bits,
+                                     TYPE_ID lane_type = MTYPE_UNKNOWN)
 {
   TYPE_ID desc = WN_desc(inv_wn);
   TYPE_ID type;
@@ -4830,6 +4857,8 @@ static WN *Simd_Vectorize_Invariants(WN *inv_wn,
 
   if (WN_operator(simd_op) == OPR_CVT || WN_operator(simd_op) == OPR_TRUNC)
      type = desc;
+  if (lane_type != MTYPE_UNKNOWN)
+     type = lane_type;
 
    switch (type) {
      case MTYPE_V16C8: case MTYPE_C8:
@@ -5208,7 +5237,10 @@ static WN* Simd_Vectorize_Scalar_Reduction(WN *red_load, WN *red_store,
             }
          else
             tcon = Host_To_Targ(MTYPE_I4, value);
-         st = New_Const_Sym (Enter_tcon (tcon), Be_Type_Tbl(desc));
+         if (MTYPE_is_integral(desc))
+            st = Simd_Int_Const_Sym (tcon, desc);
+         else
+            st = New_Const_Sym (Enter_tcon (tcon), Be_Type_Tbl(desc));
          inv_node = WN_CreateConst (OPR_CONST, vmtype, MTYPE_V, st);
    } else{
            inv_node = LWN_CreateExp1(OPCODE_make_op(OPR_REPLICATE, vmtype,
@@ -6225,7 +6257,7 @@ static BOOL Madd_Good_Loop(WN *loop)
 static WN *Madd_Vector_Const(INT value)
 {
   TCON tcon = Host_To_Targ(MTYPE_I4, value);
-  ST *sym = New_Const_Sym(Enter_tcon(tcon), Be_Type_Tbl(MTYPE_I2));
+  ST *sym = Simd_Int_Const_Sym(tcon, MTYPE_I2);
   return WN_CreateConst(OPR_CONST, MTYPE_V16I2, MTYPE_V, sym);
 }
 
@@ -6469,6 +6501,17 @@ static INT Simd(WN* innerloop, BOOL Is_256_bits)
 
     //get vector type according to istore
     TYPE_ID vmtype = Simd_Get_Vector_Type(istore, simd_op, Is_256_bits);
+    // Path64: in  s += (100 | (1 & k))  with a char s, the parents of the
+    // inner operations are still I4 here, but the operations are done in lanes
+    // of vmtype, so the invariants have to be replicated in these, too.
+    TYPE_ID lane_type = MTYPE_UNKNOWN;
+    if (kid_type_control_node == istore && MTYPE_is_integral(vmtype))
+      switch (WN_operator(istore)) {
+      case OPR_ADD: case OPR_SUB: case OPR_MPY: case OPR_NEG:
+      case OPR_BAND: case OPR_BIOR: case OPR_BXOR: case OPR_BNOT:
+      case OPR_MIN: case OPR_MAX:
+        lane_type = vmtype;
+      }
     //add shuffle ops for cases of negative coefficient 
     Simd_Add_Shuffle_For_Negative_Coefficient(simd_op,innerloop, Is_256_bits);
 
@@ -6503,12 +6546,14 @@ static INT Simd(WN* innerloop, BOOL Is_256_bits)
           }else{
 	  if(MTYPE_is_vector(WN_rtype(inv_node))) continue; //next kid
           //bug 14814 and bug 14815: istore determine the vector type of simd_op
-          inv_node = Simd_Vectorize_Constants(inv_node, kid_type_control_node, simd_op , Is_256_bits);
+          inv_node = Simd_Vectorize_Constants(inv_node, kid_type_control_node, simd_op, Is_256_bits,
+                                               lane_type);
         }
       }
       else//real invariant (non-constant)
          //bug 14814 and bug 14815: istore determine the vector type of simd_op 
-         inv_node = Simd_Vectorize_Invariants(inv_node, kid_type_control_node, simd_op, Is_256_bits);
+         inv_node = Simd_Vectorize_Invariants(inv_node, kid_type_control_node, simd_op, Is_256_bits,
+                                               lane_type);
 
       if (WN_operator(WN_kid(simd_op, kid)) == OPR_PARM){
         WN_kid0(WN_kid(simd_op, kid)) = inv_node; //down one level

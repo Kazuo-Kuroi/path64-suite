@@ -72,7 +72,9 @@ Has_overlapping_liverange(INT exam_stmtcnt, CODEREP *cr, STMTREP *stmt)
         // overlapped live range 
         return TRUE;
       }
-    } else if (stmt->Has_chi()) {
+    }
+    // Path64: a scalar store can change an overlapping variable, too.
+    if (stmt->Has_chi()) {
       CHI_LIST_ITER chi_iter;
       CHI_NODE *cnode;
       FOR_ALL_NODE ( cnode, chi_iter, Init(stmt->Chi_list()) ) {

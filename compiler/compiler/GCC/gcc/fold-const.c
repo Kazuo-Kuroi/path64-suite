@@ -4047,6 +4047,12 @@ make_range (tree exp, int *pin_p, tree *plow, tree *phigh,
 	  continue;
 
 	case NEGATE_EXPR:
+	  /* Path64: a wrapping negation turns a missing bound into one that
+	     is not at the end of the range.  */
+	  if (!TYPE_OVERFLOW_UNDEFINED (arg0_type) && (low == 0 || high == 0)
+	      && (low != 0 || high != 0))
+	    break;
+
 	  /* (-x) IN [a,b] -> x in [-b, -a]  */
 	  n_low = range_binop (MINUS_EXPR, exp_type,
 			       build_int_cst (exp_type, 0),
@@ -4054,9 +4060,13 @@ make_range (tree exp, int *pin_p, tree *plow, tree *phigh,
 	  n_high = range_binop (MINUS_EXPR, exp_type,
 				build_int_cst (exp_type, 0),
 				0, low, 0);
-	  low = n_low, high = n_high;
-	  exp = arg0;
-	  continue;
+	  if ((n_low != 0 && TREE_OVERFLOW (n_low))
+	      || (n_high != 0 && TREE_OVERFLOW (n_high)))
+	    break;
+
+	  /* Path64: for an unsigned x that range can wrap around, too:
+	     (-x) IN [0,100] is x IN [-100,0].  */
+	  goto normalize;
 
 	case BIT_NOT_EXPR:
 	  /* ~ X -> -X - 1  */
@@ -4089,6 +4099,7 @@ make_range (tree exp, int *pin_p, tree *plow, tree *phigh,
 	  if (TYPE_OVERFLOW_UNDEFINED (arg0_type))
 	    *strict_overflow_p = true;
 
+	normalize:
 	  /* Check for an unsigned range which has wrapped around the maximum
 	     value thus making n_high < n_low, and normalize it.  */
 	  if (n_low && n_high && tree_int_cst_lt (n_high, n_low))

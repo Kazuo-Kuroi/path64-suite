@@ -3282,8 +3282,14 @@ VALNUM_FRE::_substitute_literal(VN_VALNUM v)
    EXP_OCCURS_ITER occ_iter;
    FOR_ALL_NODE(occ, occ_iter, Init(head))
    {
+#ifdef TARG_X8664
+      // The literal of a vector constant is the scalar in each of its lanes.
+      // It cannot replace an expression with a vector type.
+      const MTYPE occ_type = occ->Occurrence()->Dtyp();
+      if (MTYPE_is_vector(occ_type) && occ_type != TCON_ty(tcon))
+	 continue;
+#endif
       _etable->Replace_by_const(occ, tcon);
-	 
    }
 } // VALNUM_FRE::_substitute_literal
 

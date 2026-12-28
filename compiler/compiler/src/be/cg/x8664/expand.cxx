@@ -2978,7 +2978,11 @@ Expand_Long_Double_To_Int(TN* dest, TN* src, TYPE_ID imtype, OPS* ops)
     Cur_BB = bb_exit;
   }
 
-  CGTARG_Load_From_Memory( dest, mem_loc, ops );
+  // The upper half of an unsigned 32-bit result is not needed.
+  if( imtype == MTYPE_U4 && Is_Target_32bit() )
+    Exp_Load( MTYPE_U4, MTYPE_U4, dest, mem_loc, 0, ops, 0 );
+  else
+    CGTARG_Load_From_Memory( dest, mem_loc, ops );
 
   if( Trace_Exp ){
     Print_OPS( ops );
@@ -3635,8 +3639,9 @@ static void Expand_Unsigned_Int_To_Float_m32( TN* dest,
 {
   BB* bb_entry = Cur_BB;
   BB* bb_then  = Gen_And_Append_BB( bb_entry );  // for case MSB == 1
-  TN* tmp_dest = Build_TN_Like( dest );
-  const BOOL is_double = MTYPE_is_size_double(fmtype);
+  // Compute in double, which holds every 32-bit value: in float both the
+  // conversion and the addition of 2^32 round.
+  TN* tmp_dest = Build_TN_Of_Mtype( MTYPE_F8 );
 
   BB* bb_exit  = Gen_And_Append_BB( bb_then );
   const LABEL_IDX bb_exit_label = Gen_Label_For_BB( bb_exit );
@@ -3647,7 +3652,7 @@ static void Expand_Unsigned_Int_To_Float_m32( TN* dest,
 
   // Build bb_entry
   {
-    Build_OP( is_double ? TOP_cvtsi2sd : TOP_cvtsi2ss, tmp_dest, src, ops );
+    Build_OP( TOP_cvtsi2sd, tmp_dest, src, ops );
 
     Exp_OP3v( OPC_TRUEBR,
 	      NULL,
@@ -3669,17 +3674,17 @@ static void Expand_Unsigned_Int_To_Float_m32( TN* dest,
   {
     OPS* bb_then_ops = &New_OPs;
 
-    TCON tcon = Host_To_Targ_Float( fmtype, 0x100000000LL );
+    TCON tcon = Host_To_Targ_Float( MTYPE_F8, 0x100000000LL );
     ST* sym = New_Const_Sym( Enter_tcon (tcon), Be_Type_Tbl( TCON_ty(tcon) ) );
     Allocate_Object( sym );
     ST* base_sym = NULL;
     INT64 base_ofst = 0;
-    TN* tmp_c = Build_TN_Of_Mtype( fmtype );
+    TN* tmp_c = Build_TN_Of_Mtype( MTYPE_F8 );
 
     Base_Symbol_And_Offset_For_Addressing( sym, 0, &base_sym, &base_ofst );
-    Build_OP( is_double ? TOP_ldsd_n32 : TOP_ldss_n32, tmp_c,
+    Build_OP( TOP_ldsd_n32, tmp_c,
 	      Gen_Symbol_TN(base_sym, base_ofst, TN_RELOC_NONE), bb_then_ops );
-    Expand_Flop( is_double ? OPC_F8ADD : OPC_F4ADD,
+    Expand_Flop( OPC_F8ADD,
 		 tmp_dest, tmp_dest, tmp_c, NULL, bb_then_ops );
 
     total_bb_insts = 0;
@@ -3690,7 +3695,7 @@ static void Expand_Unsigned_Int_To_Float_m32( TN* dest,
   }
 
   Cur_BB = bb_exit;
-  Build_OP( is_double ?  TOP_movsd : TOP_movss , dest, tmp_dest, ops );
+  Build_OP( MTYPE_is_size_double(fmtype) ? TOP_movsd : TOP_cvtsd2ss , dest, tmp_dest, ops );
 }
 
 
@@ -4639,24 +4644,24 @@ Exp_Stid_And_VComp(
     BOOL rev_condition = FALSE;
     switch( OPCODE_operator(compare) ){
     case OPR_EQ: 
-      Build_OP(Target_AVX? TOP_vpcmpeqw_f128_ofloat_float_float: TOP_cmpeq128v32, result, cmp_kid1, cmp_kid2, ops);
+      Build_OP(Target_AVX? TOP_vpcmpeqd_f128_ofloat_float_float: TOP_cmpeq128v32, result, cmp_kid1, cmp_kid2, ops);
       break;
     case OPR_NE:
-      Build_OP(Target_AVX? TOP_vpcmpeqw_f128_ofloat_float_float : TOP_cmpeq128v32, result, cmp_kid1, cmp_kid2, ops);
+      Build_OP(Target_AVX? TOP_vpcmpeqd_f128_ofloat_float_float : TOP_cmpeq128v32, result, cmp_kid1, cmp_kid2, ops);
       rev_condition = TRUE;
       break;
     case OPR_GT:
-      Build_OP(Target_AVX? TOP_vpcmpgtw_f128_ofloat_float_float : TOP_cmpgt128v32, result, cmp_kid1, cmp_kid2, ops);
+      Build_OP(Target_AVX? TOP_vpcmpgtd_f128_ofloat_float_float : TOP_cmpgt128v32, result, cmp_kid1, cmp_kid2, ops);
       break;
     case OPR_LE: 
-      Build_OP(Target_AVX? TOP_vpcmpgtw_f128_ofloat_float_float : TOP_cmpgt128v32, result, cmp_kid1, cmp_kid2, ops);
+      Build_OP(Target_AVX? TOP_vpcmpgtd_f128_ofloat_float_float : TOP_cmpgt128v32, result, cmp_kid1, cmp_kid2, ops);
       rev_condition = TRUE;
       break;
     case OPR_LT:
-      Build_OP(Target_AVX ? TOP_vpcmpgtw_f128_ofloat_float_float : TOP_cmpgt128v32, result, cmp_kid2, cmp_kid1, ops);
+      Build_OP(Target_AVX ? TOP_vpcmpgtd_f128_ofloat_float_float : TOP_cmpgt128v32, result, cmp_kid2, cmp_kid1, ops);
       break;
     case OPR_GE:
-      Build_OP(Target_AVX ? TOP_vpcmpgtw_f128_ofloat_float_float : TOP_cmpgt128v32, result, cmp_kid2, cmp_kid1, ops);
+      Build_OP(Target_AVX ? TOP_vpcmpgtd_f128_ofloat_float_float : TOP_cmpgt128v32, result, cmp_kid2, cmp_kid1, ops);
       rev_condition = TRUE;
       break;
     }
@@ -4872,7 +4877,9 @@ Exp_Select_And_Condition (
     // TODO_1.2 : false_tn could also be 0.0 in which case we have to reverse 
     // the compare and set a flag and fall thru. This is not not relevant to
     // this bug.
-    if ( TN_is_rematerializable( true_tn ) ) {
+    // The compare below is one of floats.
+    if ( TN_is_rematerializable( true_tn ) &&
+	 !( MTYPE_is_vector( desc ) && MTYPE_is_integral( desc ) ) ) {
       WN* home = TN_home(true_tn);
       if (WN_operator(home) == OPR_CONST) {
 	ST* st = WN_st(home);
@@ -4902,7 +4909,7 @@ Exp_Select_And_Condition (
       ctrl = Generate_Cmp_Ctrl_TN( rev_cmp_opr );
 
       if ( MTYPE_is_vector ( select_type ) ) {
-	Build_OP( ( select_type == MTYPE_V16F8 ) ? TOP_cmppd : TOP_cmpps,
+	Build_OP( ( desc == MTYPE_V16F8 ) ? TOP_cmppd : TOP_cmpps,
 		  tmp1, cmp_kid1, cmp_kid2, ctrl, &new_ops );
 	is_rsize_double = (select_type == MTYPE_V16F8) ? TRUE : FALSE;
       } else {
@@ -4931,11 +4938,13 @@ Exp_Select_And_Condition (
     BOOL rev_condition = FALSE;
     if ( MTYPE_is_vector ( desc ) ) {
       if ( MTYPE_is_float ( desc ) ) {
+	// The width is that of the compared values: the selected ones can be
+	// integers.
 	  	if(Target_AVX)
-		  Build_OP( (select_type == MTYPE_V16F8) ? TOP_vcmppd_f128_ofloat_float_float_simm8 : TOP_vcmpps_f128_ofloat_float_float_simm8,
+		  Build_OP( (desc == MTYPE_V16F8) ? TOP_vcmppd_f128_ofloat_float_float_simm8 : TOP_vcmpps_f128_ofloat_float_float_simm8,
 		    tmp1, cmp_kid1, cmp_kid2, ctrl, &new_ops);
 		else
-	      Build_OP( ( select_type == MTYPE_V16F8 ) ? TOP_cmppd : TOP_cmpps,
+	      Build_OP( ( desc == MTYPE_V16F8 ) ? TOP_cmppd : TOP_cmpps,
 		    tmp1, cmp_kid1, cmp_kid2, ctrl, &new_ops );
 	    is_rsize_double = (select_type == MTYPE_V16F8) ? TRUE : FALSE;
       }
@@ -4944,24 +4953,24 @@ Exp_Select_And_Condition (
 		  ("Expand_Select_And_COndition: unexpected vector type"));
 	switch( compare_opr ){
 	case OPR_EQ: 
-	  Build_OP( Target_AVX? TOP_vpcmpeqw_f128_ofloat_float_float : TOP_cmpeq128v32, tmp1, cmp_kid1, cmp_kid2, &new_ops);
+	  Build_OP( Target_AVX? TOP_vpcmpeqd_f128_ofloat_float_float : TOP_cmpeq128v32, tmp1, cmp_kid1, cmp_kid2, &new_ops);
 	  break;
 	case OPR_NE:
-	  Build_OP( Target_AVX? TOP_vpcmpeqw_f128_ofloat_float_float : TOP_cmpeq128v32, tmp1, cmp_kid1, cmp_kid2, &new_ops);
+	  Build_OP( Target_AVX? TOP_vpcmpeqd_f128_ofloat_float_float : TOP_cmpeq128v32, tmp1, cmp_kid1, cmp_kid2, &new_ops);
 	  rev_condition = TRUE;
 	  break;
 	case OPR_GT:
-	  Build_OP( Target_AVX? TOP_vpcmpgtw_f128_ofloat_float_float : TOP_cmpgt128v32, tmp1, cmp_kid1, cmp_kid2, &new_ops);
+	  Build_OP( Target_AVX? TOP_vpcmpgtd_f128_ofloat_float_float : TOP_cmpgt128v32, tmp1, cmp_kid1, cmp_kid2, &new_ops);
 	  break;
 	case OPR_LE: 
-	  Build_OP( Target_AVX? TOP_vpcmpgtw_f128_ofloat_float_float : TOP_cmpgt128v32, tmp1, cmp_kid1, cmp_kid2, &new_ops);
+	  Build_OP( Target_AVX? TOP_vpcmpgtd_f128_ofloat_float_float : TOP_cmpgt128v32, tmp1, cmp_kid1, cmp_kid2, &new_ops);
 	  rev_condition = TRUE;
 	  break;
 	case OPR_LT:
-	  Build_OP( Target_AVX? TOP_vpcmpgtw_f128_ofloat_float_float : TOP_cmpgt128v32, tmp1, cmp_kid2, cmp_kid1, &new_ops);
+	  Build_OP( Target_AVX? TOP_vpcmpgtd_f128_ofloat_float_float : TOP_cmpgt128v32, tmp1, cmp_kid2, cmp_kid1, &new_ops);
 	  break;
 	case OPR_GE:
-	  Build_OP( Target_AVX? TOP_vpcmpgtw_f128_ofloat_float_float : TOP_cmpgt128v32, tmp1, cmp_kid2, cmp_kid1, &new_ops);
+	  Build_OP( Target_AVX? TOP_vpcmpgtd_f128_ofloat_float_float : TOP_cmpgt128v32, tmp1, cmp_kid2, cmp_kid1, &new_ops);
 	  rev_condition = TRUE;
 	  break;
 	}
