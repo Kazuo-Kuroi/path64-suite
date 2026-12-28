@@ -1028,6 +1028,9 @@ OPT_STAB::Enter_ded_preg(ST *st, INT64 ofst, TY_IDX ty, INT32 mclass)
   AUX_STAB_ENTRY *sym = Aux_stab_entry(idx);
 
   sym->Set_stype(VT_NO_LDA_SCALAR);
+  // The field id of a new entry is not cleared.
+  sym->Set_field_id(0);
+  sym->Set_field_ty(TY_IDX_ZERO);
   sym->Set_mclass(mclass);
   sym->Set_mtype(MTYPE_UNKNOWN);
 #if defined( KEY)
@@ -1069,6 +1072,9 @@ OPT_STAB::Create_vsym(EXPR_KIND k)
   AUX_ID retv = aux_stab.Newidx();
   AUX_STAB_ENTRY *vsym = Aux_stab_entry(retv);
   vsym->Set_stype(VT_SPECIAL_VSYM);
+  // The field id of a new entry is not cleared.
+  vsym->Set_field_id(0);
+  vsym->Set_field_ty(TY_IDX_ZERO);
   vsym->Clear_flags();
   vsym->Set_mclass(0);
   vsym->Set_mtype(MTYPE_UNKNOWN);
@@ -1116,6 +1122,9 @@ OPT_STAB::Create_preg(MTYPE preg_ty, const char *name, WN *home_wn)
   }
   AUX_STAB_ENTRY *sym = Aux_stab_entry(retv);
   sym->Set_stype(VT_NO_LDA_SCALAR);
+  // The field id of a new entry is not cleared.
+  sym->Set_field_id(0);
+  sym->Set_field_ty(TY_IDX_ZERO);
   sym->Clear_flags();
   sym->Set_mclass(Get_mtype_class(preg_ty));
   sym->Set_mtype(preg_ty);
@@ -3025,6 +3034,9 @@ OPT_STAB::Identify_vsym(WN *memop_wn)
 	    if (! direct_use) {
 	      AUX_STAB_ENTRY *vsym = Aux_stab_entry(vsym_id);
 	      vsym->Set_stype(VT_SPECIAL_VSYM);
+  // The field id of a new entry is not cleared.
+  vsym->Set_field_id(0);
+  vsym->Set_field_ty(TY_IDX_ZERO);
 	    }
 	  }
 	  return vsym_id;
@@ -3061,6 +3073,9 @@ OPT_STAB::Identify_vsym(WN *memop_wn)
 	    if (! direct_use) {
 	      AUX_STAB_ENTRY *vsym = Aux_stab_entry(vsym_id);
 	      vsym->Set_stype(VT_SPECIAL_VSYM);
+  // The field id of a new entry is not cleared.
+  vsym->Set_field_id(0);
+  vsym->Set_field_ty(TY_IDX_ZERO);
 	    }
 	  }
 	  return vsym_id;
@@ -3114,6 +3129,9 @@ OPT_STAB::Identify_vsym(WN *memop_wn)
 	    if (! direct_use) {
 	      AUX_STAB_ENTRY *vsym = Aux_stab_entry(vsym_id);
 	      vsym->Set_stype(VT_SPECIAL_VSYM);
+  // The field id of a new entry is not cleared.
+  vsym->Set_field_id(0);
+  vsym->Set_field_ty(TY_IDX_ZERO);
 	    }
 	  }
 	  return vsym_id;

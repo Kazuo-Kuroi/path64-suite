@@ -22,7 +22,9 @@ rm -rf build inst stage?
 while [ $stage -lt $num_stages ]; do
     mkdir build
     cd build
-    ${CMAKE_COMMAND} -D CMAKE_BUILD_TYPE=Release \
+    ${CMAKE_COMMAND} -G "${CMAKE_GENERATOR}" \
+                     -D CMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} \
+                     -D CMAKE_BUILD_TYPE=Release \
                      -D CMAKE_INSTALL_PREFIX=$final_inst_dir \
                      -D PATH64_ENABLE_FORTRAN=${PATH64_ENABLE_FORTRAN} \
                      -D PATH64_ENABLE_PROFILING=${PATH64_ENABLE_PROFILING} \
@@ -48,6 +50,10 @@ while [ $stage -lt $num_stages ]; do
                      -D PATH64_GPUASM_SOURCE=${PATH64_GPUASM_SOURCE} \
                      -D PATH64_LIBSTDCXX_SOURCE=${PATH64_LIBSTDCXX_SOURCE} \
                      -D PATH64_ENABLE_PATHAS=${PATH64_ENABLE_PATHAS} \
+                     -D PATH64_ENABLE_DEFAULT_PATHAS=${PATH64_ENABLE_DEFAULT_PATHAS} \
+                     -D PATH64_NO_LICENSE_CHECK=${PATH64_NO_LICENSE_CHECK} \
+                     -D PATH64_ENABLE_CLANG_FE=OFF \
+                     -D PATH64_ENABLE_TESTING=OFF \
                      -D PATH64_LIBDWARF_SOURCE=${PATH64_LIBDWARF_SOURCE} \
                      ${targ_opts} \
                      $srcdir > cmake.out 2>&1
@@ -69,16 +75,29 @@ while [ $stage -lt $num_stages ]; do
     pstage=$stage
     stage=`expr $stage + 1`
     if [ -d stage$pstage ]; then
-	rm -f cmp.s$pstage.s$stage.out
+	# Compare the objects without the name of the temporary assembly file, and
+	# without the __DATE__ and __TIME__ that version strings contain.
+	# The first compiler may have been built with another C++ library, so only
+	# the last two stages have to be the same.
+	out=$currdir/cmp.s$pstage.s$stage.out
+	: > $out
 	cd stage$pstage
 	for i in `find . -name \*.o`; do
-	    cmp $i ../inst/$i 16 16 > /dev/null 2>&1
-	    cmpret=$?
-	    if [ $cmpret -eq 1 ]; then
-		echo warning: $i differs >> ../cmp.s$pstage.s$stage.out
-	    fi
+	    objcopy --strip-unneeded $i $currdir/cmp.1.o &&
+	    objcopy --strip-unneeded ../inst/$i $currdir/cmp.2.o &&
+	    LC_ALL=C sed -i \
+		-e 's/[0-2][0-9]:[0-5][0-9]:[0-5][0-9]/HH:MM:SS/g' \
+		-e 's/[JFMASOND][a-z][a-z] [ 0-3][0-9] 20[0-9][0-9]/Mmm dd yyyy/g' \
+		$currdir/cmp.1.o $currdir/cmp.2.o &&
+	    cmp -s $currdir/cmp.1.o $currdir/cmp.2.o || echo "$i differs" >> $out
 	done
+	rm -f $currdir/cmp.1.o $currdir/cmp.2.o
 	cd ..
+	echo "Stage $pstage and stage $stage: `wc -l < $out` objects differ"
+	if [ $stage -eq $num_stages ] && [ $num_stages -gt 2 ] && [ -s $out ]; then
+	    cat $out
+	    exit 1
+	fi
     fi
 done
 

@@ -87,11 +87,6 @@ for object in hello math start versioned lib main \
     [ -f $object.o ] || { echo "FAIL compiling $object" >&2; exit 1; }
 done
 
-# glibc's static printf and strtold need long double helpers that compiler-rt
-# lacks. ld.bfd takes them from the host's libgcc only if that follows libc.a.
-static_libc="-Wl,-u,printf,-u,strtold,-u,strtof128_l $(gcc -print-file-name=libc.a)
-             $(gcc -print-libgcc-file-name)"
-
 # check <name> <expected output> <expected status> -- <command>...
 # Runs the command (a link), then ./out.
 check() {
@@ -152,11 +147,11 @@ for linker; do
     fuse=-fuse-ld=$linker
     check "C" hello 0 -- "$bin/pathcc" "$fuse" hello.o -o out
     check "C, libm" "4 3.000 0" 0 -- "$bin/pathcc" "$fuse" math.o -lm -o out
-    check "C, static" "4 3.000 0" 0 -- "$bin/pathcc" "$fuse" -static math.o -lm $static_libc -o out
+    check "C, static" "4 3.000 0" 0 -- "$bin/pathcc" "$fuse" -static math.o -lm -o out
     check "freestanding" "" 42 -- "$bin/pathcc" "$fuse" -static -nostdlib start.o -o out
     check "C++" "$cxx_output" 0 -- "$bin/pathCC" "$fuse" main.o lib.o -o out
     check "C++, static" "$cxx_output" 0 -- \
-        "$bin/pathCC" "$fuse" -static main.o lib.o $static_libc -o out
+        "$bin/pathCC" "$fuse" -static main.o lib.o -o out
     check "C++, shared library" "$cxx_output" 0 -- shared_library
     check "version script" versioned 0 -- version_script
     check "C, -ipa" "4 3.000 0" 0 -- \

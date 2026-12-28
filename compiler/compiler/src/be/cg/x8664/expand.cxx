@@ -1232,7 +1232,7 @@ void Expand_Convert_Length ( TN *dest, TN *src, TN *length_tn, TYPE_ID mtype,
 
       if ( val < 32 ) {
 	TN* low = Build_TN_Like( dest );
-        Build_OP( TOP_andi32, low, src, Gen_Literal_TN((1<<val)-1, 4), ops );
+        Build_OP( TOP_andi32, low, src, Gen_Literal_TN((1U<<val)-1, 4), ops );
 	src = low;
       }
       Expand_Shift( tmp, src, Gen_Literal_TN( shift_amt, 4 ),
@@ -1241,7 +1241,7 @@ void Expand_Convert_Length ( TN *dest, TN *src, TN *length_tn, TYPE_ID mtype,
 		    signed_extension ? shift_aright : shift_lright, ops );
       
     } else {
-      Build_OP( TOP_andi32, dest, src, Gen_Literal_TN((1<<val)-1, 4), ops );
+      Build_OP( TOP_andi32, dest, src, Gen_Literal_TN((1U<<val)-1, 4), ops );
       if( OP_NEED_PAIR(mtype) )
 	Build_OP( TOP_ldc32, Create_TN_Pair( dest, mtype ),
 		  Gen_Literal_TN(0, 4), ops );

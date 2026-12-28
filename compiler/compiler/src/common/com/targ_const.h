@@ -140,6 +140,8 @@ typedef struct { INT32 qval[4]; } F16_TYPE;
 
 struct TCON { 
     mTYPE_ID ty;			/* The type of this TCON: MTYPE_xx */
+    mUINT8 pad0[3];			/* TCONs are compared with memcmp, and
+					   copying one need not copy padding */
     UINT32 flags;			/* flag bits */
 #ifdef _LP64
     INT64  pad;                         /* align at 64 bytes */

@@ -2511,8 +2511,30 @@ postprocess_ld_args (string_list_t *args, phases_t phase)
     //init_stdc_plus_plus_path();
 
     // adding libc to resolve references in crt* files
-    if(!option_was_seen(O_nostartfiles))
+    if(!option_was_seen(O_nostartfiles)) {
+#if defined(PATH64_ENABLE_PSCRUNTIME) && defined(__linux__)
+        // A static glibc needs quad-precision routines (__multf3, ...)
+        // that the PathScale libgcc does not have.  Take what is still
+        // missing from the system's libgcc.
+        if ((option_was_seen(O_static) || option_was_seen(O__static)) &&
+            !option_was_seen(O_nodefaultlibs) &&
+            !option_was_seen(O_nostdlib) &&
+            !option_was_seen(O_nostdlib__)) {
+            char *libgcc = concat_strings(current_target->crtbegin_path,
+                                          "/libgcc.a");
+            if (file_exists(libgcc)) {
+                add_string(args, "--start-group");
+                add_string(args, libgcc);
+                add_library(args, "c");
+                add_string(args, "--end-group");
+            } else {
+                add_library(args, "c");
+            }
+            free(libgcc);
+        } else
+#endif
         add_library(args, "c");
+    }
 
 #ifndef PATH64_ENABLE_PSCRUNTIME
     if (strcmp(phase_name + strlen(phase_name) - 3, "gcc") == 0 ||

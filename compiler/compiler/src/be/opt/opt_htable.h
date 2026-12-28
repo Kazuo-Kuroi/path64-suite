@@ -1795,6 +1795,10 @@ private:
 				  // analysis is done, we will emit
 				  // the stmt unchanged.
 				  _proj_op_uses = 2;
+#ifdef KEY
+				  _str_red_num = 0;
+				  _asm_stmt_flags = 0;
+#endif
 				}
 
   STMTREP (const STMTREP&);

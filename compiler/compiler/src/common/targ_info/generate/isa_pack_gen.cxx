@@ -313,7 +313,7 @@ void Instruction_Pack_Group(ISA_PACK_TYPE pack_type, ...)
     for (i = 0; i < words; ++i) {
       unsigned long long opcode_mask;
       opcode_mask = inst_bits > 32 ? va_arg(ap,unsigned long long)
-				   : va_arg(ap,unsigned long);
+				   : va_arg(ap,unsigned int);
       op_pack->opcode_mask[i] = opcode_mask;
     }
     for (i = words; i < MAX_WORDS; ++i) op_pack->opcode_mask[i] = 0;

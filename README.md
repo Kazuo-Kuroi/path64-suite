@@ -216,7 +216,9 @@ cmake --build build-linux --target install --parallel 8
 ```
 
 `PATH64_ENABLE_TESTING=OFF` disables the suite's legacy testing/bootstrap
-integration. With the Clang front end enabled on native Linux x86-64,
+integration. With `ON`, `ctest -R path64_bootstrap_test` in the build directory
+builds the compiler with itself three times, without the Clang front end, and
+fails if the last two builds differ. With the Clang front end enabled on native Linux x86-64,
 `cmake --build build-linux --target stdcxx-check` runs the original C++11/14
 regressions at `-O0` and `-O2`, independently of that legacy switch. Set
 `PATH64_STDCXX_REFERENCE` to the approved libc++ 8.0.1 source tree to add the

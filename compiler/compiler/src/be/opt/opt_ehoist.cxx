@@ -94,6 +94,8 @@ public:
     _cd_hs = NULL;
     _bb = NULL;
     _succ_mask = 0;
+    _exp_occur = NULL;
+    _hoisted_occur = NULL;
   }
   
   void Init_per_expr(EXP_ID id) {

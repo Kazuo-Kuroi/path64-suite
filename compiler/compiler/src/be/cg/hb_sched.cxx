@@ -3394,6 +3394,7 @@ HB_Schedule::HB_Schedule()
 {
   _prolog_bb = NULL;
   _epilog_bb = NULL;
+  _sched_prefetch_first = FALSE;
 
   // Initialize memory pool for use in the scheduling this bb.
   MEM_POOL_Initialize (&_hb_pool, "HB_pool", FALSE);

@@ -2517,6 +2517,7 @@ Handle_SELECT(WN *select, TN *result, OPCODE opcode)
       if (MTYPE_is_integral(WN_rtype(select)) &&
 	  ! MTYPE_is_vector(WN_rtype(select))) {
 	TYPE_ID compare_desc = OPCODE_desc(WN_opcode(WN_kid0(select)));
+	variant = WHIRL_Compare_To_OP_variant(WN_opcode(WN_kid0(select)), FALSE);
 	if ((variant == V_BR_NONE && ! MTYPE_is_vector(compare_desc)) ||
 	    OP_NEED_PAIR(compare_desc)) trueop = result;
 	else falseop = result;

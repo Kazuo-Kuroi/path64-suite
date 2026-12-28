@@ -759,7 +759,9 @@ class POBB_ITER {
   POBB_ITER(const POBB_ITER&);
   POBB_ITER& operator = (const POBB_ITER&);
 
-  BB_NODE *Po_Bb(INT32 n) const{ return _po_bbs[n]; }
+  // The elem functions are called with the index past either end, too.
+  BB_NODE *Po_Bb(INT32 n) const
+    { return n >= 0 && n < _bbs_count ? _po_bbs[n] : NULL; }
   INT32    Bbs_count(void) const{ return _bbs_count; }
 
 public:
@@ -826,7 +828,9 @@ class DPOBB_ITER {
   DPOBB_ITER(const DPOBB_ITER&);
   DPOBB_ITER& operator = (const DPOBB_ITER&);
 
-  BB_NODE *Dpo_Bb(INT32 n) const{ return _dpo_bbs[n]; }
+  // The elem functions are called with the index past either end, too.
+  BB_NODE *Dpo_Bb(INT32 n) const
+    { return n >= 0 && n < _bbs_count ? _dpo_bbs[n] : NULL; }
   INT32    Bbs_count(void) const{ return _bbs_count; }
 
 public:
