@@ -5172,6 +5172,13 @@ identify_jump_threads (void)
   /* Ugh.  When substituting values earlier in this pass we can
      wipe the dominance information.  So rebuild the dominator
      information as we need it within the jump threading code.  */
+#ifdef KEY
+  /* It is wiped when a call turns out not to throw and its EH edges are
+     removed.  The blocks they led to may be unreachable now, and dominators
+     can only be computed without such blocks.  */
+  if (!dom_info_available_p (CDI_DOMINATORS))
+    delete_unreachable_blocks ();
+#endif
   calculate_dominance_info (CDI_DOMINATORS);
 
   /* We do not allow VRP information to be used for jump threading

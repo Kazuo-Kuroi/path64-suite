@@ -2450,6 +2450,35 @@ Extend_phi_operands(CODEREP *exp, const CODEREP *orig, CODEMAP *htable)
   return exp;
 }
 
+// Path64: Return whether RHS is EXP, or conversions of it.  A value can be
+// truncated and then extended to the type of the temp it is saved in.
+static BOOL
+Under_conversions(const CODEREP *rhs, const CODEREP *exp)
+{
+  while (rhs != exp && rhs->Kind() == CK_OP &&
+	 (rhs->Opr() == OPR_CVT || rhs->Opr() == OPR_CVTL))
+    rhs = rhs->Opnd(0);
+  return rhs == exp;
+}
+
+// Path64: RHS is OLD_EXP or conversions of it.  Return the same conversions of
+// NEW_EXP.
+static CODEREP *
+Replace_under_conversions(CODEREP *rhs, const CODEREP *old_exp,
+			  CODEREP *new_exp, CODEMAP *htable)
+{
+  if (rhs == old_exp)
+    return new_exp;
+  CODEREP *kid = Replace_under_conversions(rhs->Opnd(0), old_exp, new_exp,
+					   htable);
+  CODEREP *cvt = Alloc_stack_cr(rhs->Extra_ptrs_used());
+  cvt->Copy(*rhs);
+  cvt->Set_usecnt(0);
+  cvt->Set_coderep_id(0);
+  cvt->Set_opnd(0, kid);
+  return htable->Rehash(cvt);
+}
+
 /* ARGSUSED */
 void
 ETABLE::Perform_deferred_ocopy_and_get_new_exprs(EXP_WORKLST *const worklist)
@@ -2506,10 +2535,7 @@ ETABLE::Perform_deferred_ocopy_and_get_new_exprs(EXP_WORKLST *const worklist)
     Is_True(worklist->Is_the_same_as(saved_exp, TRUE),
 	    ("ETABLE::Perform_deferred_ocopy_and_get_new_exprs: "
 	     "Store to temp must save current expression"));
-    Is_True(occ->Occurrence() == stmt->Rhs() ||
-	    ((stmt->Rhs()->Opr() == OPR_CVT ||
-	      stmt->Rhs()->Opr() == OPR_CVTL) &&
-	     occ->Occurrence() == stmt->Rhs()->Opnd(0)),
+    Is_True(Under_conversions(stmt->Rhs(), occ->Occurrence()),
 	    ("ETABLE::Perform_deferred_ocopy_and_get_new_exprs: "
 	     "Occurrence coderep must match RHS of statement"));
 
@@ -2522,14 +2548,8 @@ ETABLE::Perform_deferred_ocopy_and_get_new_exprs(EXP_WORKLST *const worklist)
     BOOL     extended = ext_rhs != old_exp;
     if (!extended)
       ext_rhs = old_rhs;
-    else if (old_rhs != old_exp) {	// put back the conversion
-      CODEREP *cvt = Alloc_stack_cr(old_rhs->Extra_ptrs_used());
-      cvt->Copy(*old_rhs);
-      cvt->Set_usecnt(0);
-      cvt->Set_coderep_id(0);
-      cvt->Set_opnd(0, ext_rhs);
-      ext_rhs = Htable()->Rehash(cvt);
-    }
+    else
+      ext_rhs = Replace_under_conversions(old_rhs, old_exp, ext_rhs, Htable());
     CODEREP *new_rhs = Htable()->Rehash_tree(ext_rhs,
 					     WOPT_Enable_Output_Copy,
 					     &tree_changed, stmt->Bb());
