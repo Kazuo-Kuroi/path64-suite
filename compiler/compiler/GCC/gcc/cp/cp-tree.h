@@ -4478,6 +4478,9 @@ extern tree cxx_sizeof_or_alignof_type		(tree, enum tree_code, bool);
 extern tree inline_conversion			(tree);
 extern tree is_bitfield_expr_with_lowered_type  (tree);
 extern tree unlowered_expr_type                 (tree);
+#ifdef KEY
+extern tree convert_to_declared_type_of_bitfield (tree, tree);
+#endif
 extern tree decay_conversion			(tree);
 extern tree build_class_member_access_expr      (tree, tree, tree, bool);
 extern tree finish_class_member_access_expr     (tree, tree, bool);

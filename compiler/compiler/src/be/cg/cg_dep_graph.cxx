@@ -1623,7 +1623,10 @@ static OP *addr_base_offset(OP *op, ST **initial_sym, ST **sym, TN **base_tn, IN
   *initial_sym = NULL;
   *sym = NULL;
 
-  *base_tn = OP_opnd(op, base_num);
+  // Path64: there is no base in 32-bit code that uses an absolute address
+  // (TOP_store8_n32).  *base_tn is NULL then.  Looking for the definition of
+  // operand -1 would find those of all operands, that of the stored value too.
+  *base_tn = (base_num < 0) ? NULL : OP_opnd(op, base_num);
   *offset = (offset_num < 0) ? 0 : TN_value(OP_opnd(op, offset_num));
   defop_base_tn = *base_tn;
   defop = op;
@@ -1788,7 +1791,18 @@ symbolic_addr_subtract (OP *pred_op, OP *succ_op, SAME_ADDR_RESULT *res)
                                     &succ_sym, &succ_base, 
                                     &succ_offset);
 
+#ifdef TARG_X8664
+  // Path64: an absolute address has a symbol and no base.
+  if (pred_base == NULL || succ_base == NULL) {
+    if (pred_sym == NULL || succ_sym == NULL ||
+	TOP_Find_Operand_Use (OP_code (pred_op), OU_index) >= 0 ||
+	TOP_Find_Operand_Use (OP_code (succ_op), OU_index) >= 0)
+      return FALSE;
+  }
+  if (pred_root && succ_root) {
+#else
   if (pred_root && pred_base && succ_root && succ_base) {
+#endif
     if (   pred_sym && succ_sym 
         && (ST_sclass(pred_initial_sym) != SCLASS_UNKNOWN) 
         && (ST_sclass(succ_initial_sym) != SCLASS_UNKNOWN)

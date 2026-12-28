@@ -1467,6 +1467,26 @@ unlowered_expr_type (tree exp)
   return type;
 }
 
+#ifdef KEY
+/* RHS is about to be stored in a bit-field with the declared type TYPE and
+   then converted to the type of the bit-field, which may be narrower.  Return
+   RHS, converted to TYPE if that can make a difference: the narrow conversion
+   of a floating-point number is wrong if the number only fits in TYPE, and a
+   class object must be converted to TYPE.  */
+
+tree
+convert_to_declared_type_of_bitfield (tree type, tree rhs)
+{
+  if (type == NULL_TREE || error_operand_p (rhs) || type_dependent_expression_p (rhs)
+      || TREE_TYPE (rhs) == NULL_TREE
+      || (TREE_CODE (TREE_TYPE (rhs)) != REAL_TYPE
+	  && !IS_AGGR_TYPE (TREE_TYPE (rhs))))
+    return rhs;
+  return convert_for_initialization (NULL_TREE, TYPE_MAIN_VARIANT (type), rhs,
+				     LOOKUP_NORMAL, "assignment", NULL_TREE, 0);
+}
+#endif
+
 /* Perform the conversions in [expr] that apply when an lvalue appears
    in an rvalue context: the lvalue-to-rvalue, array-to-pointer, and
    function-to-pointer conversions.  In addition, manifest constants
@@ -5554,6 +5574,9 @@ build_modify_expr (tree lhs, enum tree_code modifycode, tree rhs)
   tree olhstype = lhstype;
   tree olhs = NULL_TREE;
   bool plain_assign = (modifycode == NOP_EXPR);
+#ifdef KEY
+  tree bitfield_type;
+#endif
 
   /* Avoid duplicate error messages from operands that had errors.  */
   if (error_operand_p (lhs) || error_operand_p (rhs))
@@ -5740,6 +5763,10 @@ build_modify_expr (tree lhs, enum tree_code modifycode, tree rhs)
 	      && C_TYPE_FIELDS_READONLY (lhstype))))
     readonly_error (lhs, "assignment", 0);
 
+#ifdef KEY
+  bitfield_type = is_bitfield_expr_with_lowered_type (lhs);
+#endif
+
   /* If storing into a structure or union member, it has probably been
      given type `int'.  Compute the type that would go with the actual
      amount of storage the member occupies.  */
@@ -5802,6 +5829,12 @@ build_modify_expr (tree lhs, enum tree_code modifycode, tree rhs)
 			     /*explicit_default_init_p=*/false,
 			     from_array);
     }
+
+#ifdef KEY
+  newrhs = convert_to_declared_type_of_bitfield (bitfield_type, newrhs);
+  if (newrhs == error_mark_node)
+    return error_mark_node;
+#endif
 
   if (modifycode == INIT_EXPR)
     newrhs = convert_for_initialization (lhs, lhstype, newrhs, LOOKUP_NORMAL,

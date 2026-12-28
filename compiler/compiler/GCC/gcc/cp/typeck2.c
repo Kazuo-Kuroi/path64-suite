@@ -919,6 +919,13 @@ process_init_constructor_record (tree type, tree init)
 	    }
 
 	  gcc_assert (ce->value);
+#ifdef KEY
+	  if (DECL_C_BIT_FIELD (field)
+	      && !same_type_ignoring_top_level_qualifiers_p
+		    (TREE_TYPE (field), DECL_BIT_FIELD_TYPE (field)))
+	    ce->value = convert_to_declared_type_of_bitfield
+			  (DECL_BIT_FIELD_TYPE (field), ce->value);
+#endif
 	  next = digest_init (TREE_TYPE (field), ce->value);
 	  ++idx;
 	}
