@@ -287,9 +287,9 @@ extern void *
 ld_slookup_mext(char *, bfd_boolean);
 
 extern void
-ld_set_st_idx (void *, int);
+ld_set_st_idx (void *, long);
 
-extern int
+extern long
 ld_get_st_idx (void *);
 
 extern int

@@ -2877,6 +2877,8 @@ determine_phase_order (void)
 			next_phase = P_f90_fe;
 		else if (source_lang == L_as)
 			next_phase = asm_phase;
+		else if (is_psclang_enabled())
+			next_phase = P_psclang;
 		else if (source_lang == L_CC)
 			next_phase = cplus_fe;
 		else if (source_lang == L_cc)

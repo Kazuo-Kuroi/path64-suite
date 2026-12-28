@@ -146,7 +146,8 @@ enum ADDR_TAKEN_ACTION
 template <PROGRAM program>
 static void
 set_addr_taken_expr (const WN* expr, SUMMARIZE<program>* sum,
-		     ADDR_TAKEN_ACTION action, BOOL is_iload)
+		     ADDR_TAKEN_ACTION action, BOOL is_iload,
+		     BOOL blocks_done = FALSE)
 {
   Is_True (OPERATOR_is_expression (WN_operator (expr)),
            ("Expecting an expression node"));
@@ -158,7 +159,8 @@ set_addr_taken_expr (const WN* expr, SUMMARIZE<program>* sum,
     OPERATOR opr = WN_operator (wn);
 	
     if (program == INLINER && ! OPERATOR_is_expression (opr)) {
-      Set_Addr_Taken_Attrib (wn, sum);
+      if (!blocks_done)
+        Set_Addr_Taken_Attrib (wn, sum);
       iter.WN_TREE_next_skip ();
       continue;
     }
@@ -166,7 +168,7 @@ set_addr_taken_expr (const WN* expr, SUMMARIZE<program>* sum,
     if (OPERATOR_is_load (opr) && !OPERATOR_is_leaf (opr)) {
       // indirect load, ignore
       if (program == INLINER) {
-        set_addr_taken_expr(WN_kid0 (wn), sum, action, TRUE);
+        set_addr_taken_expr(WN_kid0 (wn), sum, action, TRUE, blocks_done);
         iter.WN_TREE_next_skip ();
         continue;
       }
@@ -254,8 +256,11 @@ Set_Addr_Taken_Attrib (const WN *proc_entry, SUMMARIZE<program>* sum)
 	    // TODO:  ignore stores to stack variables that are never
 	    // passed out of the PU
 	    set_addr_taken_expr (WN_kid0 (wn), sum, RECORD_SAVED, FALSE);
+	    // The result for the statements inside doesn't depend on the action.
+	    // Doing them twice takes exponential time for nested calls.
 	    if (program == INLINER)
-	        set_addr_taken_expr (WN_kid0 (wn), sum, RECORD_PASSED, FALSE);
+	        set_addr_taken_expr (WN_kid0 (wn), sum, RECORD_PASSED, FALSE,
+				     TRUE);
 	    iter.WN_TREE_next_skip ();
 	    
 	} else {

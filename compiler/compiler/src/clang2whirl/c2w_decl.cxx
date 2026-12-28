@@ -48,6 +48,31 @@ using namespace clang;
 #include "c2w_expr.h"
 
 std::set<const clang::VarDecl *> _deferred_global_var_decls;
+
+// Globals are initialized in the order of their definitions; the set above
+// is in the order of their addresses in memory.
+std::vector<const clang::VarDecl *>
+Deferred_globals_in_order(clang::ASTContext *context) {
+  std::vector<const VarDecl *> decls(_deferred_global_var_decls.begin(),
+                                     _deferred_global_var_decls.end());
+  const SourceManager &sources = context->getSourceManager();
+  std::stable_sort(decls.begin(), decls.end(),
+    [&](const VarDecl *a, const VarDecl *b) {
+      if (const VarDecl *definition = a->getDefinition())
+        a = definition;
+      if (const VarDecl *definition = b->getDefinition())
+        b = definition;
+      // (no order is required for these; g++ puts them last)
+      const bool instance_a = isTemplateInstantiation(a->getTemplateSpecializationKind());
+      const bool instance_b = isTemplateInstantiation(b->getTemplateSpecializationKind());
+      if (instance_a != instance_b)
+        return instance_b;
+      SourceLocation first = a->getLocation(), second = b->getLocation();
+      return first != second && first.isValid() && second.isValid() &&
+             sources.isBeforeInTranslationUnit(first, second);
+    });
+  return decls;
+}
 std::set<int> _global_var_priority; //priorities for global var
 
 extern "C" void
@@ -244,9 +269,12 @@ WhirlDeclBuilder::ConvertName(const Decl *decl, const llvm::StringRef &str, INT 
         return _builder->EnterString(GetMangledName(decl, variant));
       return _builder->EnterString(str);
     }
-    if ((decl->isFunctionOrFunctionTemplate() &&
-         !cast<FunctionDecl>(decl)->isExternC() &&
-         str.str() != "main") ||         /* don't mangle 'main' and extern "C" functions */
+    const FunctionDecl *func = dyn_cast<FunctionDecl>(decl);
+    /* don't mangle the main program and extern "C" functions, but do mangle
+       operators in extern "C", and members and namespace members named main */
+    if ((func != NULL &&
+         (!func->isExternC() || !func->getDeclName().isIdentifier()) &&
+         !func->isMain()) ||
          (decl->getDeclContext()->isNamespace() &&
           !isa<ClassTemplateSpecializationDecl>(decl) &&
           !isa<CXXRecordDecl>(decl))) {  /* don't mangle class/record decl */
@@ -335,17 +363,20 @@ WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat
   case APValue::ValueKind::LValue:
     {
       TY_IDX ty = _builder->TB().ConvertType(type);
-      Is_True(TY_kind(ty) == KIND_POINTER ||
-              TY_kind(ty) == KIND_ARRAY, ("bad ty"));
+      // or a pointer that was cast to an integer of the same size
+      const bool scalar = TY_kind(ty) == KIND_POINTER ||
+                          (TY_kind(ty) == KIND_SCALAR &&
+                           TY_size(ty) == Pointer_Size);
+      Is_True(scalar || TY_kind(ty) == KIND_ARRAY, ("bad ty"));
       UINT64 ofst = value->getLValueOffset().getQuantity();
       const APValue::LValueBase base = value->getLValueBase();
-      if (!base && TY_kind(ty) == KIND_POINTER) {
+      if (!base && scalar) {
         inv = New_INITV();
         INITV_Init_Integer(inv, TY_mtype(ty), ofst, repeat);
       }
       else {
         if (const ValueDecl *vd = base.dyn_cast<const ValueDecl*>()) {
-          Is_True(TY_kind(ty) == KIND_POINTER, ("bad ty"));
+          Is_True(scalar, ("bad ty"));
           ST_IDX st = _builder->Get_decl_st(vd);
           Is_True(st != ST_IDX_ZERO, ("bad st"));
           inv = New_INITV();
@@ -361,7 +392,7 @@ WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat
         }
 #endif
         else if (const Expr *expr = base.dyn_cast<const Expr*>()) {
-          Is_True(ofst == 0, ("TODO: ofst is not 0"));
+          Is_True(ofst == 0 || scalar, ("offset in an array"));
           WhirlConstBuilder const_bldr(_builder);
           Result r = const_bldr.ConvertConst(expr);
           Is_True(r.isSym() || r.isTCon() || r.isInitV() || r.isIntConst(),
@@ -370,7 +401,7 @@ WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat
           switch (r.Kind()) {
           case R_ST:
             inv = New_INITV();
-            INITV_Init_Symoff(inv, ST_ptr(r.Sym()), 0, repeat);
+            INITV_Init_Symoff(inv, ST_ptr(r.Sym()), ofst, repeat);
             break;
           case R_TCON:
             Is_True(TY_kind(r.Ty()) == KIND_ARRAY, ("not array type"));
@@ -393,19 +424,19 @@ WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat
             }
             else {
               ST *cst = New_Const_Sym(r.Tcon(), r.Ty());
-              INITV_Init_Symoff(inv, cst, 0, repeat);
+              INITV_Init_Symoff(inv, cst, ofst, repeat);
             }
             break;
           case R_INITV:
             Is_True(TY_kind(r.Ty()) == KIND_ARRAY ||
                     TY_kind(r.Ty()) == KIND_STRUCT, ("not array type or struct type"));
-            if (TY_kind(ty) == KIND_POINTER) {
+            if (scalar) {
               ST *st = New_ST(CURRENT_SYMTAB);
               ST_Init(st, Save_Unique_Str(".init"), CLASS_VAR, SCLASS_PSTATIC, EXPORT_LOCAL, r.Ty());
               Set_ST_is_initialized(st);
               New_INITO(ST_st_idx(st), r.InitV());
               inv = New_INITV();
-              INITV_Init_Symoff(inv, st, 0, repeat);
+              INITV_Init_Symoff(inv, st, ofst, repeat);
             }
             else {
               inv = r.InitV();
@@ -1200,6 +1231,8 @@ WhirlDeclBuilder::GetVTTST(const CXXRecordDecl *decl) {
     ST_Init(symbol, Save_Str(output.str().str().c_str()), CLASS_VAR,
             SCLASS_DGLOBAL, EXPORT_PREEMPTIBLE, type);
     Set_ST_is_weak_symbol(symbol);
+    if (!decl->isExternallyVisible())
+      WhirlSymBuilder::SetInternalLinkage(symbol);
     Set_ST_is_const_var(symbol);
     Set_ST_is_initialized(symbol);
     INITV_IDX block = New_INITV();
@@ -1264,6 +1297,8 @@ WhirlDeclBuilder::ConvertVTable(const clang::CXXRecordDecl *decl) {
     }
   }
   Set_ST_sclass(&St_Table[sym_idx], SCLASS_DGLOBAL);
+  if (!decl->isExternallyVisible())
+    WhirlSymBuilder::SetInternalLinkage(&St_Table[sym_idx]);
   Set_ST_is_initialized(&St_Table[sym_idx]);
   New_INITO(sym_idx, inv_blk);
 }
@@ -1875,7 +1910,9 @@ WhirlDeclBuilder::ConvertVar(const VarDecl *decl) {
       (decl->isThisDeclarationADefinition() || decl->getDefinition())) {
     Set_ST_sclass(st, _builder->SB().IsCommonVar(decl) ? SCLASS_COMMON
                                                          : SCLASS_UGLOBAL);
-    if (ST_export(st) != EXPORT_LOCAL)
+    if (!decl->isExternallyVisible())
+      WhirlSymBuilder::SetInternalLinkage(st);
+    else if (ST_export(st) != EXPORT_LOCAL)
       Set_ST_export(st, _builder->SB().VisibilityExport(decl, true));
   }
 
@@ -1887,14 +1924,6 @@ WhirlDeclBuilder::ConvertVar(const VarDecl *decl) {
   const Expr *initializer = decl->getAnyInitializer(initializer_decl);
   if (!initializer || isa<CXXNullPtrLiteralExpr>(initializer))
     return;
-
-  // reset st_idx's sclass if decl has init
-  if (ST_sclass(st) == SCLASS_FSTATIC &&
-      ST_export(st) == EXPORT_LOCAL &&
-      decl->hasExternalStorage()) {
-    Set_ST_sclass(st, SCLASS_COMMON);
-    Set_ST_export(st, EXPORT_PREEMPTIBLE);
-  }
 
   // reset st type, if ST_type(st_idx) is incomplete
   QualType type = decl->getType();
@@ -2250,11 +2279,7 @@ WhirlDeclBuilder::EmitGlobalInitializer() {
 
   ScopeHelper<const TranslationUnitDecl*> shlp(_builder->Scope(), decl);
   {
-    for (std::set<const clang::VarDecl *>::iterator it =
-           _deferred_global_var_decls.begin();
-         it != _deferred_global_var_decls.end();
-         ++it) {
-      const VarDecl *decl = *it;
+    for (const VarDecl *decl : Deferred_globals_in_order(_builder->Context())) {
 
       int num_element = 0;
       const CXXRecordDecl *record =

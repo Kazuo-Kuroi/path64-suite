@@ -14693,6 +14693,51 @@ static BOOL Memlib_Two_Aliased(WN *wn1, WN *wn2, INT bsize)
 }
 
 
+// The two functions below replace several stores by one memset or memcpy at
+// the first of them, so the later stores move up. These two decide whether
+// that is possible across the statements between them.
+
+// May evaluating wn read memory of st, or if st is NULL, any memory?
+static BOOL
+Memlib_may_read (WN *wn, const ST *st)
+{
+  const OPERATOR opr = WN_operator(wn);
+  if (!OPERATOR_is_expression(opr) || opr == OPR_COMMA || opr == OPR_RCOMMA ||
+      opr == OPR_INTRINSIC_OP || (OPERATOR_is_load(opr) && opr != OPR_LDID))
+    return TRUE;
+  if (opr == OPR_LDID && WN_class(wn) != CLASS_PREG &&
+      (st == NULL || WN_Is_Volatile_Mem(wn) || WN_st(wn) == st ||
+       ST_base(WN_st(wn)) == ST_base(st)))
+    return TRUE;
+  for (INT i = 0; i < WN_kid_count(wn); i++)
+    if (Memlib_may_read(WN_kid(wn, i), st))
+      return TRUE;
+  return FALSE;
+}
+
+// May stores to st, or if st is NULL to any memory, move up across stmt?
+static BOOL
+Memlib_can_cross (WN *stmt, const ST *st)
+{
+  if (WN_operator(stmt) != OPR_STID || Memlib_may_read(WN_kid0(stmt), st))
+    return FALSE;
+  if (WN_class(stmt) == CLASS_PREG)
+    return TRUE;
+  return st != NULL && !WN_Is_Volatile_Mem(stmt) && WN_st(stmt) != st &&
+         ST_base(WN_st(stmt)) != ST_base(st);
+}
+
+// Are the stores to delete, the first num of list, including wn?
+static BOOL
+Memlib_replaces (const struct inode *list, INT num, const WN *wn)
+{
+  for (; num > 0; --num, list = list->next)
+    if (list->wn == wn)
+      return TRUE;
+  return FALSE;
+}
+
+
 /* ====================================================================
  *
  * WN *Lower_Mistore_Memlib(WN *block, WN *tree, LOWER_ACTIONS actions)
@@ -14778,7 +14823,11 @@ static WN *Lower_Mistore_Memlib(WN *block, WN *tree, LOWER_ACTIONS actions)
   for ( ; stmt && ! OPERATOR_is_endsbb(WN_operator(stmt)) &&
 	  WN_operator(stmt) != OPR_LABEL ; stmt = WN_next(stmt) ) {
 
-    if (WN_operator(stmt) != OPR_ISTORE) continue;
+    if (WN_operator(stmt) != OPR_ISTORE) {
+      if (Memlib_can_cross(stmt, NULL)) continue;
+      break;
+    }
+    if (WN_Is_Volatile_Mem(stmt) || WN_Is_Volatile_Mem(WN_kid0(stmt))) break;
 
     pty_idx = WN_ty(stmt);
     ty_idx = TY_pointed(pty_idx);
@@ -14807,10 +14856,10 @@ static WN *Lower_Mistore_Memlib(WN *block, WN *tree, LOWER_ACTIONS actions)
     ld_base = Analyze_Address(WN_kid0(stmt), ld_offset);
     st_base = Analyze_Address(stmt, st_offset);
 
-    if (st_base == NULL || WN_st(store_base) != WN_st(st_base)) continue;
+    if (st_base == NULL || WN_st(store_base) != WN_st(st_base)) break;
     if (! is_const) {
-      if (ld_base == NULL || WN_st(load_base) != WN_st(ld_base)) continue;
-      if (st_offset - store_offset != ld_offset - load_offset) continue;
+      if (ld_base == NULL || WN_st(load_base) != WN_st(ld_base)) break;
+      if (st_offset - store_offset != ld_offset - load_offset) break;
     }
 
     // Record the ISTORE info
@@ -14841,7 +14890,8 @@ static WN *Lower_Mistore_Memlib(WN *block, WN *tree, LOWER_ACTIONS actions)
   total_size = end_offset - start_offset;
 
   // Abort if size or number of stores don't qualify
-  if (total_size < MEMLIB_STRUCT_BYTES || total_num < MEMLIB_NUM_STORE) {
+  if (total_size < MEMLIB_STRUCT_BYTES || total_num < MEMLIB_NUM_STORE ||
+      !Memlib_replaces(istore_list, total_num, tree)) {
     return tree;
   }
 
@@ -14893,7 +14943,7 @@ static WN *Lower_Mistore_Memlib(WN *block, WN *tree, LOWER_ACTIONS actions)
   one_node = istore_list;
   for (i = 0; i < total_num; ++i) {
     deleted_wn[delete_num++] = one_node->wn;
-    Is_True(delete_num < DELETED_MAX, ("Overflow in deleted_wn\n"));
+    Is_True(delete_num <= DELETED_MAX, ("Overflow in deleted_wn\n"));
     one_node = one_node->next;
   }
   delete_bound = delete_num;
@@ -15001,7 +15051,7 @@ static WN *Lower_STID_Memlib(WN *block, WN *tree, LOWER_ACTIONS actions)
 	  WN_operator(stmt) != OPR_LABEL;
 	stmt = WN_next(stmt) ) {
 
-    if (WN_operator(stmt) != OPR_STID) continue;
+    if (WN_operator(stmt) != OPR_STID || WN_Is_Volatile_Mem(stmt)) break;
 
     // Check size
     // if (WN_field_id (stmt) != 0) lower_field_id (stmt);
@@ -15013,14 +15063,9 @@ static WN *Lower_STID_Memlib(WN *block, WN *tree, LOWER_ACTIONS actions)
 #ifdef KEY // bug 4895
 	|| ! Repetitive_byte_vals(WN_const_val(WN_kid0(stmt)), size)
 #endif
-	) {
-      continue;
-      // return tree; // save compiling time
-    }
-
-    if (WN_st(stmt) != WN_st(tree)) {
-      continue; // process the next statement
-      // return tree; // Note: to save compile time
+	|| WN_st(stmt) != WN_st(tree)) {
+      if (Memlib_can_cross(stmt, WN_st(tree))) continue;
+      break;
     }
 
     // Record the STID info
@@ -15048,7 +15093,8 @@ static WN *Lower_STID_Memlib(WN *block, WN *tree, LOWER_ACTIONS actions)
   total_size = end_offset - start_offset;
 
   // Abort if size or number of stores don't qualify
-  if (total_size < MEMLIB_STRUCT_BYTES || total_num < MEMLIB_NUM_STORE) {
+  if (total_size < MEMLIB_STRUCT_BYTES || total_num < MEMLIB_NUM_STORE ||
+      !Memlib_replaces(stid_list, total_num, tree)) {
     return tree;
   }
 
@@ -15073,7 +15119,7 @@ static WN *Lower_STID_Memlib(WN *block, WN *tree, LOWER_ACTIONS actions)
   one_node = stid_list;
   for (i = 0; i < total_num; ++i) {
     deleted_wn[delete_num++] = one_node->wn;
-    Is_True(delete_num < DELETED_MAX, ("Overflow in deleted_wn\n"));
+    Is_True(delete_num <= DELETED_MAX, ("Overflow in deleted_wn\n"));
     one_node = one_node->next;
   }
   delete_bound = delete_num;

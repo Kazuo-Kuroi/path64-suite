@@ -4751,7 +4751,12 @@ vho_stores_ilda_field ( WN * wn, WN * ilda )
   UINT field_id = 0;
   FLD_HANDLE fld = FLD_get_to_field (TY_pointed(ty), WN_field_id(ilda), field_id);
   return !fld.Is_Null() && !FLD_is_bit_field(fld) &&
-         TY_mtype(FLD_type(fld)) == WN_desc(wn);
+         TY_mtype(FLD_type(fld)) == WN_desc(wn) &&
+         // for a struct, the whole field: not an array's first element
+         (WN_desc(wn) != MTYPE_M ||
+          (TY_kind(FLD_type(fld)) == KIND_STRUCT &&
+           TY_kind(WN_ty(wn)) == KIND_POINTER &&
+           TY_size(FLD_type(fld)) == TY_size(TY_pointed(WN_ty(wn)))));
 }
 
 static WN *

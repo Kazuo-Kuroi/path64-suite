@@ -1781,28 +1781,31 @@ void WhirlStmtBuilder::SetEHRegionForCall(WN *blk, WN *wn) {
           }
           if (WN_operator(blk) == OPR_BLOCK) {
             WN *nw_blk = WN_CreateBlock();
-            if (WN_operator(kid) == OPR_COMMA &&
+            if (WN_operator(kid) == OPR_COMMA && WN_last(blk) != NULL &&
                 (WN_operator(WN_last(blk)) == OPR_CALL ||
-                 WN_operator(WN_last(blk)) == OPR_ICALL) &&
+                 WN_operator(WN_last(blk)) == OPR_ICALL ||
+                 WN_operator(WN_last(blk)) == OPR_INTRINSIC_CALL) &&
                 WN_rtype(WN_last(blk)) != MTYPE_V) {
-              WN *tmp_blk = WN_CreateBlock();
-              WN *kid1 = WN_kid1(kid);
-              WN *tmp_kid1 = kid1;
-              while (WN_operator(tmp_kid1) != OPR_LDID) {
-                if (WN_operator(WN_kid0(tmp_kid1)) == OPR_LDID &&
-                    WN_st(WN_kid0(tmp_kid1)) == Return_Val_Preg) {
-                  WN *tmp_kid = WN_COPY_Tree(kid);
-                  WN_kid0(tmp_kid) = WN_kid0(kid);
-                  WN_kid1(tmp_kid) = WN_COPY_Tree(WN_kid0(tmp_kid1));
-                  kid1 = Handle_expr_for_copy(tmp_blk, tmp_kid,
-                                              MTYPE_To_TY(WN_rtype(tmp_kid)),
-                                              GetSrcPos());
-                  WN_kid0(tmp_kid1) = kid1;
-                  break;
-                }
+              // Save the result in the region: nothing may come between the
+              // call and the load of its return register.
+              WN *parent = NULL, *load = WN_kid1(kid);
+              while (WN_operator(load) != OPR_LDID && WN_kid_count(load) > 0) {
+                parent = load;
+                load = WN_kid0(load);
               }
-              blk = tmp_blk;
-              WN_kid1(kid) = tmp_kid1;
+              if (WN_operator(load) == OPR_LDID && WN_st(load) == Return_Val_Preg) {
+                WN *tmp_blk = WN_CreateBlock();
+                WN *comma = WN_CreateComma(OPR_COMMA, WN_rtype(load), MTYPE_V,
+                                           blk, load);
+                load = Handle_expr_for_copy(tmp_blk, comma,
+                                            MTYPE_To_TY(WN_rtype(comma)),
+                                            GetSrcPos());
+                if (parent != NULL)
+                  WN_kid0(parent) = load;
+                else
+                  WN_kid1(kid) = load;
+                blk = tmp_blk;
+              }
             }
             SetEHRegionForCall(nw_blk, blk);
             blk = nw_blk;
@@ -2921,11 +2924,12 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
       }
 
       // A reference bound to an lvalue holds the lvalue's address: for
-      // *p that is p's value, for s.b and p->f the field's address (the
-      // fix-up below, from an LDID or ILOAD, gets those wrong).
+      // *p that is p's value, for s.b and p->f the field's address, for a
+      // member that is a reference its value (the fix-up below, from an
+      // LDID or ILOAD, gets those wrong).
       bool bind_addr = decl->getType()->isReferenceType() &&
                        init->isGLValue() &&
-                       (r.isNode() ? (!r.IsRValue() || r.IsArrow())
+                       (r.isNode() ? (!r.IsRValue() || r.IsArrow() || r.IsRef())
                                    : (!r.IsRValue() && !r.IsArrow()));
       WN *init_wn = bind_addr ? r.GetLValue()
                     : r.isSym() &&
@@ -3916,7 +3920,10 @@ WhirlStmtBuilder::ConvertExpr(const Expr *stmt, Result target) {
   Result r = expr_bldr.ConvertExpr(stmt, target, FALSE);
   if (r.isNode()) {
     WN *ret = r.Node();
-    if (ret && OPCODE_is_expression(WN_opcode(ret)))
+    // e.g. a void ?: or statement expression that is already in the block
+    if (ret == NULL)
+      return NULL;
+    if (OPCODE_is_expression(WN_opcode(ret)))
       ret = WN_CreateEval(ret);
       WN_Set_Linenum(ret, srcpos);
       return ret;

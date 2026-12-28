@@ -89,6 +89,9 @@ public:
   // only for definitions, explicit visibility for declarations too.
   ST_EXPORT VisibilityExport(const clang::NamedDecl *decl, bool definition);
 
+  // Make the variable local to this file.
+  static void SetInternalLinkage(ST *st);
+
   void SetFunctionDefinitionLinkage(ST_IDX symbol, const clang::FunctionDecl *decl);
 
   // A C tentative definition that becomes a common symbol.

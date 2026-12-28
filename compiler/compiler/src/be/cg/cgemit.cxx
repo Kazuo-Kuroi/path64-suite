@@ -5385,12 +5385,23 @@ Emit_PIC_version (ST * st, Elf64_Word scn_ofst)
     ST * pic_st = New_ST (GLOBAL_SYMTAB);
     STR_IDX name = Save_Str2 ("DW.ref.", ST_name (st));
     ST_Init(pic_st, name, CLASS_VAR, SCLASS_DGLOBAL, EXPORT_HIDDEN, MTYPE_TO_TY_array[MTYPE_U8]);
-    Set_ST_is_weak_symbol (pic_st);
+    // The type info of a class that is local to this file: do not share the
+    // reference with another file's class of the same name.
+    const BOOL is_local = ST_export (st) == EXPORT_LOCAL;
+    if (is_local)
+    {
+      Set_ST_sclass (pic_st, SCLASS_FSTATIC);
+      Set_ST_export (pic_st, EXPORT_LOCAL);
+    }
+    else
+      Set_ST_is_weak_symbol (pic_st);
     Set_ST_is_initialized (pic_st);
     ST_ATTR_IDX st_attr_idx;
     ST_ATTR&    st_attr = New_ST_ATTR (GLOBAL_SYMTAB, st_attr_idx);
 #ifdef TARG_X8664
-    ST_ATTR_Init (st_attr, ST_st_idx (pic_st), ST_ATTR_SECTION_NAME, Save_Str2 (PIC_EH_REF_SECTION_PREFIX, ST_name (pic_st)));
+    ST_ATTR_Init (st_attr, ST_st_idx (pic_st), ST_ATTR_SECTION_NAME,
+                  is_local ? Save_Str (".data.rel.local")
+                           : Save_Str2 (PIC_EH_REF_SECTION_PREFIX, ST_name (pic_st)));
 #else
     ST_ATTR_Init (st_attr, ST_st_idx (pic_st), ST_ATTR_SECTION_NAME, Save_Str2 (".gnu.linkonce.d.", ST_name (pic_st)));
 #endif
@@ -7231,7 +7242,14 @@ EMT_Begin_File (
 
 #ifdef KEY
     if (! CG_emit_non_gas_syntax)
+    {
+      // Name the source file in the object, not the temporary assembly file.
+      const char *base = Src_File_Name ? strrchr(Src_File_Name, '/') : NULL;
+      base = base ? base + 1 : Src_File_Name;
+      if (base && *base && !strpbrk(base, "\"\\\n"))
+        fprintf(Asm_File, "\t%s\t\"%s\"\n", AS_FILE, base);
       Print_Directives_For_All_Files();
+    }
 #endif
 
     /* TODO: do we need to do .interface stuff for asm files? */

@@ -412,8 +412,14 @@ WhirlBuilder::EmitTopLevelDecl(const Decl *D) {
   }
 
   if (isa<VarDecl>(D)) {
-    if (MustBeEmitted(D) || D->hasAttr<AliasAttr>())
-      AddDeferredVar(cast<VarDecl>(D));
+    const VarDecl *var = cast<VarDecl>(D);
+    // (A variable with internal linkage is needed only if it is used, which
+    // may have been through an earlier "extern" declaration.)
+    ST_IDX used = MustBeEmitted(D) ? ST_IDX_ZERO : SB().GetST(var);
+    if (MustBeEmitted(D) || D->hasAttr<AliasAttr>() ||
+        (used != ST_IDX_ZERO && ST_sclass(ST_ptr(used)) == SCLASS_EXTERN &&
+         var->isThisDeclarationADefinition()))
+      AddDeferredVar(var);
     return;
   }
 
@@ -991,8 +997,14 @@ WhirlBuilder::Get_var_st(const clang::VarDecl *decl) {
   if (st == ST_IDX_ZERO) {
     st = SB().ConvertSymbol(decl);
     // get the real definition if exist
-    if (!decl->isLocalVarDecl() && decl->getAnyInitializer(decl))
-      AddDeferredVar(decl);
+    if (!decl->isLocalVarDecl()) {
+      const VarDecl *definition;
+      if (decl->getAnyInitializer(decl))
+        AddDeferredVar(decl);
+      else if (ST_sclass(ST_ptr(st)) == SCLASS_EXTERN &&
+               (definition = decl->getDefinition()) != NULL)
+        AddDeferredVar(definition);
+    }
   }
   return st;
 }

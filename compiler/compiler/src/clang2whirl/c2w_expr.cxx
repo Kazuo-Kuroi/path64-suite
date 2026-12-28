@@ -5059,6 +5059,9 @@ WhirlExprBuilder::ConvertCastExpr(const CastExpr *expr, Result dest) {
   switch (kind) {
   case CK_ToVoid: {
     Result sub_expr = ConvertExpr(sub);
+    // A class returned in memory: the call is already in the block.
+    if (isa<CallExpr>(sub) && !sub_expr.isNode())
+      return Result::nwNone();
     if (!isa<CallExpr>(sub))
       return sub_expr;
 
@@ -5553,6 +5556,34 @@ WhirlExprBuilder::ConvertCastExpr(const CastExpr *expr, Result dest) {
     }
     if (expr->isGLValue())
       to_ty = Make_Pointer_Type(to_ty);
+    // back from the base's place in the derived class to its start; the
+    // path leads from the derived class to the base, without virtual bases
+    QualType derived = expr->getType();
+    const bool pointer = derived->isPointerType();
+    if (pointer)
+      derived = derived->getPointeeType();
+    const CXXRecordDecl *record = derived->getAsCXXRecordDecl();
+    INT64 offset = 0;
+    for (auto position = expr->path_begin(); position != expr->path_end(); ++position) {
+      const CXXRecordDecl *target = (*position)->getType()->getAsCXXRecordDecl();
+      offset += _builder->Context()->getASTRecordLayout(record)
+                  .getBaseClassOffset(target).getQuantity();
+      record = target;
+    }
+    if (offset != 0) {
+      if (pointer)
+        wn = Handle_expr_for_copy(WhirlBlockUtil::getCurrentBlock(), wn,
+                                  to_ty, spos, ".cast.btod");
+      // a constant is folded, and freed, by WN_Sub: copy it first
+      WN *original = pointer ? WN_COPY_Tree(wn) : NULL;
+      WN *address = WN_Sub(Pointer_Mtype, wn, WN_Intconst(Pointer_Mtype, offset));
+      if (pointer) {
+        WN *nonnull = WN_NE(Pointer_Mtype, original, WN_Intconst(Pointer_Mtype, 0));
+        address = WGEN_CreateCselect(Pointer_Mtype, nonnull, address,
+                                     WN_Intconst(Pointer_Mtype, 0));
+      }
+      wn = address;
+    }
     return Result::nwNode(wn, to_ty);
   }
 
@@ -6491,7 +6522,9 @@ WhirlExprBuilder::ConvertMemberExpr(const MemberExpr *expr, BOOL retv) {
       if (r.FieldId() == 0) {
         TY_IDX mem_ty = _builder->TB().ConvertType(base->getType());
         // may be pointer to base/derived
-        Is_True(TY_kind(mem_ty) == TY_kind(r.Ty()), ("ty mismatch?"));
+        // or an array that decayed: its node is the address already
+        Is_True(TY_kind(mem_ty) == TY_kind(r.Ty()) ||
+                TY_kind(r.Ty()) == KIND_ARRAY, ("ty mismatch?"));
         r.SetType(mem_ty);
       }
       r.AddFieldId(fld_id);
@@ -7009,6 +7042,9 @@ WhirlExprBuilder::ConvertPrePostIncDec(
 Result
 WhirlExprBuilder::ConvertUnaryOperator(const UnaryOperator *expr, BOOL retv, BOOL load) {
   TRACE_FUNC();
+  // __extension__ only silences warnings; its operand can be an lvalue.
+  if (expr->getOpcode() == UO_Extension)
+    return ConvertExpr(expr->getSubExpr(), Result::nwNone(), retv);
   if (expr->isIncrementDecrementOp()) {
 #ifdef TARG_X8664
     if (!_builder->Context()->getLangOpts().CPlusPlus &&
@@ -7073,6 +7109,10 @@ WhirlExprBuilder::ConvertUnaryOperator(const UnaryOperator *expr, BOOL retv, BOO
   if (expr->getOpcode() == clang::UO_AddrOf) {
     Result r = ConvertExpr(expr->getSubExpr());
     if (r.IsDeref()) {
+      // &(*p).b is the field's address, &*p is p's value
+      if (r.FieldId())
+        return Result::nwNode(r.GetLValue(),
+          Make_Pointer_Type(_builder->TB().ConvertType(expr->getSubExpr()->getType())));
       r.ResetDeref();
       return r;
     }
@@ -7184,7 +7224,6 @@ WhirlExprBuilder::ConvertUnaryOperator(const UnaryOperator *expr, BOOL retv, BOO
                     WN_Intconst(MTYPE_I4, 0));
       break;
     case clang::UO_Plus:
-    case clang::UO_Extension:
       wn_rt = wn_sub;
       break;
     case clang::UO_Real:

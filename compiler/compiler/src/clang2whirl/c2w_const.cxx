@@ -1049,9 +1049,15 @@ WhirlConstBuilder::ConvertExprWithCleanups(const ExprWithCleanups *expr) {
 
 Result
 WhirlConstBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, QualType type) {
-  Result cond = ConvertConst(expr->getCond());
-  Is_True(cond.isIntConst(), ("conditional expr should be int const"));
-  if (cond.IntConst())
+  bool value;
+  // Clang also knows the addresses that can't be null and
+  // __builtin_constant_p.
+  if (!expr->getCond()->EvaluateAsBooleanCondition(value, *_builder->Context())) {
+    Result cond = ConvertConst(expr->getCond());
+    Is_True(cond.isIntConst(), ("conditional expr should be int const"));
+    value = cond.IntConst() != 0;
+  }
+  if (value)
     return ConvertConst(expr->getTrueExpr(), type);
   else
     return ConvertConst(expr->getFalseExpr(), type);
@@ -1237,6 +1243,21 @@ WhirlConstBuilder::ConvertConst(const clang::Expr *expr, QualType type, RV rv) {
     if (evaluateAsInt(expr, bits, _builder->Context()))
       return Result::nwInitV(Gen_wide_initv(bits.extOrTrunc(128)),
                             _builder->TB().ConvertType(type));
+  }
+  // Let Clang evaluate integer expressions, with the conversions in them.
+  if ((isa<UnaryOperator>(expr) || isa<BinaryOperator>(expr) ||
+       isa<CastExpr>(expr)) &&
+      expr->isRValue() && expr->getType()->isIntegralOrEnumerationType() &&
+      type->isIntegralOrEnumerationType() && !Is_wide_integer(expr->getType()) &&
+      (!type->isBooleanType() || expr->getType()->isBooleanType())) {
+    Expr::EvalResult ev;
+    if (expr->EvaluateAsRValue(ev, *_builder->Context()) &&
+        !ev.HasSideEffects && ev.Val.isInt()) {
+      const llvm::APSInt &val = ev.Val.getInt();
+      return Result::nwIntConst(val.isSigned() ? val.getSExtValue()
+                                               : (INT64) val.getZExtValue(),
+                                _builder->TB().ConvertType(type));
+    }
   }
   Result r = Result::nwNone();
   switch (expr->getStmtClass()) {

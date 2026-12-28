@@ -289,6 +289,24 @@ static const ValueDecl *Atomic_Address_Declaration(const Expr *pointer) {
 }
 #endif
 
+extern WN *FindCallWn(WN *wn);
+
+// The value of the last call in blk, for a store that is appended to blk.
+// When an argument calls a function that may throw, the call gets an EH
+// region. The load of the return register must be in it too, so then the
+// call moves into the expression that is stored.
+static WN *
+Load_call_result(WN *blk, TY_IDX rtype) {
+  WN *load = WN_Ldid(TY_mtype(rtype), -1, Return_Val_Preg, rtype);
+  WN *call = WN_last(blk);
+  if (WN_operator(call) != OPR_INTRINSIC_CALL || FindCallWn(call) == NULL)
+    return load;
+  WN *call_blk = WN_CreateBlock();
+  WN_EXTRACT_FromBlock(blk, call);
+  WN_INSERT_BlockLast(call_blk, call);
+  return WGEN_CreateComma(WN_rtype(load), call_blk, load);
+}
+
 Result
 WhirlExprBuilder::GenerateIntrinsic(const CallExpr *expr, TY_IDX rtype, INTRINSIC iopc, BOOL is_op, BOOL retv) {
   WN* kids[MAX_PARM_CNT];
@@ -332,7 +350,7 @@ WhirlExprBuilder::GenerateIntrinsic(const CallExpr *expr, TY_IDX rtype, INTRINSI
     WN_INSERT_BlockLast(blk,intrn);
     WN *ldid=NULL;
     if (value) {
-      ldid=WN_Ldid(TY_mtype(rtype),-1,Return_Val_Preg,rtype);
+      ldid=Load_call_result(blk,rtype);
       WN *stid=WGEN_StidTemp(rtype,ldid,"intrn.ret");
       WN_INSERT_BlockLast(blk,stid);
       WN_Set_Linenum(stid,GetSrcPos());
@@ -2425,7 +2443,9 @@ WhirlExprBuilder::ConvertAtomicExpr(const AtomicExpr *expr, BOOL retv) {
   WN *blk = WN_CreateBlock();
   WN_INSERT_BlockLast(blk, call_wn);
 
-  WN *ret = WN_Ldid(TY_mtype(rtype_idx), -1, Return_Val_Preg, rtype_idx);
+  WN *ret = iopc != INTRINSIC_NONE
+              ? Load_call_result(blk, rtype_idx)
+              : WN_Ldid(TY_mtype(rtype_idx), -1, Return_Val_Preg, rtype_idx);
   if (iopc != INTRINSIC_NONE) {
     WN *stid = WGEN_StidTemp(rtype_idx, ret, "intrn.ret");
     WN_INSERT_BlockLast(blk, stid);

@@ -77,6 +77,8 @@ VTTSymConverter::Convert(const clang::CXXRecordDecl *decl) {
            EXPORT_PREEMPTIBLE, ty_idx);
   Set_ST_is_const_var(st);
   Set_ST_is_weak_symbol(st);
+  if (!decl->isExternallyVisible())
+    WhirlSymBuilder::SetInternalLinkage(st);
 
   SRCPOS spos = B()->SetSrcPos(decl->getLocation());
   Set_ST_Srcpos(*st, spos);
@@ -141,10 +143,23 @@ WhirlSymBuilder::VisibilityExport(const NamedDecl *decl, bool definition) {
 }
 
 void
+WhirlSymBuilder::SetInternalLinkage(ST *st) {
+  Set_ST_sclass(st, SCLASS_FSTATIC);
+  Set_ST_export(st, EXPORT_LOCAL);
+  Clear_ST_is_weak_symbol(st);
+}
+
+void
 WhirlSymBuilder::SetFunctionDefinitionLinkage(ST_IDX symbol, const FunctionDecl *decl) {
   if (!_builder->Lang_CPP())
     return;
   GVALinkage linkage = _builder->Context()->GetGVALinkageForFunction(decl);
+  // A member of an "extern template" is defined in another file; this body
+  // is only for inlining. (It may not have existed when the symbol was made.)
+  if (linkage == GVA_AvailableExternally) {
+    Set_PU_is_extern_inline(Pu_Table[ST_pu(ST_ptr(symbol))]);
+    Set_ST_export(ST_ptr(symbol), VisibilityExport(decl, true));
+  }
   if (linkage == GVA_DiscardableODR || linkage == GVA_StrongODR) {
     Set_ST_is_weak_symbol(ST_ptr(symbol));
     Set_ST_export(ST_ptr(symbol), VisibilityExport(decl, true));
@@ -377,8 +392,11 @@ WhirlSymBuilder::ConvertVar(const VarDecl *decl) {
   ST_EXPORT eclass = EXPORT_PREEMPTIBLE;
   SYMTAB_IDX symtab = _builder->Scope().CurrentSymtab();
   STR_IDX str_idx = _builder->DeclBuilder().ConvertName(decl, getDeclName(decl));
+  // (A declaration without "extern": a static member in its class, or
+  // extern "C" int x; without braces.)
   if (decl->hasExternalStorage() ||
-      (decl->isStaticDataMember() && !decl->isThisDeclarationADefinition() &&
+      (decl->isFileVarDecl() &&
+       decl->isThisDeclarationADefinition() == VarDecl::DeclarationOnly &&
        !decl->getDefinition())) {
     sclass = SCLASS_EXTERN;
     symtab = GLOBAL_SYMTAB;
@@ -399,7 +417,9 @@ WhirlSymBuilder::ConvertVar(const VarDecl *decl) {
         sclass = SCLASS_AUTO;
     } else {
       symtab = GLOBAL_SYMTAB;
-      if (decl->getStorageClass() == SC_Static && !decl->isStaticDataMember()) {
+      // "static", but also const or in an unnamed namespace in C++, or a
+      // static member of a class that has internal linkage itself
+      if (!decl->isExternallyVisible()) {
         sclass = SCLASS_FSTATIC;
         eclass = EXPORT_LOCAL;
       } else {

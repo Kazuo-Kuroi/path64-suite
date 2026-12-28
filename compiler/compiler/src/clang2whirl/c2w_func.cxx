@@ -47,7 +47,8 @@ using namespace clang;
 #include "open64inc.h"
 
 static int _tcf_name_suffix = 0;
-extern std::set<const clang::VarDecl *> _deferred_global_var_decls;
+extern std::vector<const clang::VarDecl *>
+Deferred_globals_in_order(clang::ASTContext *context);
 static int _ctor_name_suffix = 1;
 
 namespace wgen {
@@ -177,13 +178,15 @@ Setup_entry_for_eh(void)
 
 // Destroy the elements of a member of *this that is an array.
 WN *
-WhirlFuncBuilder::Destroy_member_array(const FieldDecl *field, bool unwinding)
+WhirlFuncBuilder::Destroy_member_array(const FieldDecl *field, bool unwinding,
+                                       UINT32 field_id)
 {
   ST_IDX this_st = _builder->Scope().Get_this();
   Is_True(this_st, ("'this' symbol must have created"));
   Result member = Result::nwSym(this_st, ST_type(this_st));
   member.SetRef();
-  member.SetFieldId(_builder->TB().GetFieldIDFromDecl(field));
+  member.SetFieldId(field_id ? field_id
+                             : _builder->TB().GetFieldIDFromDecl(field));
   WhirlExprBuilder expr_bldr(_builder);
   return expr_bldr.DestroyArray(field->getType(), member.GetLValue(), unwinding, GetSrcPos());
 }
@@ -530,12 +533,9 @@ WhirlFuncBuilder::EmitCXXGlobalVarDeclInitialization(ST_IDX st_idx) {
   // makes __static_initialization_and_destruction_0.
   std::map<int, std::pair<WN *, SRCPOS> > prio_blocks;
 
-  for (std::set<const clang::VarDecl *>::iterator it = _deferred_global_var_decls.begin();
-       it != _deferred_global_var_decls.end();
-       ++it) {
+  for (const VarDecl *decl : Deferred_globals_in_order(_builder->Context())) {
     WN *stmt = WhirlBlockUtil::nwBlock();
 
-    const VarDecl *decl = *it;
     const Expr *init_expr = decl->getInit();
     SRCPOS spos = SetSrcPos(getLocation(init_expr));
     bool has_ctor_call = false;
@@ -567,7 +567,7 @@ WhirlFuncBuilder::EmitCXXGlobalVarDeclInitialization(ST_IDX st_idx) {
     if (isa<CXXConstructExpr>(init_expr) &&
         _builder->DeclBuilder().GetNonTrivialInitializer(init_expr)) {
       WhirlStmtBuilder stmt_bldr(_builder);
-      WN *ctor_call = stmt_bldr.Emit_cxx_constructor_call(*it);
+      WN *ctor_call = stmt_bldr.Emit_cxx_constructor_call(decl);
       if (ctor_call) {
         WN_INSERT_BlockLast(stmt, ctor_call);
         WN_Set_Linenum(ctor_call, spos);
@@ -761,8 +761,17 @@ static bool Built_in_place(const Result &r, const Result &dest) {
          (r.isNode() && dest.isNode() && r.Node() == dest.Node());
 }
 
+// Gives a function an empty label map, and the enclosing one its own back.
+struct Function_labels {
+  LABEL_IDX_MAP &map;
+  LABEL_IDX_MAP saved;
+  Function_labels(LABEL_IDX_MAP &m) : map(m) { map.swap(saved); }
+  ~Function_labels() { map.swap(saved); }
+};
+
 PU_Info *
 WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
+  Function_labels labels(_builder->Label_map());
   Reset_conditional_temporary_guards();
   const FunctionDecl *decl = cast<FunctionDecl>(gd.getDecl());
   Begin_constructor_cleanups(isa<CXXConstructorDecl>(decl));
@@ -962,9 +971,19 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
         field_id = _builder->TB().GetFieldIDFromDecl((const Decl*)base_spec);
         Is_True(field_id, ("wrong field id?"));
       }
-      else if (I->isMemberInitializer()) {
-        field_id = _builder->TB().GetFieldIDFromDecl(I->getMember());
+      // (a member of an unnamed union or struct is found through its chain)
+      const FieldDecl *member =
+        I->isAnyMemberInitializer() ? I->getAnyMember() : NULL;
+      if (I->isMemberInitializer()) {
+        field_id = _builder->TB().GetFieldIDFromDecl(member);
         Is_True(field_id, ("wrong field id?"));
+      }
+      else if (I->isIndirectMemberInitializer()) {
+        for (const NamedDecl *part : I->getIndirectMember()->chain()) {
+          UINT32 part_id = _builder->TB().GetFieldIDFromDecl(part);
+          Is_True(part_id, ("wrong field id?"));
+          field_id += part_id;
+        }
       }
 
       // create dest
@@ -1083,7 +1102,7 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
       }
       WhirlStmtBuilder stmt_bldr(_builder);
       if (init_wn && OPERATOR_is_expression(WN_operator(init_wn))) {
-        if (I->isMemberInitializer() && I->getMember()->isBitField()) {
+        if (member && member->isBitField()) {
           UINT64 offset = 0;
           FLD_HANDLE field = dest.WideBitField(offset);
           if (field.Is_Null()) {
@@ -1111,8 +1130,7 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
 
       // Register only after successful initialization. A later initializer
       // or an escaping body exception destroys the completed prefix.
-      QualType cleanup_type = I->isMemberInitializer()
-          ? I->getMember()->getType() : init->getType();
+      QualType cleanup_type = member ? member->getType() : init->getType();
       const CXXRecordDecl *subobject = cleanup_type->getAsCXXRecordDecl();
       if (emit_exceptions && subobject && subobject->hasNonTrivialDestructor()) {
         CXXDtorType variant = base_spec ? CXXDtorType::Dtor_Base : CXXDtorType::Dtor_Complete;
@@ -1120,8 +1138,8 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
         ST *key = Create_tmp_sym(MTYPE_To_TY(MTYPE_I4), ".ctor.cleanup", srcpos);
         Add_constructor_cleanup(cleanup_type, ST_st_idx(key), cleanup);
       }
-      else if (emit_exceptions && I->isMemberInitializer() && cleanup_type->isConstantArrayType()) {
-        if (WN *cleanup = Destroy_member_array(I->getMember(), true)) {
+      else if (emit_exceptions && member && cleanup_type->isConstantArrayType()) {
+        if (WN *cleanup = Destroy_member_array(member, true, field_id)) {
           ST *key = Create_tmp_sym(MTYPE_To_TY(MTYPE_I4), ".ctor.cleanup", srcpos);
           Add_constructor_cleanup(cleanup_type, ST_st_idx(key), cleanup);
         }

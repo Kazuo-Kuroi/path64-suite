@@ -2202,6 +2202,9 @@ get_string_pointer (WN *wn)
 
 // Auxiliary function for WGEN_Expand_Expr, return the address of
 // a tree operand.  (Used for ADDR_EXPR.)
+extern std::vector<gs_t> guard_vars_to_be_initialized;
+static void Initialize_guard_vars (void);
+
 WN*
 WGEN_Address_Of(gs_t arg0)
 {
@@ -2350,8 +2353,74 @@ WGEN_Address_Of(gs_t arg0)
       wn = WN_Lda (Pointer_Mtype, ST_ofst(st), st);
     }
     break;
+  case GS_COND_EXPR:
+    {
+      // the object of (c ? a : b).*p: choose between the two addresses
+      TY_IDX ptr_ty = Make_Pointer_Type(Get_TY(gs_tree_type(arg0)));
+      ST *temp = Gen_Temp_Symbol(ptr_ty, ".cond_addr");
+      WN *cond = WGEN_Expand_Expr(gs_tree_operand(arg0, 0));
+      WN *arm[2] = { WN_CreateBlock(), WN_CreateBlock() };
+      BOOL initialize = guard_vars_to_be_initialized.empty();
+      if (initialize)
+        guard_vars_to_be_initialized.push_back(NULL);
+      for (int i = 0; i < 2; i++) {
+        WGEN_STMT_KIND kind = i == 0 ? wgen_stmk_if_then : wgen_stmk_if_else;
+        WGEN_Stmt_Push(arm[i], kind, Get_Srcpos());
+        WGEN_Guard_Var_Push();
+        WN *addr = WGEN_Address_Of(gs_tree_operand(arg0, i + 1));
+        WGEN_Stmt_Append(WN_Stid(Pointer_Mtype, 0, temp, ptr_ty, addr),
+                         Get_Srcpos());
+        gs_t guard_var = WGEN_Guard_Var_Pop();
+        WGEN_Stmt_Pop(kind);
+        if (guard_var != NULL) {
+          WGEN_add_guard_var(guard_var, arm[i], FALSE);
+          guard_vars_to_be_initialized.push_back(guard_var);
+        }
+      }
+      if (initialize)
+        Initialize_guard_vars();
+      WGEN_Stmt_Append(WN_CreateIf(cond, arm[0], arm[1]), Get_Srcpos());
+      wn = WN_Ldid(Pointer_Mtype, 0, temp, ptr_ty);
+    }
+    break;
+
+  case GS_MODIFY_EXPR:
+  case GS_PREINCREMENT_EXPR:
+  case GS_PREDECREMENT_EXPR:
+    // The object that was assigned.  Its operand is expanded twice: if it
+    // has side effects, take its address first and use that both times.
+    if (gs_tree_side_effects(gs_tree_operand(arg0, 0))) {
+      gs_t object = gs_tree_operand(arg0, 0);
+      gs_t ptr_var = gs_build_decl(GS_VAR_DECL,
+                                   gs_build_pointer_type(gs_tree_type(object)));
+      TY_IDX ptr_ty = Make_Pointer_Type(Get_TY(gs_tree_type(object)));
+      ST *temp = Gen_Temp_Symbol(ptr_ty, ".assigned");
+      wn = WGEN_Address_Of(object);
+      WGEN_Stmt_Append(WN_Stid(Pointer_Mtype, 0, temp, ptr_ty, wn), Get_Srcpos());
+      set_DECL_ST(ptr_var, temp);
+      _gs_code(object, GS_INDIRECT_REF);
+      gs_set_tree_operand(object, 0, ptr_var);
+    }
+    wn = WGEN_Expand_Expr(arg0, FALSE);
+    if (wn && WN_has_side_effects(wn))
+      WGEN_Stmt_Append(WN_CreateEval(wn), Get_Srcpos());
+    wn = WGEN_Address_Of(gs_tree_operand(arg0, 0));
+    break;
+
   case GS_COMPOUND_EXPR:
     {
+      gs_code_t last = gs_tree_code(gs_tree_operand(arg0, 1));
+      if (last == GS_INDIRECT_REF || last == GS_COMPONENT_REF ||
+          last == GS_ARRAY_REF || last == GS_MODIFY_EXPR ||
+          (last == GS_COMPOUND_EXPR && gs_tree_code(gs_tree_operand(
+             gs_tree_operand(arg0, 1), 1)) == GS_INDIRECT_REF)) {
+        // an lvalue, not a temporary
+        wn = WGEN_Expand_Expr(gs_tree_operand(arg0, 0), FALSE);
+        if (wn && WN_has_side_effects(wn))
+          WGEN_Stmt_Append(WN_CreateEval(wn), Get_Srcpos());
+        wn = WGEN_Address_Of(gs_tree_operand(arg0, 1));
+        break;
+      }
 #ifdef KEY
       wn = WGEN_Expand_Expr(arg0);
       if (WN_operator(wn) == OPR_CSELECT) {

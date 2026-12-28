@@ -28,6 +28,7 @@
 
 */
 
+#include <map>
 #include <clang/AST/VTableBuilder.h>
 #include <clang/AST/VTTBuilder.h>
 #include "c2w_type.h"
@@ -383,6 +384,30 @@ WhirlTypeBuilder::EmitCXXPureVirtualType() {
   return ty_idx;
 }
 
+// Function types that mention a class before it is complete, as in
+// "struct A; typedef A (*F)(A);". Whether the class is passed and returned
+// by address is only known later; Complete_function_types then tells them.
+// By the TY_IDX_index of the class: the function type (0 for a parameter)
+// and the entry of its list.
+static std::multimap<UINT32, std::pair<TY_IDX, TYLIST_IDX> > pending_function_types;
+
+static void
+Complete_function_types(TY_IDX record) {
+  typedef std::multimap<UINT32, std::pair<TY_IDX, TYLIST_IDX> >::iterator ITER;
+  std::pair<ITER, ITER> range =
+    pending_function_types.equal_range(TY_IDX_index(record));
+  for (ITER it = range.first; it != range.second; ++it) {
+    TYLIST_IDX entry = it->second.second;
+    if (it->second.first != TY_IDX_ZERO) {
+      Set_TY_return_to_param(it->second.first);
+      Set_TYLIST_type(Tylist_Table[entry], MTYPE_To_TY(MTYPE_V));
+    } else
+      Set_TYLIST_type(Tylist_Table[entry],
+                      Make_Pointer_Type(TYLIST_type(Tylist_Table[entry])));
+  }
+  pending_function_types.erase(range.first, range.second);
+}
+
 TY_IDX
 WhirlTypeBuilder::ConvertFunctionType(const FunctionType *type, const Type *record_type) {
   TY_IDX ty_idx;
@@ -396,6 +421,7 @@ WhirlTypeBuilder::ConvertFunctionType(const FunctionType *type, const Type *reco
 
   // convert param type and add them into parm_types
   vector<TY_IDX> parm_types;
+  vector<bool> parm_pending;
   CanQualType FTY = type->getCanonicalTypeUnqualified();
   if (isa<FunctionProtoType>(FTY)) {
     Set_TY_has_prototype(ty_idx);
@@ -408,7 +434,10 @@ WhirlTypeBuilder::ConvertFunctionType(const FunctionType *type, const Type *reco
     for (int i = 0, e = FPT->getNumParams(); i < e; ++i) {
       QualType param_type = FPT->getParamType(i);
       TY_IDX pty = ConvertType(param_type);
-      if (IsIndirectArgument(param_type))
+      const bool indirect = IsIndirectArgument(param_type);
+      parm_pending.push_back(!indirect && param_type->isRecordType() &&
+                             TY_is_incomplete(pty));
+      if (indirect)
         pty = Make_Pointer_Type(pty);
       parm_types.push_back(pty);
     }
@@ -427,6 +456,10 @@ WhirlTypeBuilder::ConvertFunctionType(const FunctionType *type, const Type *reco
   }
   Set_TYLIST_type(New_TYLIST(tylist_idx), rty);
   Set_TY_tylist(ty_idx, tylist_idx);
+  if (_builder->Lang_CPP() && type->getReturnType()->isRecordType() &&
+      TY_is_incomplete(rty))
+    pending_function_types.insert(
+      std::make_pair(TY_IDX_index(rty), std::make_pair(ty_idx, tylist_idx)));
 
   if (record_type) {
     Is_True(_builder->Lang_CPP(), ("Invalid language"));
@@ -437,6 +470,10 @@ WhirlTypeBuilder::ConvertFunctionType(const FunctionType *type, const Type *reco
   // set param type into TYLIST
   for (int n = 0; n < parm_types.size(); ++n) {
     Set_TYLIST_type(New_TYLIST(tylist_idx), parm_types[n]);
+    if (_builder->Lang_CPP() && parm_pending[n])
+      pending_function_types.insert(
+        std::make_pair(TY_IDX_index(parm_types[n]),
+                       std::make_pair(TY_IDX_ZERO, tylist_idx)));
   }
 
   // end of param
@@ -740,6 +777,7 @@ WhirlTypeBuilder::ConvertRecordType(const RecordType *type, BOOL incomplete, TY_
   if (cxx_decl && IsIndirectArgument(QualType(type, 0))) {
     Set_TY_return_in_mem(ty_idx);
     Set_TY_is_non_pod(ty_idx);
+    Complete_function_types(ty_idx);
   }
   BOOL is_cstyle = (cxx_decl == NULL ||
                     cxx_decl->isPOD() || cxx_decl->isCLike());
@@ -1699,6 +1737,8 @@ WhirlTypeBuilder::GetSTForRTTIName(QualType qtype) {
   Set_ST_is_initialized(type_name_st);
   New_INITO(type_name_st, cur);
   Set_ST_is_weak_symbol(type_name_st);
+  if (!isExternallyVisible(qtype->getLinkage()))
+    WhirlSymBuilder::SetInternalLinkage(type_name_st);
 
   return ST_st_idx(type_name_st);
 }
@@ -2134,7 +2174,8 @@ WhirlTypeBuilder::ConvertRTTIForType(QualType qtype) {
   Set_ST_is_rtti(st);
   Set_ST_vtable_ty_idx(st, ty);
   Set_ST_is_weak_symbol(st);
-
+  if (!isExternallyVisible(qtype->getLinkage()))
+    WhirlSymBuilder::SetInternalLinkage(st);
 
   New_INITO(st, inv_blk);
   st_idx = ST_st_idx(st);

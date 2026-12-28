@@ -824,7 +824,7 @@ ld_slookup_mext(char *name, bfd_boolean is_extern)
 		the pass1 phase.
 	 *******************************************************/
 void
-ld_set_st_idx (void *pext, int st_idx)
+ld_set_st_idx (void *pext, long st_idx)
 {
     struct elf_link_hash_entry *p_hash = (struct elf_link_hash_entry *)pext;
 
@@ -837,7 +837,7 @@ ld_set_st_idx (void *pext, int st_idx)
 		This field cannot be used beyond
 		the pass1 phase.
 	 *******************************************************/
-int
+long
 ld_get_st_idx (void *pext)
 {
     struct elf_link_hash_entry *p_hash = (struct elf_link_hash_entry *)pext;

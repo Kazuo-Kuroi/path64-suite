@@ -240,6 +240,21 @@ init_temp_files (void)
 		tmpdir = DEFAULT_TMPDIR;
 	}
 
+	/*
+	 * Phases may delete and create their output file again, so parallel
+	 * compilations must not try the same sequence of names.
+	 */
+	{
+		unsigned seed;
+		int fd = open("/dev/urandom", O_RDONLY);
+
+		if (fd == -1 || read(fd, &seed, sizeof(seed)) != sizeof(seed))
+			seed = (unsigned)time(NULL) ^ ((unsigned)getpid() << 12);
+		if (fd != -1)
+			close(fd);
+		srandom(seed);
+	}
+
 	temp_files = init_string_list();
 	temp_obj_files = init_string_pair_list();
 }

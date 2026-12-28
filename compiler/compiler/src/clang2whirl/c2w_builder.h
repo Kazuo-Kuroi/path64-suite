@@ -238,6 +238,10 @@ public:
   // get LABEL_IDX from LabelDecl
   LABEL_IDX Get_label_idx(const clang::LabelDecl *decl);
 
+  // The labels of the function being converted. A constructor or destructor
+  // body is converted for each variant, and each needs labels of its own.
+  LABEL_IDX_MAP &Label_map() { return _label_map; }
+
   ST_IDX Get_thunk_st(const clang::GlobalDecl gd, clang::ThunkInfo ti);
 
   ST_IDX Get_func_st(const clang::GlobalDecl gd);
