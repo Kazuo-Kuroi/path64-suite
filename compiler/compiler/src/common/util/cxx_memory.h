@@ -141,47 +141,33 @@
 #include <new>
   extern MEM_POOL* Delete_Mem_Pool;
 
-extern MEM_POOL* _dummy_new_mempool;
 extern MEM_POOL* _dummy_delete_mempool;
 
+// The memory pool is an argument of operator new. It must not be passed in a
+// global variable: a compiler may drop an allocation made by the ordinary
+// operator new (clang does so for unused objects), and the variable would
+// then give the pool to the next, unrelated allocation.
+// PAD is a number of bytes to add to the object; LINE and FILE are the place
+// of the call, for the memory traces of a debug compiler.
+extern void* operator new (size_t sz, MEM_POOL* pool, size_t pad,
+			   INT32 line, const char* file);
+extern void* operator new[] (size_t sz, MEM_POOL* pool, size_t pad,
+			     INT32 line, const char* file);
+
 #ifdef Is_True_On
-extern int         _alloc_callsite_line;
-extern const char *_alloc_callsite_file;
+#define CXX_NEW_PLACE __LINE__, __FILE__
+#else
+#define CXX_NEW_PLACE 0, NULL
 #endif
 
-extern size_t _dummy_pad;
-
-#ifdef Is_True_On
 #define CXX_NEW(constructor, mempool)			\
-  (_dummy_new_mempool = mempool,			\
-   _alloc_callsite_line = __LINE__,			\
-   _alloc_callsite_file = __FILE__,			\
-   new constructor)
+  (new (mempool, 0, CXX_NEW_PLACE) constructor)
 
 #define CXX_NEW_ARRAY(constructor, elements, mempool)	\
-  (_dummy_new_mempool = mempool,			\
-   _alloc_callsite_line = __LINE__,			\
-   _alloc_callsite_file = __FILE__,			\
-   new constructor [elements])
+  (new (mempool, 0, CXX_NEW_PLACE) constructor [elements])
 
 #define CXX_NEW_VARIANT(constructor, pad, mempool)	\
-  (_dummy_new_mempool = mempool,			\
-   _alloc_callsite_line = __LINE__,			\
-   _alloc_callsite_file = __FILE__,			\
-   _dummy_pad = pad, new constructor)
-#else	// Is_True_On
-#define CXX_NEW(constructor, mempool)			\
-  (_dummy_new_mempool = mempool,			\
-   new constructor)
-
-#define CXX_NEW_ARRAY(constructor, elements, mempool)	\
-  (_dummy_new_mempool = mempool,			\
-   new constructor [elements])
-
-#define CXX_NEW_VARIANT(constructor, pad, mempool)	\
-  (_dummy_new_mempool = mempool,			\
-   _dummy_pad = pad, new constructor)
-#endif
+  (new (mempool, pad, CXX_NEW_PLACE) constructor)
 
 #define CXX_DELETE(pointer, mempool)			\
 do {   \

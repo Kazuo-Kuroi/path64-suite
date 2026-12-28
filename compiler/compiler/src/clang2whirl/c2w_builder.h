@@ -103,11 +103,27 @@ private:
   // vardecl map from canonical decl to definition
   VAR_DECL_MAP _var_decl_map;
 
+  // Declarations to emit, each once, in the order they were added. (The order
+  // of a hash_set of pointers changes from run to run.)
+  class DeferredDeclList {
+    std::vector<void *> _list;
+    GLOBALDECL_SET _set;
+  public:
+    void insert(void *decl) { if (_set.insert(decl).second) _list.push_back(decl); }
+    void *operator[](size_t i) const { return _list[i]; }
+    size_t size() const { return _list.size(); }
+    bool empty() const { return _list.empty(); }
+    void clear() { _list.clear(); _set.clear(); }
+  };
+
   // deferred VarDecl which should be emitted
-  GLOBALDECL_SET _deferred_vars;
+  // Variables with an INITO for their null value that still need their
+  // initializer to run (see WhirlDeclBuilder::ConvertVar).
+  std::set<ST_IDX> _null_initialized;
+  DeferredDeclList _deferred_vars;
 
   // deferred CXXRecordType which needs a vtable
-  GLOBALDECL_SET _deferred_vtables;
+  DeferredDeclList _deferred_vtables;
 
   // deferred Thunk functions
   ST_THUNK_MAP _deferred_thunks;
@@ -167,6 +183,14 @@ private:
   WhirlLambdaHelper _lambda_helper;
 
 public:
+  // The name of the source file. The driver gives a preprocessed file with a
+  // random name: the line markers have the real one.
+  std::string SourceFileName();
+  void SetNullInitialized(ST_IDX st) { _null_initialized.insert(st); }
+  // True if the static initializer of a variable is its complete value.
+  bool IsInitialized(ST_IDX st) const {
+    return ST_is_initialized(ST_ptr(st)) && !_null_initialized.count(st);
+  }
   WhirlBuilder(const INPUT_LANG lang, clang::DiagnosticsEngine &diag);
   
   ~WhirlBuilder();

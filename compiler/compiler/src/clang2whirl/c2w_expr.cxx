@@ -28,6 +28,9 @@
 
 */
 
+#include <algorithm>
+#include <vector>
+
 #include <clang/AST/VTableBuilder.h>
 #include "c2w_expr.h"
 #include "c2w_builder.h"
@@ -1034,196 +1037,137 @@ Gen_wn_for_add_and_sub(BinaryOperatorKind opcode, TY_IDX ty_idx, TY_IDX lhs_ty, 
   return ret;
 }
 
-Result
-WhirlExprBuilder::ConvertCXXMFPFromFA(const UnaryOperator* expr, INT64 ofst) {
-  const MemberPointerType *mpt = expr->getType()->getAs<MemberPointerType>();
-  Is_True(mpt != NULL && mpt->isMemberFunctionPointer(),
-          ("not member function pointer"));
-  Is_True(expr->getOpcode() == UO_AddrOf &&
-          isa<DeclRefExpr>(expr->getSubExpr()),
-          ("not function decl ref"));
-  Result r = ConvertExpr(expr);
-  Is_True(r.isSym() && r.IsAddrOf() &&
-          TY_kind(r.Ty()) == KIND_FUNCTION,
-          ("not function type"));
-  const Decl *decl = cast<DeclRefExpr>(expr->getSubExpr())->getDecl();
-  Is_True(decl != NULL && isa<CXXMethodDecl>(decl),
-          ("not cxx method decl"));
-  ST *tmp_st = New_ST(CURRENT_SYMTAB);
-  TY_IDX ty = _builder->TB().ConvertType(expr->getType());
-  // TODO: have a unique mfp ty_idx
-  Is_True(TY_kind(ty) == KIND_STRUCT &&
+// Pointers to members (Itanium C++ ABI 2.3). A pointer to a data member is a
+// ptrdiff_t, the offset of the member, or -1 for null. A pointer to a member
+// function is a pair of the size of two pointers: __pfn, the address of the
+// function or 1 + its offset in the vtable (0 for null), and __delta, what to
+// add to "this". Converting one between a base and a derived class changes the
+// offset, or __delta. All values of these types are made here.
+
+// the integer type of __delta and of pointers to data members
+static TYPE_ID
+Ptrdiff_mtype(void) {
+  return MTYPE_byte_size(Pointer_Mtype) == 8 ? MTYPE_I8 : MTYPE_I4;
+}
+
+// field 1 (__pfn) or 2 (__delta) of a pointer to a member function
+static WN *
+Load_mfp_field(ST *st, TY_IDX ty, UINT field) {
+  return field == 1 ? WN_Ldid(Pointer_Mtype, 0, st, ty, 1)
+                    : WN_Ldid(Ptrdiff_mtype(), MTYPE_byte_size(Pointer_Mtype), st, ty, 2);
+}
+
+static void
+Store_mfp_field(WN *block, ST *st, TY_IDX ty, UINT field, WN *value, SRCPOS spos) {
+  WN *stid = field == 1 ? WN_Stid(Pointer_Mtype, 0, st, ty, value, 1)
+                        : WN_Stid(Ptrdiff_mtype(), MTYPE_byte_size(Pointer_Mtype), st, ty, value, 2);
+  WN_Set_Linenum(stid, spos);
+  WN_INSERT_BlockLast(block, stid);
+}
+
+// Put the value of a pointer to a member function in a temporary, so that its
+// fields can be read any number of times.
+static ST *
+Save_mfp(WN *block, WN *value, TY_IDX ty, SRCPOS spos) {
+  Is_True(TY_kind(ty) == KIND_STRUCT && WN_rtype(value) == MTYPE_M &&
           TY_size(ty) == 2 * MTYPE_byte_size(Pointer_Mtype),
-          ("not member function type"));
-  ST_Init(tmp_st, Save_Unique_Str(".mpt.init"), CLASS_VAR,
-          CURRENT_SYMTAB == GLOBAL_SYMTAB ? SCLASS_FSTATIC : SCLASS_AUTO,
-          EXPORT_LOCAL, ty);
-  const CXXMethodDecl *method = cast<CXXMethodDecl>(decl);
-  WN *stid;
-  // function address or offset in vtable
-  if (method->isVirtual()) {
-    // virtual function, store offset in vtable + 1 into first field
-    ASTContext *ast_c = _builder->Context();
-    ItaniumVTableContext *vt_ctx
-        = cast<ItaniumVTableContext>(ast_c->getVTableContext());
-    const clang::CXXDestructorDecl* dtor
-        = dyn_cast<clang::CXXDestructorDecl>(method);
-    UINT64 vofst;
-    if (dtor)
-      vofst = vt_ctx->getMethodVTableIndex(GlobalDecl(dtor, CXXDtorType::Dtor_Complete).getCanonicalDecl());
-    else
-      vofst = vt_ctx->getMethodVTableIndex(GlobalDecl(method).getCanonicalDecl());
-    vofst *= MTYPE_byte_size(Pointer_Mtype);
-    stid = WN_Stid(Pointer_Mtype, 0, tmp_st, ty,
-                   WN_Intconst(Pointer_Mtype, vofst + 1), 1);
-  }
+          ("not a pointer to a member function"));
+  ST *temp = Create_tmp_sym(ty, ".mfp", spos);
+  WN *stid = WN_Stid(MTYPE_M, 0, temp, ty, value);
+  WN_Set_Linenum(stid, spos);
+  WN_INSERT_BlockLast(block, stid);
+  return temp;
+}
+
+Result
+WhirlExprBuilder::ConvertMemberPointerConstant(const APValue &value, QualType type) {
+  const MemberPointerType *member = type->getAs<MemberPointerType>();
+  const TY_IDX ty = _builder->TB().ConvertType(type);
+  const INT64 offset = _builder->DeclBuilder().MemberPointerOffset(value, type);
+  if (member->isMemberDataPointer())
+    return Result::nwNode(WN_Intconst(Ptrdiff_mtype(), offset), ty);
+
+  ST *temp = Create_tmp_sym(ty, ".mfp", GetSrcPos());
+  WN *pfn;
+  const CXXMethodDecl *method = cast_or_null<CXXMethodDecl>(value.getMemberPointerDecl());
+  if (method == NULL || method->isVirtual())
+    pfn = WN_Intconst(Pointer_Mtype,
+                      method ? _builder->DeclBuilder().VirtualMemberPointer(method) : 0);
   else {
-    // non-virtual function, store function address to first field
-    stid = WN_Stid(Pointer_Mtype, 0, tmp_st, ty,
-                   r.GetRValue(), 1);
+    ST *func = ST_ptr(_builder->Get_func_st(GlobalDecl(method)));
+    pfn = WN_Lda(Pointer_Mtype, 0, func);
+    Set_ST_addr_saved(func);
   }
-  WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
-  WN_Set_Linenum(stid, GetSrcPos());
-  // store offset to this to second field
-  stid = WN_Stid(MTYPE_I8, 8, tmp_st, ty,
-                 WN_Intconst(MTYPE_I8, ofst), 2);
-  WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
-  WN_Set_Linenum(stid, GetSrcPos());
-  // generate mldid
-  WN *mldid = WN_Ldid(MTYPE_M, 0, tmp_st, ty);
-  return Result::nwNode(mldid, ty);
+  WN *block = WhirlBlockUtil::getCurrentBlock();
+  Store_mfp_field(block, temp, ty, 1, pfn, GetSrcPos());
+  Store_mfp_field(block, temp, ty, 2, WN_Intconst(Ptrdiff_mtype(), offset), GetSrcPos());
+  return Result::nwNode(WN_Ldid(MTYPE_M, 0, temp, ty), ty);
 }
 
+// a cast between pointers to members of a base and of a derived class
 Result
-WhirlExprBuilder::ConvertCXXMFPFromWhirl(WN *value, TY_IDX ty, INT64 ofst) {
-  // TODO: have a unique mfp ty_idx
-  Is_True(TY_kind(ty) == KIND_STRUCT &&
-          TY_size(ty) == 2 * MTYPE_byte_size(Pointer_Mtype),
-          ("not member function type"));
-  // create a temp
-  ST *tmp_st = New_ST(CURRENT_SYMTAB);
-  ST_Init(tmp_st, Save_Unique_Str(".mpt.temp"), CLASS_VAR,
-          CURRENT_SYMTAB == GLOBAL_SYMTAB ? SCLASS_FSTATIC : SCLASS_AUTO,
-          EXPORT_LOCAL, ty);
-  Set_ST_is_temp_var(tmp_st);
-  // store to temp
-  WN *stid = WN_Stid(MTYPE_M, 0, tmp_st, ty, value, 0);
-  WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
-  WN_Set_Linenum(stid, GetSrcPos());
-  // adjust offset
-  WN *ldid = WN_Ldid(MTYPE_I8, 8, tmp_st, ty, 2);
-  WN *add = WN_Add(MTYPE_I8,
-                   WN_Ldid(MTYPE_I8, 8, tmp_st, ty, 2),
-                   WN_Intconst(MTYPE_I8, ofst));
-  stid = WN_Stid(MTYPE_I8, 8, tmp_st, ty, add, 2);
-  WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid);
-  WN_Set_Linenum(stid, GetSrcPos());
-  // generate mldid
-  WN *mldid = WN_Ldid(MTYPE_M, 0, tmp_st, ty);
-  return Result::nwNode(mldid, ty);
+WhirlExprBuilder::ConvertMemberPointerCast(const CastExpr *expr) {
+  const Expr *sub = expr->getSubExpr();
+  const bool to_derived = expr->getCastKind() == CK_BaseToDerivedMemberPointer;
+  const CXXRecordDecl *derived =
+    (to_derived ? expr : sub)->getType()->getAs<MemberPointerType>()->getClass()->getAsCXXRecordDecl();
+  INT64 offset = 0;
+  for (CastExpr::path_const_iterator it = expr->path_begin(); it != expr->path_end(); ++it) {
+    const CXXRecordDecl *base = (*it)->getType()->getAsCXXRecordDecl();
+    offset += _builder->Context()->getASTRecordLayout(derived).getBaseClassOffset(base).getQuantity();
+    derived = base;
+  }
+  if (!to_derived)
+    offset = -offset;
+
+  const TY_IDX ty = _builder->TB().ConvertType(expr->getType());
+  WN *value = ConvertToNode(sub);
+  if (offset == 0)
+    return Result::nwNode(value, ty);
+  const SRCPOS spos = GetSrcPos();
+  WN *block = WN_CreateBlock();
+  if (expr->getType()->isMemberDataPointerType()) {
+    const TYPE_ID mtype = Ptrdiff_mtype();
+    ST *temp = Create_tmp_sym(MTYPE_To_TY(mtype), ".member", spos);
+    WN *stid = WN_Stid(mtype, 0, temp, ST_type(temp), value);
+    WN_Set_Linenum(stid, spos);
+    WN_INSERT_BlockLast(block, stid);
+    // null stays null
+    WN *result = WGEN_CreateCselect(mtype,
+      WN_EQ(mtype, WN_Ldid(mtype, 0, temp, ST_type(temp)), WN_Intconst(mtype, -1)),
+      WN_Intconst(mtype, -1),
+      WN_Add(mtype, WN_Ldid(mtype, 0, temp, ST_type(temp)), WN_Intconst(mtype, offset)));
+    return Result::nwNode(WGEN_CreateComma(mtype, block, result), ty);
+  }
+  // __delta of a null pointer does not matter
+  ST *temp = Save_mfp(block, value, _builder->TB().ConvertType(sub->getType()), spos);
+  Store_mfp_field(block, temp, ST_type(temp), 2,
+                  WN_Add(Ptrdiff_mtype(), Load_mfp_field(temp, ST_type(temp), 2),
+                         WN_Intconst(Ptrdiff_mtype(), offset)), spos);
+  return Result::nwNode(WGEN_CreateComma(MTYPE_M, block, WN_Ldid(MTYPE_M, 0, temp, ST_type(temp))), ty);
 }
 
-// compare member function pointer
+// Compare two pointers to member functions: the same __pfn, and the same
+// __delta unless both are null.
 Result
-HandleBinaryOperatorForMemberFunctionPointer(BinaryOperatorKind opcode,
-                                             TY_IDX ty_idx, TY_IDX lhs_ty, TY_IDX rhs_ty,
-                                             WN *lhs, WN *rhs, SRCPOS spos) {
-  Is_True(opcode == BO_EQ || opcode == BO_NE,
-          ("wrong opcode"));
-  Is_True(TY_kind(lhs_ty) == KIND_STRUCT &&
-          TY_kind(rhs_ty) == KIND_STRUCT,
-          ("ty is not struct"));
-  Is_True(WN_rtype(lhs) == MTYPE_M &&
-          WN_rtype(rhs) == MTYPE_M,
-          ("not mtype m"));
-  TYPE_ID mtyp = TY_mtype(ty_idx);
-  WN *ret = NULL;
-
-  if ((WN_operator(lhs) == OPR_LDID ||
-       WN_operator(lhs) == OPR_ILOAD) &&
-      (WN_operator(rhs) == OPR_LDID ||
-       WN_operator(rhs) == OPR_ILOAD)) {
-    // get the first element of lhs
-    TYPE_ID lhs_mtyp = Pointer_Mtype;
-    WN_set_rtype(lhs, Pointer_Mtype);
-    WN_set_desc(lhs, Pointer_Mtype);
-    WN_set_field_id(lhs, WN_field_id(lhs) + 1);
-    // get the first element of rhs
-    TYPE_ID rhs_mtyp = Pointer_Mtype;
-    WN_set_rtype(rhs, Pointer_Mtype);
-    WN_set_desc(rhs, Pointer_Mtype);
-    WN_set_field_id(rhs, WN_field_id(rhs) + 1);
-
-    // only compare the first element
-    if (opcode == BO_EQ)
-      ret = Gen_wn_for_cmp(OPR_EQ, mtyp,
-                           lhs_mtyp, rhs_mtyp, lhs, rhs);
-    else
-      ret = Gen_wn_for_cmp(OPR_NE, mtyp,
-                           lhs_mtyp, rhs_mtyp, lhs, rhs);
-  } else {
-    Is_True(WN_operator(lhs) == OPR_COMMA ||
-            WN_operator(rhs) == OPR_COMMA,
-            ("invalid wn"));
-    WN *blk = WN_CreateBlock();
-    // store lhs comma to temp
-    if (WN_operator(lhs) == OPR_COMMA) {
-      ST *temp = Gen_Temp_Symbol(lhs_ty, ".temp_save");
-      WN *stid = WN_Stid(TY_mtype(lhs_ty), 0, temp, lhs_ty, lhs);
-      WN_Set_Linenum(stid, spos);
-      WN_INSERT_BlockLast(blk, stid);
-      lhs = WN_Ldid(TY_mtype(lhs_ty), 0, temp, lhs_ty);
-    }
-    // store rhs comma to temp
-    if (WN_operator(rhs) == OPR_COMMA) {
-      ST *temp = Gen_Temp_Symbol(rhs_ty, ".temp_save");
-      WN *stid = WN_Stid(TY_mtype(rhs_ty), 0, temp, rhs_ty, rhs);
-      WN_Set_Linenum(stid, spos);
-      WN_INSERT_BlockLast(blk, stid);
-      rhs = WN_Ldid(TY_mtype(rhs_ty), 0, temp, rhs_ty);
-    }
-    TYPE_ID fld1_mtyp = Pointer_Mtype;
-    TYPE_ID fld2_mtyp = MTYPE_I8;
-    // get the first element of lhs
-    WN *lhs_kid1 = WN_COPY_Tree(lhs);
-    WN_set_rtype(lhs_kid1, fld1_mtyp);
-    WN_set_desc(lhs_kid1, fld1_mtyp);
-    WN_set_field_id(lhs_kid1, WN_field_id(lhs_kid1) + 1);
-    // get the second element of lhs
-    WN *lhs_kid2 = WN_COPY_Tree(lhs);
-    WN_set_rtype(lhs_kid2, fld2_mtyp);
-    WN_set_desc(lhs_kid2, fld2_mtyp);
-    WN_set_field_id(lhs_kid2, WN_field_id(lhs_kid2) + 2);
-    // get the first element of rhs
-    WN *rhs_kid1 = WN_COPY_Tree(rhs);
-    WN_set_rtype(rhs_kid1, fld1_mtyp);
-    WN_set_desc(rhs_kid1, fld1_mtyp);
-    WN_set_field_id(rhs_kid1, WN_field_id(rhs_kid1) + 1);
-    // get the second element of rhs
-    WN *rhs_kid2 = WN_COPY_Tree(rhs);
-    WN_set_rtype(rhs_kid2, fld2_mtyp);
-    WN_set_desc(rhs_kid2, fld2_mtyp);
-    WN_set_field_id(rhs_kid2, WN_field_id(rhs_kid2) + 2);
-
-    WN *wn = NULL;
-    if (opcode == BO_EQ) {
-      // check L1 == R2 && (L2 == R2 || L1 == 0)
-      WN *cmp1 = WN_EQ(MTYPE_U4, lhs_kid1, rhs_kid1);
-      WN *cmp2 = WN_EQ(MTYPE_U4, lhs_kid2, rhs_kid2);
-      wn = WN_CAND(cmp1, WN_CIOR(cmp2,
-                                 WN_EQ(MTYPE_U4, WN_COPY_Tree(lhs_kid1),
-                                       WN_Intconst(fld1_mtyp, 0))));
-    } else {
-      // check L1 != R2 || (L2 != R2 && L1 != 0)
-      WN *cmp1 = WN_NE(MTYPE_U4, lhs_kid1, rhs_kid1);
-      WN *cmp2 = WN_NE(MTYPE_U4, lhs_kid2, rhs_kid2);
-      wn = WN_CIOR(cmp1, WN_CAND(cmp2,
-                                 WN_NE(MTYPE_U4, WN_COPY_Tree(lhs_kid1),
-                                       WN_Intconst(fld1_mtyp, 0))));
-    }
-    ret = WN_CreateComma(OPR_COMMA, WN_rtype(wn), MTYPE_V, blk, wn);
-  }
-  return Result::nwNode(ret, ty_idx);
+WhirlExprBuilder::CompareMemberFunctionPointers(BinaryOperatorKind opcode, TY_IDX ty,
+                                                TY_IDX lhs_ty, TY_IDX rhs_ty, WN *lhs, WN *rhs) {
+  Is_True(opcode == BO_EQ || opcode == BO_NE, ("wrong opcode"));
+  const SRCPOS spos = GetSrcPos();
+  WN *block = WN_CreateBlock();
+  ST *l = Save_mfp(block, lhs, lhs_ty, spos);
+  ST *r = Save_mfp(block, rhs, rhs_ty, spos);
+  WN *null = WN_Intconst(Pointer_Mtype, 0);
+  WN *result;
+  if (opcode == BO_EQ)
+    result = WN_CAND(WN_EQ(Pointer_Mtype, Load_mfp_field(l, lhs_ty, 1), Load_mfp_field(r, rhs_ty, 1)),
+                     WN_CIOR(WN_EQ(Ptrdiff_mtype(), Load_mfp_field(l, lhs_ty, 2), Load_mfp_field(r, rhs_ty, 2)),
+                             WN_EQ(Pointer_Mtype, Load_mfp_field(l, lhs_ty, 1), null)));
+  else
+    result = WN_CIOR(WN_NE(Pointer_Mtype, Load_mfp_field(l, lhs_ty, 1), Load_mfp_field(r, rhs_ty, 1)),
+                     WN_CAND(WN_NE(Ptrdiff_mtype(), Load_mfp_field(l, lhs_ty, 2), Load_mfp_field(r, rhs_ty, 2)),
+                             WN_NE(Pointer_Mtype, Load_mfp_field(l, lhs_ty, 1), null)));
+  return Result::nwNode(WN_CreateComma(OPR_COMMA, WN_rtype(result), MTYPE_V, block, result), ty);
 }
 
 // update incomplete pointee ty
@@ -1379,18 +1323,7 @@ WhirlExprBuilder::ConvertBinaryOperator(const BinaryOperator *expr, BOOL retv) {
     Result lhs_r = ConvertExpr(lhs_expr);
     Result rhs_r = Result::nwNone();
     SetSrcPos(getLocation(expr));
-    if (lhs_type->isMemberPointerType() &&
-        lhs_type->getAs<MemberPointerType>()->isMemberFunctionPointer() &&
-        isa<UnaryOperator>(rhs_expr) &&
-        cast<UnaryOperator>(rhs_expr)->getOpcode() == UO_AddrOf) {
-      Is_True(rhs_type->isMemberPointerType() &&
-              rhs_type->getAs<MemberPointerType>()->isMemberFunctionPointer(),
-              ("rhs not member function pointer"));
-      rhs_r = ConvertCXXMFPFromFA(cast<UnaryOperator>(rhs_expr), 0);
-    }
-    else {
-      rhs_r = ConvertExpr(rhs_expr);
-    }
+    rhs_r = ConvertExpr(rhs_expr);
     Result asgn = EmitAssignNode(lhs_r, rhs_r, ty_idx, rv);
     return asgn;
   }
@@ -1474,9 +1407,7 @@ WhirlExprBuilder::ConvertBinaryOperator(const BinaryOperator *expr, BOOL retv) {
       (opcode == clang::BO_EQ || opcode == clang::BO_NE)) {
     Is_True(rhs_type->isMemberPointerType(), ("not member pointer"));
     // compare member function pointer
-    return HandleBinaryOperatorForMemberFunctionPointer(opcode, ty_idx,
-                                                        lhs_ty, rhs_ty,
-                                                        lhs, rhs, spos);
+    return CompareMemberFunctionPointers(opcode, ty_idx, lhs_ty, rhs_ty, lhs, rhs);
   }
 
   if (lhs_type->isVectorType() && expr->isComparisonOp())
@@ -1601,6 +1532,7 @@ WhirlExprBuilder::ConvertBinaryOperator(const BinaryOperator *expr, BOOL retv) {
 #endif
       Is_True(false, ("TODO: unsupported BO_Cmp/BO_PtrMemD"));
     case clang::BO_PtrMemD:
+    case clang::BO_PtrMemI:
       {
         Is_True(TY_kind(ty_idx) == KIND_POINTER, ("not pointer type"));
         ret = WN_Add(Pointer_Mtype, lhs, rhs);
@@ -1608,10 +1540,6 @@ WhirlExprBuilder::ConvertBinaryOperator(const BinaryOperator *expr, BOOL retv) {
         r.SetDeref();
         return r;
       }
-      break;
-    case clang::BO_PtrMemI:
-      Is_True(TY_kind(ty_idx) == KIND_POINTER, ("not pointer type"));
-      ret = WN_Add(Pointer_Mtype, lhs, rhs);
       break;
     default:
       Is_True(false, ("unsupport opcode for BinaryOperator"));
@@ -2450,6 +2378,7 @@ WhirlExprBuilder::ConvertConditionalOperator(const ConditionalOperator *expr, Re
   // Sharing its destination also keeps inactive branch temporaries out of
   // the full-expression cleanup stack.
   if (expr->isRValue() && (expr->getType()->isRecordType() ||
+                           expr->getType()->isMemberFunctionPointerType() ||
                            Is_wide_integer(expr->getType()))) {
     if (dest.isNone())
       dest = Result::nwSym(ST_st_idx(Create_tmp_sym(true_ty, ".conditional", GetSrcPos())),
@@ -2841,6 +2770,98 @@ void WhirlExprBuilder::EmitNullDataMembers(WN *block, QualType type, WN *address
       if (record->isUnion()) break;
     }
   }
+}
+
+// True if the null value of the type is not all zero bits.
+bool WhirlExprBuilder::HasNullDataMember(ASTContext *context, QualType type) {
+  type = context->getBaseElementType(type);
+  if (type->isMemberDataPointerType())
+    return true;
+  const CXXRecordDecl *record = type->getAsCXXRecordDecl();
+  if (!record || !(record = record->getDefinition()))
+    return false;
+  for (const CXXBaseSpecifier &base : record->bases())
+    if (HasNullDataMember(context, base.getType()))
+      return true;
+  for (const FieldDecl *field : record->fields()) {
+    if (record->isUnion() && !field->getIdentifier()) continue;
+    if (!field->isBitField() && HasNullDataMember(context, field->getType()))
+      return true;
+    if (record->isUnion()) break;
+  }
+  return false;
+}
+
+// Append the byte offsets of the null pointers to data members (all bits one)
+// in the null value of a type.
+static void NullDataMemberOffsets(ASTContext &context, QualType type, bool complete,
+                                  INT64 offset, std::vector<INT64> &offsets) {
+  if (!WhirlExprBuilder::HasNullDataMember(&context, type))
+    return;
+  if (type->isMemberDataPointerType()) {
+    offsets.push_back(offset);
+  } else if (const ConstantArrayType *array = context.getAsConstantArrayType(type)) {
+    const INT64 size = context.getTypeSizeInChars(array->getElementType()).getQuantity();
+    for (UINT64 i = 0; i < array->getSize().getZExtValue(); i++)
+      NullDataMemberOffsets(context, array->getElementType(), true, offset + i * size, offsets);
+  } else if (const CXXRecordDecl *record = type->getAsCXXRecordDecl()) {
+    record = record->getDefinition();
+    const ASTRecordLayout &layout = context.getASTRecordLayout(record);
+    for (const CXXBaseSpecifier &base : record->bases()) {
+      const CXXRecordDecl *decl = base.getType()->getAsCXXRecordDecl();
+      if (!base.isVirtual())
+        NullDataMemberOffsets(context, base.getType(), false,
+                              offset + layout.getBaseClassOffset(decl).getQuantity(), offsets);
+    }
+    if (complete)
+      for (const CXXBaseSpecifier &base : record->vbases())
+        NullDataMemberOffsets(context, base.getType(), false, offset +
+          layout.getVBaseClassOffset(base.getType()->getAsCXXRecordDecl()).getQuantity(), offsets);
+    for (const FieldDecl *field : record->fields()) {
+      if (record->isUnion() && !field->getIdentifier()) continue;
+      if (!field->isBitField())
+        NullDataMemberOffsets(context, field->getType(), true, offset +
+          layout.getFieldOffset(field->getFieldIndex()) / context.getCharWidth(), offsets);
+      if (record->isUnion()) break;
+    }
+  }
+}
+
+// The static initializer for the null value of a type for which
+// HasNullDataMember is true.
+INITV_IDX WhirlExprBuilder::NullValueInitv(ASTContext *context, QualType type) {
+  std::vector<INT64> offsets;
+  NullDataMemberOffsets(*context, type, true, 0, offsets);
+  std::sort(offsets.begin(), offsets.end());
+  const TYPE_ID word = MTYPE_byte_size(Pointer_Mtype) == 8 ? MTYPE_I8 : MTYPE_I4;
+  INITV_IDX block = New_INITV(), last = INITV_IDX_ZERO;
+  INT64 position = 0;
+  for (size_t i = 0; i <= offsets.size(); i++) {
+    const INT64 next = i < offsets.size() ? offsets[i]
+                                          : context->getTypeSizeInChars(type).getQuantity();
+    for (int part = 0; part < 2; part++) {
+      if (part == 0 ? next == position : i == offsets.size()) continue;
+      INITV_IDX value = New_INITV();
+      if (part == 0)
+        INITV_Init_Pad(value, next - position);
+      else
+        INITV_Init_Integer(value, word, -1);
+      if (last == INITV_IDX_ZERO)
+        INITV_Init_Block(block, value);
+      else
+        Set_INITV_next(last, value);
+      last = value;
+    }
+    position = next + MTYPE_byte_size(word);
+  }
+  return block;
+}
+
+// Zero-initialize an object.
+void WhirlExprBuilder::EmitZeroValue(QualType type, WN *address, SRCPOS spos) {
+  const INT64 size = _builder->Context()->getTypeSizeInChars(type).getQuantity();
+  EmitNewZeroInitialization(type, address, Make_Pointer_Type(_builder->TB().ConvertType(type)),
+                            WN_Intconst(Pointer_Mtype, size), NULL, spos);
 }
 
 void WhirlExprBuilder::EmitNewZeroInitialization(QualType element, WN *address,
@@ -3507,6 +3528,11 @@ WhirlExprBuilder::ConvertCXXConstructExpr(const CXXConstructExpr *expr,
     args.push_back(pair<WN *, TY_IDX>(arg_wn, arg_ty));
   }
 
+  // value-initialization: zero first, also for a constructor that does something
+  if (expr->requiresZeroInitialization() && !ctor_decl->isTrivial() && !array_element &&
+      ctor == CXXCtorType::Ctor_Complete && !type->isIncompleteArrayType())
+    EmitZeroValue(type, dest.GetLValue(), spos);
+
   WN *call_wn = EmitCXXConstructCall(ctor_decl, dest, ctor, args);
   Is_True(call_wn != NULL &&
           OPERATOR_is_stmt(WN_operator(call_wn)), ("bad call"));
@@ -3796,49 +3822,6 @@ ComputeOffsetHind(ASTContext *ctx, const CXXRecordDecl *src, const CXXRecordDecl
 }
 
 Result
-WhirlExprBuilder::ConvertBaseToDerivedMemberPointer(const CastExpr *expr) {
-  const Expr *sub = expr->getSubExpr();
-  const MemberPointerType *exp_mpt = expr->getType()->getAs<MemberPointerType>();
-  const MemberPointerType *sub_mpt = sub->getType()->getAs<MemberPointerType>();
-  Is_True(exp_mpt != NULL && sub_mpt != NULL,
-          ("null expr mpt or sub mpt"));
-  const CXXRecordDecl *to_decl = cast<CXXRecordDecl>(exp_mpt->getClass()->getAs<RecordType>()->getDecl());
-  const CXXRecordDecl *from_decl = cast<CXXRecordDecl>(sub_mpt->getClass()->getAs<RecordType>()->getDecl());
-  INT64 ofst = ComputeOffsetHind(_builder->Context(), from_decl, to_decl);
-  Is_True(ofst >= 0, ("bad offset"));
-  if (exp_mpt->isMemberDataPointer()) {
-    Is_True(sub_mpt->isMemberDataPointer(), ("not member data"));
-    Result sub_r = ConvertExpr(sub);
-    if (ofst == 0)
-      return sub_r;
-    TY_IDX to_ty = _builder->TB().ConvertType(expr->getType());
-    WN *sub_wn = sub_r.GetRValue();
-    Is_True(OPERATOR_is_expression(WN_operator(sub_wn)) &&
-            MTYPE_is_integral(WN_rtype(sub_wn)), ("bad sub wn"));
-    WN *ret = WN_Add(WN_rtype(sub_wn), sub_wn, WN_Intconst(WN_rtype(sub_wn), ofst));
-    return Result::nwNode(ret, to_ty);
-  }
-  else if (isa<UnaryOperator>(sub) &&
-           cast<UnaryOperator>(sub)->getOpcode() == UO_AddrOf) {
-    return ConvertCXXMFPFromFA(cast<UnaryOperator>(sub), ofst);
-  }
-  else {
-    Result sub_r = ConvertExpr(sub);
-    Is_True(!sub_r.isNone(), ("return none"));
-    if (ofst == 0)
-      return sub_r;
-    WN *sub_wn = sub_r.GetRValue();
-    // TODO: have a unique mfp ty_idx
-    Is_True(OPERATOR_is_expression(WN_operator(sub_wn)) &&
-            WN_rtype(sub_wn) == MTYPE_M &&
-            TY_kind(sub_r.Ty()) == KIND_STRUCT &&
-            TY_size(sub_r.Ty()) == 2 * MTYPE_byte_size(Pointer_Mtype),
-            ("bad return whirl node"));
-    return ConvertCXXMFPFromWhirl(sub_wn, sub_r.Ty(), ofst);
-  }
-}
-
-Result
 WhirlExprBuilder::ConvertCXXDynamicCastExpr(const CXXDynamicCastExpr *expr) {
   TRACE_FUNC();
   if (expr->isAlwaysNull()) {
@@ -3952,9 +3935,9 @@ WhirlExprBuilder::ConvertCXXDynamicCastExpr(const CXXDynamicCastExpr *expr) {
     const CXXRecordDecl *from_decl = sub_ty->getAsCXXRecordDecl();
     const CXXRecordDecl *to_decl = expr_ty->getAsCXXRecordDecl();
     INT64 ofst = ComputeOffsetHind(_builder->Context(), from_decl, to_decl);;
-    WN_kid(call_wn, 3) = WGEN_CreateParm(MTYPE_I8,
-                                         WN_Intconst(MTYPE_I4, ofst),
-                                         MTYPE_To_TY(MTYPE_I4));
+    WN_kid(call_wn, 3) = WGEN_CreateParm(Ptrdiff_mtype(),
+                                         WN_Intconst(Ptrdiff_mtype(), ofst),
+                                         MTYPE_To_TY(Ptrdiff_mtype()));
 
     // create comma for call
     WN *comma_blk = WN_CreateBlock();
@@ -4018,58 +4001,6 @@ WhirlExprBuilder::ConvertCXXFunctionalCastExpr(const CXXFunctionalCastExpr *expr
   return r;
 }
 
-// gen INITO for MemberFunPointer
-static ST_IDX
-GenINITOForCXXMFP(TY_IDX ty, INT64 ofst) {
-  ST *tmp_st = New_ST(CURRENT_SYMTAB);
-  ST_Init(tmp_st, Save_Unique_Str(".init"), CLASS_VAR,
-          SCLASS_PSTATIC, EXPORT_LOCAL, ty);
-  Set_ST_is_initialized(tmp_st);
-
-  INITV_IDX inv_blk = New_INITV();
-  INITV_Init_Block(inv_blk, INITV_Next_Idx());
-  INITV_IDX pfn_iv = New_INITV();
-  INITV_Init_Integer(pfn_iv, MTYPE_I8, ofst);
-  Set_INITV_next(0, pfn_iv);
-
-  INITV_IDX delta_iv = New_INITV();
-  INITV_Init_Integer(delta_iv, MTYPE_I8, 0);
-  Set_INITV_next(pfn_iv, delta_iv);
-
-  New_INITO(tmp_st, inv_blk);
-  return ST_st_idx(tmp_st);
-}
-
-Result
-WhirlExprBuilder::ConvertCXXMFPToINITV(const Expr *expr, TY_IDX ty) {
-  Is_True(TY_kind(ty) == KIND_STRUCT &&
-          TY_size(ty) == 2 * MTYPE_byte_size(Pointer_Mtype),
-          ("not member function type"));
-  const UnaryOperator *unary_expr = cast<UnaryOperator>(expr);
-  const Decl *decl = cast<DeclRefExpr>(unary_expr->getSubExpr())->getDecl();
-  Is_True(decl != NULL && isa<CXXMethodDecl>(decl),
-          ("not cxx method decl"));
-  const CXXMethodDecl *method = cast<CXXMethodDecl>(decl);
-  // function address or offset in vtable
-  if (method->isVirtual()) {
-    UINT64 vofst;
-    ItaniumVTableContext *vt_ctx
-        = cast<ItaniumVTableContext>(_builder->Context()->getVTableContext());
-    const clang::CXXDestructorDecl* dtor
-        = dyn_cast<clang::CXXDestructorDecl>(method);
-    if (dtor)
-      vofst = vt_ctx->getMethodVTableIndex(GlobalDecl(dtor, CXXDtorType::Dtor_Complete).getCanonicalDecl());
-    else
-      vofst = vt_ctx->getMethodVTableIndex(GlobalDecl(method).getCanonicalDecl());
-    vofst *= MTYPE_byte_size(Pointer_Mtype);
-    // gen INITO for MemberFunPointer
-    ST_IDX tmp_st = GenINITOForCXXMFP(ty, vofst + 1);
-    return Result::nwSym(tmp_st, ty);
-  } else {
-    return ConvertCXXMFPFromFA(unary_expr, 0);
-  }
-}
-
 Result
 WhirlExprBuilder::EmitCXXMemberPointerCall(const CXXMemberCallExpr *expr, BOOL retv, Result dest) {
   const BinaryOperator *BO =
@@ -4104,48 +4035,24 @@ WhirlExprBuilder::EmitCXXMemberPointerCall(const CXXMemberCallExpr *expr, BOOL r
   if (memory_result && result_object.isNone())
     result_object = Result::nwSym(ST_st_idx(Create_tmp_sym(ret_ty_idx, ".member_result", spos)), ret_ty_idx);
 
-  // get the member function pointer
-  WN *fun_idx, *fun_ptr;
-  TY_IDX sub_ty = _builder->TB().ConvertType(MemFnExpr->getType());
+  // The function and the object are used more than once: in temporaries.
+  WN *block = WhirlBlockUtil::getCurrentBlock();
+  TY_IDX mfp_ty = _builder->TB().ConvertType(MemFnExpr->getType());
+  ST *this_st = Create_tmp_sym(base_ty, ".mfp.this", spos);
+  WN *this_wn = WN_Stid(Pointer_Mtype, 0, this_st, base_ty, addr);
+  WN_Set_Linenum(this_wn, spos);
+  WN_INSERT_BlockLast(block, this_wn);
+  WN *mfp_wn = ConvertToNode(MemFnExpr);
+  if (MemFnExpr->isGLValue())
+    mfp_wn = WN_Iload(MTYPE_M, 0, mfp_ty, mfp_wn);
+  ST *mfp_st = Save_mfp(block, mfp_wn, mfp_ty, spos);
+  this_wn = WN_Stid(Pointer_Mtype, 0, this_st, base_ty,
+                    WN_Add(Pointer_Mtype, WN_Ldid(Pointer_Mtype, 0, this_st, base_ty),
+                           Load_mfp_field(mfp_st, mfp_ty, 2)));
+  WN_Set_Linenum(this_wn, spos);
+  WN_INSERT_BlockLast(block, this_wn);
 
-  // Ignore parentheses and casts
-  const Expr *sub = MemFnExpr->IgnoreParenCasts();
-  Result ptr = Result::nwNone();
-  if (!(MPT->isMemberFunctionPointer()) ||
-      !(isa<UnaryOperator>(sub) &&
-        cast<UnaryOperator>(sub)->getOpcode() == UO_AddrOf)) {
-    ptr = ConvertExpr(sub);
-  } else {
-    ptr = ConvertCXXMFPToINITV(sub, sub_ty);
-  }
-
-  if (ptr.isNode() && !ptr.IsLValue()) {
-    WN *node = ptr.GetRValue();
-    // store init_wn into current block, get temp init st
-    ST *temp_st = Gen_Temp_Symbol(sub_ty, ".init");
-    WN *st_wn = WN_Stid(TY_mtype(sub_ty), 0,
-                        temp_st, sub_ty, node);
-    WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), st_wn);
-    WN_Set_Linenum(st_wn, spos);
-    ptr = Result::nwSym(ST_st_idx(temp_st), sub_ty);
-  }
-
-  // get field id
-  UINT32 field_id = ptr.FieldId();
-
-  // get field __pfn
-  ptr.SetFieldId(field_id + 1);
-  Result mem_fun_ptr = ptr.ConvertToRValue(Make_Pointer_Type(fty) /*sub_ty*/);
-  Is_True(mem_fun_ptr.isNode(), ("invalid whirl node"));
-  fun_ptr = mem_fun_ptr.Node();
-
-  // get field __delta
-  ptr.SetFieldId(field_id + 2);
-  Result mem_fun_idx = ptr.ConvertToRValue(MTYPE_To_TY(Pointer_Mtype) /*sub_ty*/);
-  Is_True(mem_fun_idx.isNode(), ("invalid whirl node"));
-  fun_idx = mem_fun_idx.Node();
-
-  WN *parm = WN_Add(WN_rtype(addr), addr, fun_idx);
+  WN *parm = WN_Ldid(Pointer_Mtype, 0, this_st, base_ty);
   WN *icall_wn = WN_Icall(memory_result ? MTYPE_V : TY_mtype(ret_ty_idx), MTYPE_V,
                             expr->getNumArgs() + 2 + memory_result, fty);
   WN_Set_Linenum(icall_wn, spos);
@@ -4160,21 +4067,19 @@ WhirlExprBuilder::EmitCXXMemberPointerCall(const CXXMemberCallExpr *expr, BOOL r
   WN_kid(icall_wn, parm_idx++) = parm_first;
   SetCallParm(expr, icall_wn, parm_idx);
 
-  TYPE_ID mtyp = MTYPE_I8;
-  WN *wn = WN_Binary(OPR_BAND, mtyp, fun_ptr,
-                     WN_Intconst(mtyp, 1));
-  wn = WN_CreateExp1(OPR_EXTRACT_BITS, MTYPE_U4, MTYPE_V, wn);
-  WN_set_bit_offset_size(wn, 0, 1);
-
-  TYPE_ID uintptr_ty = _builder->TB().GetUIntPtrMType();
-  WN *ilod_vptr_wn = WN_Iload(uintptr_ty, 0, Make_Pointer_Type(fty),
-                              WN_COPY_Tree(parm), 0);
-  WN *tmp_wn = WN_Iload(uintptr_ty, 0, Make_Pointer_Type(fty),
-                        WN_Add(uintptr_ty, ilod_vptr_wn,
-                               WN_Sub(mtyp, WN_COPY_Tree(fun_ptr),
-                                      WN_Intconst(mtyp, 1))));
-  WN *parm3 = WGEN_CreateCselect(uintptr_ty, wn, tmp_wn,
-                                 WN_COPY_Tree(fun_ptr));
+  // __pfn is odd for a virtual function: 1 + its offset in the vtable
+  WN *is_virtual = WN_NE(Pointer_Mtype,
+                         WN_Binary(OPR_BAND, Pointer_Mtype, Load_mfp_field(mfp_st, mfp_ty, 1),
+                                   WN_Intconst(Pointer_Mtype, 1)),
+                         WN_Intconst(Pointer_Mtype, 0));
+  WN *vptr = WN_Iload(Pointer_Mtype, 0, Make_Pointer_Type(fty),
+                      WN_Ldid(Pointer_Mtype, 0, this_st, base_ty), 0);
+  WN *virtual_function = WN_Iload(Pointer_Mtype, 0, Make_Pointer_Type(fty),
+                                  WN_Add(Pointer_Mtype, vptr,
+                                         WN_Sub(Pointer_Mtype, Load_mfp_field(mfp_st, mfp_ty, 1),
+                                                WN_Intconst(Pointer_Mtype, 1))));
+  WN *parm3 = WGEN_CreateCselect(Pointer_Mtype, is_virtual, virtual_function,
+                                 Load_mfp_field(mfp_st, mfp_ty, 1));
   WN_kid(icall_wn, parm_idx++) = parm3;
   WN_Set_Call_Default_Flags(icall_wn);
 
@@ -4189,7 +4094,10 @@ WhirlExprBuilder::EmitCXXMemberPointerCall(const CXXMemberCallExpr *expr, BOOL r
     WN *ret = WN_Ldid(TY_mtype(ret_ty_idx), -1, Return_Val_Preg, ret_ty_idx);
     WN *comma = WGEN_CreateComma(WN_rtype(ret), blk, ret);
     Result r = Result::nwNode(comma, ret_ty_idx);
-    r.SetRValue();
+    if (expr->isGLValue())
+      r.SetRef();
+    else
+      r.SetRValue();
     return r;
   }
 
@@ -4561,6 +4469,21 @@ WhirlExprBuilder::EmitCXXConstructCall(const CXXConstructorDecl *decl, Result de
       Is_True(args.size() == 0, ("default constructor has argument"));
       ret = WN_CreateMstore(0, ty_ptr_idx, WN_Intconst(MTYPE_U4, 0),
                             targ_wn, WN_Intconst(MTYPE_U4, TY_size(ty_idx)));
+      const QualType type = _builder->Context()->getRecordType(decl->getParent());
+      if (HasNullDataMember(_builder->Context(), type)) {
+        WN_Set_Linenum(ret, GetSrcPos());
+        WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), ret);
+        WN *block = WhirlBlockUtil::getCurrentBlock();
+        const TY_IDX element_ty = _builder->TB().ConvertType(type);
+        const INT64 count = TY_size(ty_idx) / TY_size(element_ty);
+        if (count > 1)
+          EmitNullDataMemberArray(block, type, WN_COPY_Tree(targ_wn),
+                                  WN_Intconst(_builder->TB().GetUIntPtrMType(), count), GetSrcPos());
+        else
+          EmitNullDataMembers(block, type, WN_COPY_Tree(targ_wn),
+                              ctor == CXXCtorType::Ctor_Complete, GetSrcPos());
+        ret = WN_CreateEval(WN_Intconst(MTYPE_I4, 0));
+      }
     }
     else if (decl->isCopyConstructor() ||
              decl->isMoveConstructor()) {
@@ -4847,7 +4770,7 @@ WhirlExprBuilder::ConvertDeclRefExpr(const DeclRefExpr *expr) {
     ASTContext *ast_c = _builder->Context();
     const ASTRecordLayout &layout = ast_c->getASTRecordLayout(fld->getParent());
     UINT64 ofst = layout.getFieldOffset(fld->getFieldIndex());
-    ofst = ofst ? ofst / MTYPE_byte_size(Pointer_Mtype) : 0;
+    ofst /= 8;    // from bits
     return Result::nwNode(WN_Intconst(MTYPE_I4, ofst),
                           MTYPE_To_TY(MTYPE_I4));
   }
@@ -5184,23 +5107,10 @@ WhirlExprBuilder::ConvertCastExpr(const CastExpr *expr, Result dest) {
   }
 
   case CK_NullToMemberPointer:
-  {
-    const MemberPointerType *mpt =
-      expr->getType()->getAs<MemberPointerType>();
-
-    // a NULL pointer is represented as -1
-    if (mpt->isMemberDataPointer())
-      return Result::nwNode(WN_Intconst(MTYPE_I8, -1),
-                       MTYPE_To_TY(MTYPE_I8));
-    else if (mpt->isMemberFunctionPointer()) {
-      // gen INITO for MemberFunPointer
-      ST_IDX tmp_st = GenINITOForCXXMFP(to_ty, 0);
-      Result sym = Result::nwSym(tmp_st, to_ty);
-      return Result::nwNode(sym.GetRValue(), to_ty);
-    } else
-     Is_True(FALSE,
-             ("unsupported for CK_NullToMemberPointer"));
-  }
+    // the operand has side effects; otherwise ConvertExpr has the constant
+    ConvertToNode(sub, Result::nwNone(), FALSE);
+    return ConvertMemberPointerConstant(
+      APValue((const ValueDecl *) NULL, false, llvm::ArrayRef<const CXXRecordDecl *>()), expr->getType());
 
   case CK_PointerToBoolean:
   case CK_IntegralToBoolean:
@@ -5315,7 +5225,6 @@ WhirlExprBuilder::ConvertCastExpr(const CastExpr *expr, Result dest) {
   }
 
   case CK_ReinterpretMemberPointer:
-  case CK_DerivedToBaseMemberPointer:
   case CK_AnyPointerToBlockPointerCast:
   case CK_ARCProduceObject:
   case CK_ARCConsumeObject:
@@ -5328,55 +5237,20 @@ WhirlExprBuilder::ConvertCastExpr(const CastExpr *expr, Result dest) {
     return ConvertExpr(sub);
 
   case CK_BaseToDerivedMemberPointer:
-    return ConvertBaseToDerivedMemberPointer(expr);
+  case CK_DerivedToBaseMemberPointer:
+    return ConvertMemberPointerCast(expr);
 
   case CK_MemberPointerToBoolean:
   {
-    const MemberPointerType *mpt =
-      sub->getType()->getAs<MemberPointerType>();
-
-    if (mpt->isMemberDataPointer()) {
-      // for member data pointers, emit a check against -1
-      Result mem_ptr = ConvertExpr(sub);
-      Is_True(mem_ptr.isNode(), ("invalid return type"));
-      WN *wn = mem_ptr.Node();
-      return Result::nwNode(WN_NE(WN_rtype(wn), wn,
-                       WN_Intconst(WN_rtype(wn), -1)), to_ty);
-    } else if (mpt->isMemberFunctionPointer()) {
-      // just check __pfn for Member function pointers
-      TY_IDX sub_ty = _builder->TB().ConvertType(sub->getType());
-      Is_True(TY_kind(sub_ty) == KIND_STRUCT, ("invalid ty"));
-      TY_IDX pfn_ty = FLD_type(TY_fld(sub_ty));
-      WN *node = ConvertToNode(sub);
-
-      if (WN_operator(node) == OPR_COMMA) {
-        WN *blk = WN_kid0(node);
-        WN *ldid = WN_kid1(node);
-        Is_True(WN_operator(ldid) == OPR_LDID, ("not ldid"));
-
-        ST *temp = Gen_Temp_Symbol(sub_ty, ".temp_save");
-        WN *stid = WN_Stid(TY_mtype(sub_ty), 0, temp, sub_ty, ldid);
-        WN_INSERT_BlockLast(blk, stid);
-        WN_Set_Linenum(stid, spos);
-
-        ldid = WN_Ldid(TY_mtype(pfn_ty), 0, temp,
-                       sub_ty, WN_field_id(node) + 1);
-        WN_kid1(node) = ldid;
-        WN_set_rtype(node, Pointer_Mtype);
-      } else if (WN_operator(node) == OPR_LDID ||
-                 WN_operator(node) == OPR_ILOAD) {
-        WN_set_rtype(node, Pointer_Mtype);
-        WN_set_desc(node, Pointer_Mtype);
-        WN_set_field_id(node, WN_field_id(node) + 1);
-      } else
-        Is_True(false, ("invalid return type"));
-
-      return Result::nwNode(WN_NE(WN_rtype(node), node,
-                                  WN_Intconst(TY_mtype(pfn_ty), 0)),
-                            to_ty);
-    } else
-     Is_True(FALSE,
-             ("unsupported for CK_MemberPointerToBoolean"));
+    WN *value = ConvertToNode(sub);
+    if (sub->getType()->isMemberDataPointerType())
+      return Result::nwNode(WN_NE(WN_rtype(value), value, WN_Intconst(WN_rtype(value), -1)), to_ty);
+    // __pfn tells
+    const TY_IDX sub_ty = _builder->TB().ConvertType(sub->getType());
+    WN *block = WN_CreateBlock();
+    ST *temp = Save_mfp(block, value, sub_ty, spos);
+    WN *result = WN_NE(Pointer_Mtype, Load_mfp_field(temp, sub_ty, 1), WN_Intconst(Pointer_Mtype, 0));
+    return Result::nwNode(WGEN_CreateComma(WN_rtype(result), block, result), to_ty);
   }
 
   case CK_Dependent:
@@ -5633,7 +5507,6 @@ WhirlExprBuilder::EmitArrayInitialization(const clang::InitListExpr *expr, Resul
   unsigned num_init = expr->getNumInits();
   unsigned num_element = cat->getSize().getZExtValue();
   TY_IDX ty_ele = _builder->TB().ConvertType(cat->getElementType());
-  unsigned num_set = std::min(num_init, num_element);
   UINT pad = 0;
   UINT i;
 
@@ -5664,7 +5537,7 @@ WhirlExprBuilder::EmitArrayInitialization(const clang::InitListExpr *expr, Resul
 
       TY_IDX ele_pty = Make_Pointer_Type(ty_ele);
       ST *fst = Gen_Temp_Symbol(ele_pty, ".init.ptr");
-      WN *st_wn = WN_Stid(MTYPE_U8, 0, fst, ele_pty, lda_wn);
+      WN *st_wn = WN_Stid(Pointer_Mtype, 0, fst, ele_pty, lda_wn);
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), st_wn);
       WN_Set_Linenum(st_wn, spos);
   
@@ -5694,9 +5567,9 @@ WhirlExprBuilder::EmitArrayInitialization(const clang::InitListExpr *expr, Resul
         }
   
         // adjust offset for next initialize
-        WN *ld = WN_Ldid(MTYPE_U8, 0, fst, ele_pty);
+        WN *ld = WN_Ldid(Pointer_Mtype, 0, fst, ele_pty);
         WN *add_wn = WN_Add(WN_rtype(ld), ld,
-                            WN_Intconst(MTYPE_U8,
+                            WN_Intconst(Pointer_Mtype,
                                         TY_size(ty_arr) / elems.size()));
         WN *st_wn = WN_Stid(WN_rtype(add_wn), 0, fst, ele_pty, add_wn);
         WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), st_wn);
@@ -5707,9 +5580,6 @@ WhirlExprBuilder::EmitArrayInitialization(const clang::InitListExpr *expr, Resul
     }
   }
 
-  // no need to create zero initialized for CXXConstructExpr 
-  bool need_zero_initd = true;
-
   for (i = 0; i < num_element; ++i) {
     if (i >= num_init && !expr->hasArrayFiller())
       break;
@@ -5717,7 +5587,9 @@ WhirlExprBuilder::EmitArrayInitialization(const clang::InitListExpr *expr, Resul
                                     : expr->getArrayFiller();
 
     // generate padding for ImplicitValueInitExpr
-    if (isa<ImplicitValueInitExpr>(init)) {
+    const bool null_member = isa<ImplicitValueInitExpr>(init) &&
+                             HasNullDataMember(_builder->Context(), init->getType());
+    if (isa<ImplicitValueInitExpr>(init) && !null_member) {
       pad += TY_size(ty_ele);
       continue;
     }
@@ -5726,6 +5598,12 @@ WhirlExprBuilder::EmitArrayInitialization(const clang::InitListExpr *expr, Resul
                          pad, i * TY_size(ty_ele) - pad,
                          spos);
       pad = 0;
+    }
+    if (null_member) {
+      EmitZeroValue(init->getType(),
+                    WN_Add(Pointer_Mtype, WN_COPY_Tree(lda_wn),
+                           WN_Intconst(Pointer_Mtype, i * TY_size(ty_ele))), spos);
+      continue;
     }
 
     // handle StringLiteral
@@ -5737,7 +5615,6 @@ WhirlExprBuilder::EmitArrayInitialization(const clang::InitListExpr *expr, Resul
       UINT len = cast<StringLiteral>(init)->getByteLength();
       GenMstoreForString(lda_wn, ret_wn, ty, len,
                          i * TY_size(ty_ele), spos);
-      need_zero_initd = false;
       continue;
     }
 
@@ -5754,16 +5631,14 @@ WhirlExprBuilder::EmitArrayInitialization(const clang::InitListExpr *expr, Resul
                           i * TY_size(ty_ele));
     } else if (isa<CXXConstructExpr>(init)) {
       // CXXConstructExpr have dafaul ctor
-      // no need to be zero initialized
-      need_zero_initd = false;
 
       // adjust offset
       TY_IDX pty = Make_Pointer_Type(ty_ele);
       ST *tmp_st = Gen_Temp_Symbol(pty, ".init.ptr");
-      WN *ldid_wn = WN_Ldid(MTYPE_U8, 0, tmp_st, pty);
-      WN *adjust_wn = WN_Add(MTYPE_U8, WN_COPY_Tree(lda_wn),
-                       WN_Intconst(MTYPE_U8, i * TY_size(ty_ele)));
-      WN *stid_wn = WN_Stid(MTYPE_U8, 0, tmp_st, pty, adjust_wn);
+      WN *ldid_wn = WN_Ldid(Pointer_Mtype, 0, tmp_st, pty);
+      WN *adjust_wn = WN_Add(Pointer_Mtype, WN_COPY_Tree(lda_wn),
+                       WN_Intconst(Pointer_Mtype, i * TY_size(ty_ele)));
+      WN *stid_wn = WN_Stid(Pointer_Mtype, 0, tmp_st, pty, adjust_wn);
       WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), stid_wn);
       WN_Set_Linenum(stid_wn, spos);
 
@@ -5787,13 +5662,11 @@ WhirlExprBuilder::EmitArrayInitialization(const clang::InitListExpr *expr, Resul
     }
   }
 
-  if (need_zero_initd && num_set < num_element) {
-    unsigned pad_num = num_element - num_set;
-    Emit_store_for_pad(WN_COPY_Tree(lda_wn),
-                       pad_num * TY_size(ty_ele),
-                       num_set * TY_size(ty_ele),
-                       spos);
-  }
+  // zero the elements after the last one stored
+  const UINT64 stored = (UINT64) i * TY_size(ty_ele) - pad;
+  const UINT64 size = (UINT64) num_element * TY_size(ty_ele);
+  if (stored < size)
+    Emit_store_for_pad(WN_COPY_Tree(lda_wn), size - stored, stored, spos);
 
   return Result::nwNone();
 }
@@ -5915,6 +5788,16 @@ WhirlExprBuilder::EmitRecordInitialization(const clang::InitListExpr *expr, Resu
       continue;
     }
     fld_ty = is_bit_field ? MTYPE_To_TY(MTYPE_BS) : FLD_type(fld);
+
+    if (isa<ImplicitValueInitExpr>(init) &&
+        HasNullDataMember(_builder->Context(), init->getType())) {
+      EmitZeroValue(init->getType(),
+                    WN_Add(Pointer_Mtype, WN_COPY_Tree(targ_wn),
+                           WN_Intconst(Pointer_Mtype, FLD_ofst(fld))), spos);
+      emitted_bytes = FLD_ofst(fld) + TY_size(fld_ty);
+      fld = FLD_next(fld);
+      continue;
+    }
 
     // generate padding for ImplicitValueInitExpr
     if (isa<ImplicitValueInitExpr>(init)) {
@@ -7279,29 +7162,6 @@ WhirlExprBuilder::ConvertToNode(const clang::Expr *expr, Result dest, BOOL retv)
     }
     return NULL;
   }
-  else if (r.isSym() && expr->getType()->isMemberPointerType()) {
-    if (expr->isGLValue())
-      return r.GetLValue();;
-
-    TY_IDX sub_ty = _builder->TB().ConvertType(expr->getType());
-    const Expr *sub = expr->IgnoreParenCasts();
-    const MemberPointerType *mpt =
-        expr->getType()->getAs<MemberPointerType>();
-    WN *init_blk = WhirlBlockUtil::nwBlock();
-    Result ptr = Result::nwNone();
-    if (!(mpt->isMemberFunctionPointer()) ||
-        !(isa<UnaryOperator>(sub) &&
-          cast<UnaryOperator>(sub)->getOpcode() == UO_AddrOf)) {
-      ptr = ConvertExpr(sub);
-    } else {
-      ptr = ConvertCXXMFPToINITV(sub, sub_ty);
-    }
-    WhirlBlockUtil::popCurrentBlock();
-    WN *ret = ptr.GetRValue();
-    if (WN_first(init_blk))
-      ret = WGEN_CreateComma(TY_mtype(sub_ty), init_blk, ret);
-    return ret;
-  }
   else if (expr->isGLValue()) {
     return r.GetLValue();
   }
@@ -8007,6 +7867,13 @@ WhirlExprBuilder::ConvertAddrLabelExpr(const AddrLabelExpr *expr) {
 Result
 WhirlExprBuilder::ConvertExpr(const Expr *expr, Result dest, BOOL retv) {
   TRACE_FUNC();
+  if (expr->isRValue() && expr->getType()->isMemberPointerType()) {
+    // &C::m and null, with the conversions on them, or a constant
+    Expr::EvalResult value;
+    if (expr->EvaluateAsRValue(value, *_builder->Context()) &&
+        !value.HasSideEffects && value.Val.isMemberPointer())
+      return ConvertMemberPointerConstant(value.Val, expr->getType());
+  }
   Result r = Result::nwNone();
   switch (expr->getStmtClass()) {
     case Expr::ArrayInitLoopExprClass:

@@ -26,9 +26,6 @@
 */
 
 
-#define INCLUDING_IN_REGISTER // we modify register classes and we're
-			      // really part of the register implementation
-
 #include "defs.h"
 #include "be_errors.h"
 #include "tracing.h"

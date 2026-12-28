@@ -49,7 +49,6 @@
 #endif // USE_PCH
 #pragma hdrstop
 
-#define GTN_IMPLEMENTATION
 
 #include "defs.h"
 #include "mempool.h"

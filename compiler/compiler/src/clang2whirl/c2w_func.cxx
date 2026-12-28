@@ -28,6 +28,7 @@
 
 */
 
+#include <llvm/Support/Path.h>
 #include <clang/AST/VTableBuilder.h>
 #include <clang/AST/VTTBuilder.h>
 #include "c2w_func.h"
@@ -287,10 +288,7 @@ WhirlFuncBuilder::EmitCXXGlobalInitialization(ST_IDX st_idx, int priority_size) 
   Set_TY_tylist(ty_idx, tylist_idx);
   Set_TYLIST_type(New_TYLIST(tylist_idx), 0);
   // get pu st name
-  SourceManager &src_mgr = _builder->Context()->getSourceManager();
-  std::string file_name = src_mgr.getFileEntryForID(src_mgr.getMainFileID())->getName().str();
-  if (file_name.empty())
-    file_name = "<null>";
+  std::string file_name = llvm::sys::path::filename(_builder->SourceFileName()).str();
   for (size_t i = 0; i < file_name.size(); ++i) {
     if (!isPreprocessingNumberBody(file_name[i]))
       file_name[i] = '_';
@@ -549,7 +547,7 @@ WhirlFuncBuilder::EmitCXXGlobalVarDeclInitialization(ST_IDX st_idx) {
 
     // Constant objects already contain their ABI data; register destruction
     // without running their constructors a second time.
-    if (!ST_is_initialized(ST_ptr(_builder->SB().GetST(decl)))) {
+    if (!_builder->IsInitialized(_builder->SB().GetST(decl))) {
     // handle ExprWithCleanups
     if (isa<ExprWithCleanups>(init_expr)) {
       const ExprWithCleanups *cleanups = cast<ExprWithCleanups>(init_expr);
@@ -684,7 +682,8 @@ WhirlFuncBuilder::EmitVTableFieldInitialization(WN *blk, const CXXRecordDecl *de
   if (incoming_vtt)
     vtt.reset(new VTTBuilder(*ast_c, decl, true));
 
-  // prepare a vector to save the base info
+  // prepare a vector to save the base info. A class and its primary bases
+  // share a vtable; only one of them is known to the VTT.
   std::vector<const BaseSubobject*> base_info;
   base_info.resize(layout.getNumVTables());
   // ap's type is VTableLayout::AddressPointsMapTy::value_type, which is a pair of
@@ -692,7 +691,9 @@ WhirlFuncBuilder::EmitVTableFieldInitialization(WN *blk, const CXXRecordDecl *de
   for (auto &ap: layout.getAddressPoints()) {
     unsigned i = ap.second.VTableIndex;
     Is_True(i < layout.getNumVTables(), ("vtable index oob"));
-    base_info[i] = &ap.first;
+    if (base_info[i] == NULL ||
+        (vtt && vtt->getSecondaryVirtualPointerIndices().count(ap.first)))
+      base_info[i] = &ap.first;
   }
 
   for (unsigned i = 0; i < layout.getNumVTables(); i++) {
@@ -1077,6 +1078,8 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
         if (ctor_ret) {
           WN_Set_Linenum(ctor_ret, srcpos);
           WN_INSERT_BlockLast(body, ctor_ret);
+          if (mtype == MTYPE_M && !init->isGLValue())
+            expr_bldr.EmitNullDataMembers(body, init->getType(), dest.GetLValue(), !base_spec, srcpos);
         }
       }
       if (need_zero_init && ctor_expr->getConstructor()->isTrivial()
@@ -1399,48 +1402,37 @@ WhirlFuncBuilder::EmitLambdaInvoker(const CXXMethodDecl *invoker, WN *body,
   WN_INSERT_BlockLast(body, ret);
 }
 
-// adjust wn using thunk_info. adjust_this indicates
-// if we want a this-pointer adjustment, or a return-result
-// adjustment.
-WN *
-WhirlFuncBuilder::EmitAdjustThunk(WN *wn, ThunkInfo thunk_info, BOOL adjust_this) {
-  Is_True(!thunk_info.isEmpty(), ("invalid ThunkInfo"));
+// Append to block the adjustment that a thunk makes to the pointer in
+// ptr_st: to its this-pointer (adjust_this) or to its result. Each can have
+// a fixed part and a part that is read from the object's vtable.
+void
+WhirlFuncBuilder::EmitAdjustThunk(WN *block, ST *ptr_st, const ThunkInfo &thunk_info,
+                                  BOOL adjust_this) {
+  const TY_IDX ptr_ty = ST_type(ptr_st);
+  const TYPE_ID ptr_mtype = TY_mtype(ptr_ty);
+  const TYPE_ID word = _builder->TB().GetUIntPtrMType();
+  const TY_IDX word_ty = MTYPE_To_TY(word);
+  const INT64 fixed = adjust_this ? thunk_info.This.NonVirtual
+                                  : thunk_info.Return.NonVirtual;
+  const INT64 slot = adjust_this ? thunk_info.This.Virtual.Itanium.VCallOffsetOffset
+                                 : thunk_info.Return.Virtual.Itanium.VBaseOffsetOffset;
 
-  WN *adjust_wn = NULL;
-  Is_True(WN_has_sym(wn), ("whirl node should have st"));
-  ST *ptr_st = WN_st(wn);
-  TY_IDX ptr_ty = ST_type(ptr_st);
-  TYPE_ID ptr_mtype = TY_mtype(ptr_ty);
-
-  bool is_virtual = FALSE;
-  UINT64 ofst = 0;
-  if (adjust_this) {
-    is_virtual = thunk_info.This.NonVirtual ? FALSE : TRUE;
-    ofst = is_virtual ?
-             thunk_info.This.Virtual.Itanium.VCallOffsetOffset :
-             thunk_info.This.NonVirtual;
-  } else {
-    is_virtual = thunk_info.Return.NonVirtual ? FALSE : TRUE;
-    ofst = is_virtual ?
-             thunk_info.Return.Virtual.Itanium.VBaseOffsetOffset :
-             thunk_info.Return.NonVirtual;
+  // The fixed part comes first for this, and last for the result.
+  for (INT step = 0; step < 2; step++) {
+    WN *adjust;
+    if ((step == 0) == (adjust_this != FALSE)) {
+      if (fixed == 0) continue;
+      adjust = WN_Intconst(ptr_mtype, fixed);
+    } else {
+      if (slot == 0) continue;
+      WN *vptr = WN_Iload(word, 0, word_ty, WN_Ldid(ptr_mtype, 0, ptr_st, ptr_ty));
+      adjust = WN_Iload(word, slot, word_ty, vptr);
+    }
+    WN *store = WN_Stid(ptr_mtype, 0, ptr_st, ptr_ty,
+                        WN_Add(ptr_mtype, WN_Ldid(ptr_mtype, 0, ptr_st, ptr_ty), adjust));
+    WN_Set_Linenum(store, GetSrcPos());
+    WN_INSERT_BlockLast(block, store);
   }
-
-  if (!is_virtual) {
-    adjust_wn = WN_Intconst(MTYPE_U8, ofst);
-  } else {
-    TYPE_ID uintptr_ty = _builder->TB().GetUIntPtrMType();
-    WN *iload_vptr_wn = WN_Iload(uintptr_ty, 0,
-                                 Make_Pointer_Type(MTYPE_To_TY(uintptr_ty)),
-                                 WN_COPY_Tree(wn), 0);
-    adjust_wn = WN_Iload(uintptr_ty, ofst,
-                         MTYPE_To_TY(uintptr_ty),
-                         iload_vptr_wn, 0);
-  }
-  wn = WN_Add(ptr_mtype, wn, adjust_wn);
-  wn = WN_Stid(ptr_mtype, 0, ptr_st, ptr_ty, wn);
-  WN_Set_Linenum(wn, GetSrcPos());
-  return wn;
 }
 
 PU_Info *
@@ -1538,9 +1530,7 @@ WhirlFuncBuilder::EmitThunkFunction(const clang::ThunkInfo &ti, ST_IDX st_idx) {
                         this_st, ST_type(this_st));
 
   // adjust *this, get offset from ThunkInfo
-  WN *st_wn = EmitAdjustThunk(ldid_wn, ti, TRUE);
-  WN_INSERT_BlockLast(body, st_wn);
-  WN_Set_Linenum(st_wn, srcpos);
+  EmitAdjustThunk(body, this_st, ti, TRUE);
 
   // generate call wn
   WN *call_wn = WN_Create(OPR_CALL, memory_result ? MTYPE_V : TY_mtype(return_ty),
@@ -1589,26 +1579,26 @@ WhirlFuncBuilder::EmitThunkFunction(const clang::ThunkInfo &ti, ST_IDX st_idx) {
     WN *ret = WN_Ldid(ret_mtype, -1, Return_Val_Preg, return_ty);
     WN *wn = WGEN_CreateComma(Mtype_comparison(ret_mtype), blk, ret);
 
-    if (TY_kind(return_ty) == KIND_POINTER &&
-        TY_pointed(return_ty) == this_ty) {
-       // adjust the return result
+    if (!ti.Return.isEmpty()) {
+      // adjust the return result
       TY_IDX ret_type = MTYPE_To_TY(ret_mtype);
       ST *ret_st = Gen_Temp_Symbol(ret_type, "__thunk_base");
       wn = WN_Stid (ret_mtype, 0, ret_st, ret_type, wn);
       WN_INSERT_BlockLast(body, wn);
       WN_Set_Linenum(wn, srcpos);
-      WN *thunk_wn = WN_Ldid(ret_mtype, 0, ret_st, ret_type);
-      wn = EmitAdjustThunk(thunk_wn, ti, FALSE);
-      // guard the result adjustment with a check for null-pointer.
-      WN *test = WN_NE(ret_mtype,
-                       WN_Ldid(ret_mtype, 0, ret_st, ret_type),
-                       WN_Intconst(ret_mtype, 0));
-      WN * then_block = WN_CreateBlock();
-      WN * else_block = WN_CreateBlock();
-      WN * if_stmt = WN_CreateIf(test, then_block, else_block);
-      WN_INSERT_BlockLast(then_block, wn);
-      WN_INSERT_BlockLast(body, if_stmt);
-      WN_Set_Linenum(if_stmt, srcpos);
+      if (decl->getReturnType()->isPointerType()) {
+        // a null pointer stays null
+        WN *test = WN_NE(ret_mtype,
+                         WN_Ldid(ret_mtype, 0, ret_st, ret_type),
+                         WN_Intconst(ret_mtype, 0));
+        WN *then_block = WN_CreateBlock();
+        EmitAdjustThunk(then_block, ret_st, ti, FALSE);
+        WN *if_stmt = WN_CreateIf(test, then_block, WN_CreateBlock());
+        WN_INSERT_BlockLast(body, if_stmt);
+        WN_Set_Linenum(if_stmt, srcpos);
+      } else {
+        EmitAdjustThunk(body, ret_st, ti, FALSE);
+      }
       wn = WN_Ldid(ret_mtype, 0, ret_st, ret_type);
     }
     return_wn = WN_CreateReturn_Val(OPR_RETURN_VAL, ret_mtype,

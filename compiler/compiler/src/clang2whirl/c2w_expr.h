@@ -58,6 +58,10 @@ private:
   bool _defer_constructor_regions;
 
 public:
+  void EmitNullDataMembers(WN *block, clang::QualType type, WN *address,
+                           bool complete, SRCPOS spos);
+  static bool HasNullDataMember(clang::ASTContext *context, clang::QualType type);
+  static INITV_IDX NullValueInitv(clang::ASTContext *context, clang::QualType type);
   // Path64: the destruction of the class objects in an array at ADDRESS, last one
   // first; NULL if there are none.  For
   // UNWINDING the calls get no EH region of their own.
@@ -93,8 +97,6 @@ private:
   void EmitNewArrayFill(const clang::Expr *init, WN *count, ST *next, SRCPOS spos);
   void EmitNewArrayList(const clang::InitListExpr *list, WN *count, ST *next, SRCPOS spos,
                         bool each_element = false);
-  void EmitNullDataMembers(WN *block, clang::QualType type, WN *address,
-                           bool complete, SRCPOS spos);
   void EmitNullDataMemberArray(WN *block, clang::QualType element, WN *address,
                                WN *count, SRCPOS spos);
   void EmitNewZeroInitialization(clang::QualType element, WN *address,
@@ -116,7 +118,6 @@ private:
 
   Result EmitCXXFreeException(WN *wn);
 
-  Result ConvertCXXMFPToINITV(const clang::Expr *expr, TY_IDX ty);
 
   Result EmitCXXMemberPointerCall(const clang::CXXMemberCallExpr *expr, BOOL retv, Result dest = Result::nwNone());
 
@@ -184,9 +185,12 @@ private:
   
   Result ConvertCXXFunctionalCastExpr(const clang::CXXFunctionalCastExpr *expr, Result dest);
   
-  Result ConvertCXXMFPFromFA(const clang::UnaryOperator* expr, INT64 ofst);
+  void EmitZeroValue(clang::QualType type, WN *address, SRCPOS spos);
+  Result ConvertMemberPointerConstant(const clang::APValue &value, clang::QualType type);
+  Result ConvertMemberPointerCast(const clang::CastExpr *expr);
+  Result CompareMemberFunctionPointers(clang::BinaryOperatorKind opcode, TY_IDX ty,
+                                       TY_IDX lhs_ty, TY_IDX rhs_ty, WN *lhs, WN *rhs);
 
-  Result ConvertCXXMFPFromWhirl(WN *value, TY_IDX ty, INT64 ofst);
 
   Result ConvertCXXMemberCallExpr(const clang::CXXMemberCallExpr *expr, BOOL retv, Result dest = Result::nwNone());
   
@@ -345,7 +349,6 @@ public:
 
   Result ConvertExpr(const clang::Expr *expr, Result dest = Result::nwNone(), BOOL retv = TRUE);
 
-  Result ConvertBaseToDerivedMemberPointer(const clang::CastExpr *expr);
 
   Result ConvertCXXConstructExpr(const clang::CXXConstructExpr *expr, Result dest,
                                  clang::CXXCtorType ctor, bool array_element = false);

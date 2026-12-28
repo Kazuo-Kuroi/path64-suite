@@ -535,30 +535,41 @@ WhirlBuilder::HandleDeferredFuncs(BOOL global) {
   list.clear();
 }
 
+std::string
+WhirlBuilder::SourceFileName() {
+  const SourceManager &manager = Context()->getSourceManager();
+  const FileID main = manager.getMainFileID();
+  // The first line of a preprocessed file is: # 1 "name"
+  llvm::StringRef text = manager.getBufferData(main);
+  if (text.startswith("# 1 \"")) {
+    std::string name;
+    for (size_t i = 5; i < text.size() && text[i] != '"' && text[i] != '\n'; i++) {
+      if (text[i] == '\\' && i + 1 < text.size())
+        i++;
+      name += text[i];
+    }
+    if (!name.empty())
+      return name;
+  }
+  const FileEntry *entry = manager.getFileEntryForID(main);
+  return entry ? entry->getName().str() : "<stdin>";
+}
+
 void
 WhirlBuilder::HandleDeferredVars() {
-  size_t sz = _deferred_vars.size();
-  GLOBALDECL_SET::iterator end = _deferred_vars.end();
-  for (GLOBALDECL_SET::iterator it = _deferred_vars.begin();
-       it != end; ++it) {
-    const VarDecl *vd = (const VarDecl *)*it;
-    DeclBuilder().ConvertVar(vd);
-  }
-  Is_True(sz == _deferred_vars.size(), ("size mismatch"));
+  // (converting one can add others)
+  for (size_t i = 0; i < _deferred_vars.size(); ++i)
+    DeclBuilder().ConvertVar((const VarDecl *)_deferred_vars[i]);
   _deferred_vars.clear();
 }
 
 void
 WhirlBuilder::HandleDeferredVTables() {
-  size_t sz = _deferred_vtables.size();
-  GLOBALDECL_SET::iterator end = _deferred_vtables.end();
-  for (GLOBALDECL_SET::iterator it = _deferred_vtables.begin();
-       it != end; ++it) {
-    const CXXRecordDecl *rd = (const CXXRecordDecl *)*it;
+  for (size_t i = 0; i < _deferred_vtables.size(); ++i) {
+    const CXXRecordDecl *rd = (const CXXRecordDecl *)_deferred_vtables[i];
     if (DeclBuilder().ShouldEmitVTable(rd))
       DeclBuilder().ConvertVTable(rd);
   }
-  Is_True(sz == _deferred_vtables.size(), ("size mismatch"));
   _deferred_vtables.clear();
 }
 

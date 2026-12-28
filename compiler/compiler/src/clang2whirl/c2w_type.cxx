@@ -526,9 +526,10 @@ WhirlTypeBuilder::ConvertMemberPointerType(const MemberPointerType *type) {
 
   int first_field_idx = Fld_Table.Size();
   FLD_Init(New_FLD(), Save_Str("__pfn"), Make_Pointer_Type(pointed_ty), 0);
-  FLD_Init(New_FLD(), Save_Str("__delta"), MTYPE_To_TY(MTYPE_I8), 8);
-  Set_TY_size(ty_idx, 16);
-  Set_TY_align(ty_idx, 8);
+  const UINT word = MTYPE_byte_size(Pointer_Mtype);
+  FLD_Init(New_FLD(), Save_Str("__delta"), MTYPE_To_TY(word == 8 ? MTYPE_I8 : MTYPE_I4), word);
+  Set_TY_size(ty_idx, 2 * word);
+  Set_TY_align(ty_idx, word);
   FLD_IDX last_field_idx = Fld_Table.Size() - 1;
   Set_TY_fld(ty, FLD_HANDLE(first_field_idx));
   Set_FLD_last_field(FLD_HANDLE(last_field_idx));
@@ -1861,7 +1862,7 @@ WhirlTypeBuilder::EmitRTTIForVMIClassType(const CXXRecordDecl *decl, INITV_IDX t
       if (spec.getAccessSpecifier() == AS_public)
         base_flag |= BCTI_Public;
       INITV_IDX bflag_inv = New_INITV();
-      INITV_Init_Integer(bflag_inv, MTYPE_U8, base_flag);
+      INITV_Init_Integer(bflag_inv, MTYPE_byte_size(Pointer_Mtype) == 8 ? MTYPE_U8 : MTYPE_U4, base_flag);
       Set_INITV_next(rtti_inv, bflag_inv);
     }
   }
@@ -1974,9 +1975,12 @@ WhirlTypeBuilder::EmitRTTIForMemberPointerType(const MemberPointerType *ty, INIT
   INITV_Init_Integer(flag_inv, MTYPE_U4, flags);
   Set_INITV_next(ti_blk, flag_inv);
 
-  INITV_IDX inv = New_INITV();
-  INITV_Init_Pad(inv, MTYPE_byte_size(MTYPE_U4));
-  Set_INITV_next(flag_inv, inv);
+  INITV_IDX inv = flag_inv;
+  if (MTYPE_byte_size(Pointer_Mtype) == 8) {
+    inv = New_INITV();
+    INITV_Init_Pad(inv, MTYPE_byte_size(MTYPE_U4));
+    Set_INITV_next(flag_inv, inv);
+  }
 
   // Itanium C++ ABI 2.9.5p7:
   // __pointee is a pointer to the std::type_info derivation for the
@@ -2037,7 +2041,7 @@ WhirlTypeBuilder::ConvertRTTIForType(QualType qtype) {
   INITV_IDX ti_blk = New_INITV();
   INITV_Init_Block(ti_blk, INITV_Next_Idx());
   INITV_IDX vtable_inv = New_INITV();
-  INITV_Init_Symoff(vtable_inv, ST_ptr(rtti_vt), 16);
+  INITV_Init_Symoff(vtable_inv, ST_ptr(rtti_vt), 2 * MTYPE_byte_size(Pointer_Mtype));
   INITV_IDX type_name_initv = New_INITV();
   INITV_Init_Symoff(type_name_initv, ST_ptr(type_name), 0);
   Set_INITV_next(vtable_inv, type_name_initv);
@@ -2140,9 +2144,12 @@ WhirlTypeBuilder::ConvertRTTIForType(QualType qtype) {
     INITV_Init_Integer(flag_inv, MTYPE_U4, flags);
     Set_INITV_next(ti_blk, flag_inv);
 
-    INITV_IDX inv = New_INITV();
-    INITV_Init_Pad(inv, MTYPE_byte_size(MTYPE_U4));
-    Set_INITV_next(flag_inv, inv);
+    INITV_IDX inv = flag_inv;
+    if (MTYPE_byte_size(Pointer_Mtype) == 8) {
+      inv = New_INITV();
+      INITV_Init_Pad(inv, MTYPE_byte_size(MTYPE_U4));
+      Set_INITV_next(flag_inv, inv);
+    }
 
     ST_IDX pointee_ty_st = ConvertRTTIForType(pointee_ty);
     INITV_IDX pointee_inv = New_INITV();

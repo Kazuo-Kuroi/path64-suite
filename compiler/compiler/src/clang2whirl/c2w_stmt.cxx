@@ -2807,14 +2807,14 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
   ST_IDX idx = _builder->SB().ConvertSymbol(decl);
   const size_t initializer_temporary_depth=dtor_for_copy_ctor_stack.size();
   ST_IDX initializer_guard=ST_IDX_ZERO;
-  if (isStaticLocal && emit_exceptions && !ST_is_initialized(ST_ptr(idx))) {
+  if (isStaticLocal && emit_exceptions && !_builder->IsInitialized(idx)) {
     llvm::StringRef name;
     STR_IDX guard_name=_builder->DeclBuilder().ConvertName(decl,name,true);
     initializer_guard=Create_guard_symbol(guard_name,spos,idx);
   }
   ExpressionCleanupScope initializer_cleanup(initializer_guard,
     initializer_guard ? wgen::Emit_guard_abort(initializer_guard, spos) : NULL);
-  if (isStaticLocal && ST_is_initialized(ST_ptr(idx)) &&
+  if (isStaticLocal && _builder->IsInitialized(idx) &&
       _builder->Context()->getAsConstantArrayType(decl->getType())) {
     int count = 0;
     const CXXRecordDecl *record = _builder->DeclBuilder().ConvertConstantArrayType(decl->getType(),count);
@@ -2833,7 +2833,7 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
       dtor = expr->getConstructor()->getParent()->getDestructor();
 
     // Initialize CXXConstructExpr
-    if (!ST_is_initialized(ST_ptr(idx)) &&
+    if (!_builder->IsInitialized(idx) &&
         _builder->DeclBuilder().GetNonTrivialInitializer(expr)) {
       ret = Emit_cxx_constructor_call(decl);
     } else {
@@ -2872,7 +2872,7 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
     TY_IDX ty_idx = _builder->TB().ConvertType(decl->getType());
     ST *st = ST_ptr(idx);
     // already initialized by INITO
-    if (isStaticLocal && ST_is_initialized(st)) {
+    if (isStaticLocal && _builder->IsInitialized(idx)) {
       WhirlBlockUtil::popCurrentBlock();
       return NULL;
     }
@@ -2886,13 +2886,7 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
     if (decl->getType()->isReferenceType())
       tgt_r.SetRef();
     WhirlExprBuilder expr_bldr(_builder);
-    const Expr *plain_initializer = init->IgnoreParenImpCasts();
-    const bool member_function_address = decl->getType()->isMemberFunctionPointerType() &&
-        isa<UnaryOperator>(plain_initializer) &&
-        cast<UnaryOperator>(plain_initializer)->getOpcode() == UO_AddrOf;
-    Result r = member_function_address
-        ? Result::nwNode(expr_bldr.ConvertToNode(init), ty_idx)
-        : expr_bldr.ConvertExpr(init, tgt_r, TRUE);
+    Result r = expr_bldr.ConvertExpr(init, tgt_r, TRUE);
     Is_True(r.isNone() || r.isSym() || r.isNode() || r.isTCon() || r.isIntConst(),
             ("Invalid wn for initialize"));
 
@@ -2942,20 +2936,6 @@ WN *WhirlStmtBuilder::Init_var_decl(const VarDecl *decl) {
         Set_ST_addr_saved(st);
         UINT len = cast<StringLiteral>(init)->getByteLength();
         GenMstoreForString(addr_wn, init_wn, ty_idx, len, 0, GetSrcPos());
-      } else if (r.isSym() && decl->getType()->isMemberPointerType()) {
-        // initialize for MemberPointer
-        Is_True(TY_kind(ty_idx) == KIND_STRUCT,
-                ("Invalid type for MemberPointerType"));
-        ret = WN_Stid(Pointer_Mtype, 0, st, ty_idx, init_wn, 1);
-        WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), ret);
-
-        UINT fld_id = 0;
-        UINT64 ofst = 0;
-        FLD_HANDLE fh = get_fld_and_offset(ty_idx, 2, fld_id, ofst);
-        Is_True(!fh.Is_Null(), ("not find the field"));
-        TYPE_ID fld_mty = TY_mtype(FLD_type(fh));
-        ret = WN_Stid(fld_mty, ofst, st, ty_idx,
-                      WN_Intconst(fld_mty, 0), 2);
       } else {
         TYPE_ID mtype = TY_mtype(ty_idx);
         // fix up init_wn: generate a lda to pass the address

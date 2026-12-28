@@ -136,6 +136,7 @@ public:
 
   Result ConvertConstForDecl(const clang::VarDecl *decl);
 
+  bool IsZeroBits(const clang::Expr *init) const;
   Result ConvertConst(const clang::Expr *expr, RV rv = R_UNSPEC);
 
   Result ConvertConst(const clang::Expr *expr, clang::QualType type, RV rv = R_UNSPEC);

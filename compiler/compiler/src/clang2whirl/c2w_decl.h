@@ -64,6 +64,10 @@ private:
   OPAQUE_VALUE_MAP _opaque_value_map;
 
 public:
+  INT64 MemberPointerOffset(const clang::APValue &value, clang::QualType type);
+  INT64 VirtualMemberPointer(const clang::CXXMethodDecl *method);
+  INITV_IDX ConvertAPValue(clang::QualType type, const clang::APValue *value, INT repeat = 1);
+
   WhirlDeclBuilder(WhirlBuilder *builder);
 
   ~WhirlDeclBuilder();
@@ -77,7 +81,6 @@ private:
 
   INITV_IDX ConvertConstantObject(clang::QualType type, const clang::APValue *value);
 
-  INITV_IDX ConvertAPValue(clang::QualType type, const clang::APValue *value, INT repeat = 1);
 
 private:
   void ConvertAccessSpec(const clang::AccessSpecDecl *decl);

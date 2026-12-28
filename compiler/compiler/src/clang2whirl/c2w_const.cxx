@@ -274,64 +274,6 @@ WhirlConstBuilder::ConvertCastExpr(const CastExpr *expr, QualType type) {
       return sub_r;
     }
 
-  case CK_BaseToDerivedMemberPointer:
-    {
-      const Expr *sub = expr->getSubExpr();
-      const MemberPointerType *exp_mpt = expr->getType()->getAs<MemberPointerType>();
-      const MemberPointerType *sub_mpt = sub->getType()->getAs<MemberPointerType>();
-      Is_True(exp_mpt != NULL && sub_mpt != NULL,
-              ("null expr mpt or sub mpt"));
-      const CXXRecordDecl *to_decl = cast<CXXRecordDecl>(exp_mpt->getClass()->getAs<RecordType>()->getDecl());
-      const CXXRecordDecl *from_decl = cast<CXXRecordDecl>(sub_mpt->getClass()->getAs<RecordType>()->getDecl());
-      INT64 ofst = ComputeOffsetHind(_builder->Context(), from_decl, to_decl);
-      Is_True(ofst >= 0, ("bad offset"));
-      if (exp_mpt->isMemberDataPointer()) {
-        Result sub_r = ConvertConst(sub);
-        Is_True(sub_r.isIntConst(), ("not intconst"));
-        return Result::nwIntConst(sub_r.IntConst() + ofst, sub_r.Ty());
-      }
-      else {
-        Is_True(isa<UnaryOperator>(sub) &&
-                cast<UnaryOperator>(sub)->getOpcode() == UO_AddrOf,
-                ("not constant init"));
-        Result sub_r = ConvertConst(sub);
-        Is_True(sub_r.isSym() && sub_r.IsAddrOf() &&
-                TY_kind(sub_r.Ty()) == KIND_FUNCTION,
-                ("bad sub expr"));
-        const Expr *decl_ref = cast<UnaryOperator>(sub)->getSubExpr();
-        const Decl *decl = cast<DeclRefExpr>(decl_ref)->getDecl();
-        Is_True(decl != NULL && isa<CXXMethodDecl>(decl),
-                ("not cxx method decl"));
-        INITV_IDX inv_blk = New_INITV();
-        INITV_Init_Block(inv_blk, INITV_Next_Idx());
-        INITV_IDX fptr_inv = New_INITV();
-        const CXXMethodDecl *method = cast<CXXMethodDecl>(decl);
-        if (method->isVirtual()) {
-          ASTContext *ast_c = _builder->Context();
-          ItaniumVTableContext *vt_ctx
-              = cast<ItaniumVTableContext>(ast_c->getVTableContext());
-          const clang::CXXDestructorDecl* dtor
-              = dyn_cast<clang::CXXDestructorDecl>(method);
-          UINT64 vofst;
-          if (dtor)
-            vofst = vt_ctx->getMethodVTableIndex(GlobalDecl(dtor, CXXDtorType::Dtor_Complete).getCanonicalDecl());
-          else
-            vofst = vt_ctx->getMethodVTableIndex(GlobalDecl(method).getCanonicalDecl());
-          vofst *= MTYPE_byte_size(Pointer_Mtype);
-          INITV_Init_Integer(fptr_inv, MTYPE_I8, vofst);
-        }
-        else {
-          Is_True(sub_r.FieldId() == 0, ("fld id is not zero"));
-          ST *st = ST_ptr(sub_r.Sym());
-          INITV_Init_Symoff(fptr_inv, st, 0);
-        }
-        INITV_IDX adj_inv = New_INITV();
-        INITV_Init_Integer(adj_inv, MTYPE_I8, ofst);
-        Set_INITV_next(fptr_inv, adj_inv);
-        return Result::nwInitV(inv_blk, 0);
-      }
-    }
-
   default:
     Is_True(false, ("New cast kind?"));
   }
@@ -356,6 +298,13 @@ WhirlConstBuilder::EmitInitV(Result init_const, QualType type) {
     INITV_Init_Symoff(cur, &St_Table[init_const.Sym()], 0);
   }
   return cur;
+}
+
+// An implicit null value that needs no more than zero bits.
+bool
+WhirlConstBuilder::IsZeroBits(const Expr *init) const {
+  return isa<ImplicitValueInitExpr>(init) &&
+         !WhirlExprBuilder::HasNullDataMember(_builder->Context(), init->getType());
 }
 
 // Emit array initialization: generate initv and return initv block
@@ -387,7 +336,7 @@ WhirlConstBuilder::EmitArrayInitialization(const clang::InitListExpr *expr) {
       break;
     const Expr *init = i < num_init ? expr->getInit(i)
                                     : expr->getArrayFiller();
-    if (isa<ImplicitValueInitExpr>(init)) {
+    if (IsZeroBits(init)) {
       pad += TY_size(ty_ele);
     } else {
       Result ret = Result::nwNone();
@@ -429,7 +378,7 @@ WhirlConstBuilder::EmitArrayInitialization(const clang::InitListExpr *expr) {
     // generate padding
     if (pad > 0) {
       if (num_set > 0 && i < num_set - 1 &&
-          isa<ImplicitValueInitExpr>(expr->getInit(i+1)))
+          IsZeroBits(expr->getInit(i+1)))
         continue;
       emitted += pad;
       INITV_IDX inv = New_INITV();
@@ -540,11 +489,11 @@ WhirlConstBuilder::EmitRecordInitialization(const clang::InitListExpr *expr) {
     }
 
     // generate padding for ImplicitValueInitExpr
-    if (isa<ImplicitValueInitExpr>(init)) {
+    if (IsZeroBits(init)) {
       if (FLD_next(fld).Is_Null())
         break;
       if (elem_num < expr->getNumInits() &&
-          !isa<ImplicitValueInitExpr>(expr->getInit(elem_num))) {
+          !IsZeroBits(expr->getInit(elem_num))) {
         fld = FLD_next(fld);
         INITV_IDX inv = New_INITV();
         pad = FLD_ofst(fld) - emitted_bytes;
@@ -1243,6 +1192,17 @@ WhirlConstBuilder::ConvertConst(const clang::Expr *expr, QualType type, RV rv) {
     if (evaluateAsInt(expr, bits, _builder->Context()))
       return Result::nwInitV(Gen_wide_initv(bits.extOrTrunc(128)),
                             _builder->TB().ConvertType(type));
+  }
+  if (isa<ImplicitValueInitExpr>(expr) && (type->isRecordType() || type->isArrayType()) &&
+      WhirlExprBuilder::HasNullDataMember(_builder->Context(), type))
+    return Result::nwInitV(WhirlExprBuilder::NullValueInitv(_builder->Context(), type),
+                           _builder->TB().ConvertType(type));
+  if (type->isMemberPointerType() && expr->isRValue()) {
+    Expr::EvalResult ev;
+    if (expr->EvaluateAsRValue(ev, *_builder->Context()) &&
+        !ev.HasSideEffects && ev.Val.isMemberPointer())
+      return Result::nwInitV(_builder->DeclBuilder().ConvertAPValue(type, &ev.Val),
+                             _builder->TB().ConvertType(type));
   }
   // Let Clang evaluate integer expressions, with the conversions in them.
   if ((isa<UnaryOperator>(expr) || isa<BinaryOperator>(expr) ||

@@ -50,7 +50,6 @@
  * ====================================================================
  */
 
-#define INCLUDING_IN_REGISTER
 
 #include "defs.h"
 #include "be_errors.h"

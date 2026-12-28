@@ -121,16 +121,14 @@
 #define GTN_UNIVERSE_INCLUDED
 
 
-#ifdef GTN_IMPLEMENTATION
-#define GTN_CONST
-#else
-#define GTN_CONST const
-#endif
-
-extern GTN_CONST INT32  GTN_UNIVERSE_size;
+/* Path64: only gtn_universe.cxx changes these. They must not be declared
+ * const elsewhere: a compiler may then keep their values across a call to
+ * GTN_UNIVERSE_Add_TN, and Clang does.
+ */
+extern INT32  GTN_UNIVERSE_size;
 extern INT32  First_REGION_GTN;
-extern GTN_CONST INT32 *GTN_CONST GTN_UNIVERSE_tn_int_map;
-extern TN   *GTN_CONST *GTN_CONST GTN_UNIVERSE_int_tn_map;
+extern INT32 *GTN_UNIVERSE_tn_int_map;
+extern TN   **GTN_UNIVERSE_int_tn_map;
 extern INT32  tn_int_map_allocated_size;
 extern INT32  int_tn_map_allocated_size;
 

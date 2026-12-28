@@ -303,6 +303,43 @@ WhirlDeclBuilder::ConvertName(const GlobalDecl gd, const ThunkInfo &ti) {
   return _builder->EnterString(GetMangledName(gd, ti));
 }
 
+// The offset of the member for a pointer to a data member (-1 for null), what
+// to add to "this" for a pointer to a member function.
+INT64
+WhirlDeclBuilder::MemberPointerOffset(const APValue &value, QualType type) {
+  const ValueDecl *member = value.getMemberPointerDecl();
+  const bool is_data = type->isMemberDataPointerType();
+  if (member == NULL)
+    return is_data ? -1 : 0;
+  // the path from the member's class, up or down (Clang's CodeGen:
+  // getMemberPointerPathAdjustment)
+  const bool derived_member = value.isMemberPointerToDerivedMember();
+  const CXXRecordDecl *record = cast<CXXRecordDecl>(member->getDeclContext()->getRedeclContext());
+  if (const IndirectFieldDecl *field = dyn_cast<IndirectFieldDecl>(member))
+    record = cast<CXXRecordDecl>(cast<FieldDecl>(*field->chain_begin())->getParent());
+  INT64 offset = 0;
+  for (const CXXRecordDecl *next : value.getMemberPointerPath()) {
+    const CXXRecordDecl *base = derived_member ? next : record;
+    const CXXRecordDecl *derived = derived_member ? record : next;
+    offset += _builder->Context()->getASTRecordLayout(derived).getBaseClassOffset(base).getQuantity();
+    record = next;
+  }
+  if (derived_member)
+    offset = -offset;
+  if (is_data)
+    offset += _builder->Context()->getFieldOffset(member) / 8;
+  return offset;
+}
+
+// __pfn for a virtual function
+INT64
+WhirlDeclBuilder::VirtualMemberPointer(const CXXMethodDecl *method) {
+  ItaniumVTableContext *context =
+    cast<ItaniumVTableContext>(_builder->Context()->getVTableContext());
+  return context->getMethodVTableIndex(GlobalDecl(cast<CXXMethodDecl>(method->getCanonicalDecl()))) *
+         MTYPE_byte_size(Pointer_Mtype) + 1;
+}
+
 INITV_IDX
 WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat) {
   if (const auto *atomic = type->getAs<AtomicType>()) {
@@ -655,52 +692,24 @@ WhirlDeclBuilder::ConvertAPValue(QualType type, const APValue *value, INT repeat
     }
   case APValue::ValueKind::MemberPointer:
     {
-      const MemberPointerType *mpt_type = type->getAs<MemberPointerType>();
-      Is_True(mpt_type != NULL, ("bad type"));
-      INT64 ofst = 0;
-      if (value->isMemberPointerToDerivedMember()) {
-        const CXXRecordDecl *from_decl = value->getMemberPointerPath().front();
-        const CXXRecordDecl *to_decl = value->getMemberPointerPath().back();
-        Is_True(FALSE, ("TODO: debug me"));
-        ofst = ComputeOffsetHind(_builder->Context(), from_decl, to_decl);
-      }
-      Is_True(ofst >= 0, ("bad offset"));
-      if (mpt_type->isMemberDataPointer()) {
-        if (value->getMemberPointerDecl()) {
-          Is_True(isa<FieldDecl>(value->getMemberPointerDecl()),
-                  ("not field decl for data pointer"));
-          const FieldDecl *fld = cast<FieldDecl>(value->getMemberPointerDecl());
-          const ASTRecordLayout &layout = _builder->Context()->getASTRecordLayout(fld->getParent());
-          ofst += layout.getFieldOffset(fld->getFieldIndex());
-        }
-        ofst = ofst ? ofst / MTYPE_byte_size(Pointer_Mtype) : 0;
-        inv = New_INITV();
-        INITV_Init_Integer(inv, MTYPE_I8, ofst, repeat);
-      }
+      const TYPE_ID mtype = MTYPE_byte_size(Pointer_Mtype) == 8 ? MTYPE_I8 : MTYPE_I4;
+      const INT64 ofst = MemberPointerOffset(*value, type);
+      inv = New_INITV();
+      if (type->isMemberDataPointerType())
+        INITV_Init_Integer(inv, mtype, ofst, repeat);
       else {
-        Is_True(isa<CXXMethodDecl>(value->getMemberPointerDecl()),
-                ("not method decl for  pointer"));
-        inv = New_INITV();
         INITV_Init_Block(inv, INITV_Next_Idx(), repeat);
         INITV_IDX fptr_inv = New_INITV();
-        const CXXMethodDecl *mtd = cast<CXXMethodDecl>(value->getMemberPointerDecl());
-        GlobalDecl gd = isa<CXXDestructorDecl>(mtd)
-                          ? GlobalDecl(cast<CXXDestructorDecl>(mtd), CXXDtorType::Dtor_Complete)
-                          : GlobalDecl(mtd);
-        if (mtd->isVirtual()) {
-          ItaniumVTableContext *ctx;
-          ctx = cast<ItaniumVTableContext>(_builder->Context()->getVTableContext());
-          UINT64 vofst = ctx->getMethodVTableIndex(gd);
-          vofst *= MTYPE_byte_size(Pointer_Mtype);
-          INITV_Init_Integer(fptr_inv, MTYPE_I8, vofst + 1);
-        }
+        const CXXMethodDecl *mtd = cast_or_null<CXXMethodDecl>(value->getMemberPointerDecl());
+        if (mtd == NULL || mtd->isVirtual())
+          INITV_Init_Integer(fptr_inv, mtype, mtd ? VirtualMemberPointer(mtd) : 0);
         else {
-          ST_IDX st = _builder->Get_func_st(gd);
+          ST_IDX st = _builder->Get_func_st(GlobalDecl(mtd));
           Is_True(st != ST_IDX_ZERO, ("bad st"));
           INITV_Init_Symoff(fptr_inv, ST_ptr(st), 0);
         }
         INITV_IDX adj_inv = New_INITV();
-        INITV_Init_Integer(adj_inv, MTYPE_I8, ofst);
+        INITV_Init_Integer(adj_inv, mtype, ofst);
         Set_INITV_next(fptr_inv, adj_inv);
       }
       break;
@@ -1090,16 +1099,16 @@ INITV_IDX
 WhirlDeclBuilder::ConvertVTableComponent(const VTableLayout &layout, unsigned idx, unsigned &thunk_idx) {
   VTableComponent component = layout.vtable_components()[idx];
   INITV_IDX inv = New_INITV();
+  const TYPE_ID mtype = MTYPE_byte_size(Pointer_Mtype) == 8 ? MTYPE_I8 : MTYPE_I4;
   switch(component.getKind()) {
     case VTableComponent::CK_VCallOffset:
-      INITV_Init_Integer(inv, MTYPE_I8, component.getVCallOffset().getQuantity());
+      INITV_Init_Integer(inv, mtype, component.getVCallOffset().getQuantity());
       break;
     case VTableComponent::CK_VBaseOffset:
-      INITV_Init_Integer(inv, MTYPE_I8, component.getVBaseOffset().getQuantity());
+      INITV_Init_Integer(inv, mtype, component.getVBaseOffset().getQuantity());
       break;
     case VTableComponent::CK_OffsetToTop: {
-      // FIXME: type is not fit for system
-      INITV_Init_Integer(inv, MTYPE_I8, component.getOffsetToTop().getQuantity());
+      INITV_Init_Integer(inv, mtype, component.getOffsetToTop().getQuantity());
       break;
     }
     case VTableComponent::CK_RTTI: {
@@ -1112,7 +1121,7 @@ WhirlDeclBuilder::ConvertVTableComponent(const VTableLayout &layout, unsigned id
           INITV_Init_Symoff(inv, &St_Table[st_idx], 0);
         }
         else {
-          INITV_Init_Integer(inv, MTYPE_I8, 0);
+          INITV_Init_Integer(inv, mtype, 0);
         }
       }
       break;
@@ -1145,7 +1154,7 @@ WhirlDeclBuilder::ConvertVTableComponent(const VTableLayout &layout, unsigned id
       break;
     }
     case VTableComponent::CK_UnusedFunctionPointer:
-      INITV_Init_Integer(inv, MTYPE_I8, 0);
+      INITV_Init_Integer(inv, mtype, 0);
       break;
     default: {
       Is_True(false, ("not supported vtable component kind : %d.", component.getKind()));
@@ -1922,6 +1931,23 @@ WhirlDeclBuilder::ConvertVar(const VarDecl *decl) {
   // return prematurely if decl has no init to avoid redeclarations
   const VarDecl *initializer_decl = decl;
   const Expr *initializer = decl->getAnyInitializer(initializer_decl);
+  bool unused = false;
+  if (_builder->Lang_CPP() && decl->hasGlobalStorage() &&
+      (decl->isThisDeclarationADefinition() == VarDecl::Definition) &&
+      !decl->getType()->isDependentType() &&
+      WhirlExprBuilder::HasNullDataMember(_builder->Context(), decl->getType()) &&
+      !ContainsPolymorphicObject(_builder->Context(), decl->getType()) &&
+      (!initializer || !decl->evaluateValue() ||
+       !IsStaticInitialized(initializer, unused))) {
+    // Zero-initialized (before a constructor, if any, runs), but not with
+    // zero bits: a null pointer to a data member is -1.
+    New_INITO(st, WhirlExprBuilder::NullValueInitv(_builder->Context(), decl->getType()));
+    Set_ST_is_initialized(st);
+    _builder->SetNullInitialized(st_idx);
+    if (ST_sclass(st) == SCLASS_UGLOBAL || ST_sclass(st) == SCLASS_COMMON ||
+        ST_sclass(st) == SCLASS_EXTERN)
+      Set_ST_sclass(st, SCLASS_DGLOBAL);
+  }
   if (!initializer || isa<CXXNullPtrLiteralExpr>(initializer))
     return;
 

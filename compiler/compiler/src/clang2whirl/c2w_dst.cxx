@@ -28,6 +28,8 @@
 
 */
 
+#include <stdlib.h>
+#include <unistd.h>
 #include "c2w_dst.h"
 #include "c2w_builder.h"
 #include "c2w_tracer.h"
@@ -228,11 +230,10 @@ WhirlDstBuilder::GetSrcPos(void) {
 DST_INFO_IDX
 WhirlDstBuilder::CreateDstForCompileUnit() {
   TRACE_FUNC();
-  SourceManager &SM = _builder->Context()->getSourceManager();
-  std::string dir;
-  std::string file;
-  const FileEntry *fe = SM.getFileEntryForID(SM.getMainFileID());
-  GetFileInfo(fe, file, dir, NULL, NULL);
+  std::string file = _builder->SourceFileName();
+  char *cwd = getcwd(NULL, 0);
+  std::string dir = cwd ? cwd : "";
+  free(cwd);
   return DST_mk_compile_unit(const_cast<char *>(file.c_str()),
                              const_cast<char *>(dir.c_str()),
                              const_cast<char *>(GetProducer()),

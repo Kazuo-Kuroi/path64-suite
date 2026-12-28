@@ -694,14 +694,10 @@ extern const REGISTER_SET REGISTER_SET_EMPTY_SET;
 #endif
 
 
-/* We'll want to make our tables readonly for our clients, but we need
- * to be able to write them:
+/* Path64: only register.cxx writes the tables below. They must not be
+ * declared const elsewhere: a compiler may then keep what it read from them
+ * across a call that changes them.
  */
-#ifdef INCLUDING_IN_REGISTER
-#define REGISTER_CLIENT_CONST
-#else
-#define REGISTER_CLIENT_CONST const
-#endif
 
 
 /* Constants
@@ -740,12 +736,12 @@ typedef struct {
 } REGISTER_CLASS_INFO;
 
 
-extern REGISTER_CLIENT_CONST ISA_REGISTER_CLASS
+extern ISA_REGISTER_CLASS
 REGISTER_CLASS_vec[ISA_REGISTER_CLASS_MAX + 1];
 
 /* Cached information about each ISA_REGISTER_CLASS:
  */
-extern REGISTER_CLIENT_CONST REGISTER_CLASS_INFO
+extern REGISTER_CLASS_INFO
 REGISTER_CLASS_info[ISA_REGISTER_CLASS_MAX + 1];
 
 /* Accessing cached information about a ISA_REGISTER_CLASS
@@ -815,7 +811,7 @@ typedef struct {
 
 /* Cached information about each ISA_REGISTER_SUBCLASS:
  */
-extern REGISTER_CLIENT_CONST REGISTER_SUBCLASS_INFO
+extern REGISTER_SUBCLASS_INFO
 REGISTER_SUBCLASS_info[ISA_REGISTER_SUBCLASS_MAX + 1];
 
 /* Accessing cached information about a ISA_REGISTER_SUBCLASS
