@@ -145,8 +145,9 @@ initialize_vtbl_ptrs (tree addr)
    zero-initialization does not simply mean filling the storage with
    zero bytes.  */
 
-tree
-build_zero_init (tree type, tree nelts, bool static_storage_p)
+static tree
+build_zero_init_1 (tree type, tree nelts, bool static_storage_p,
+		   tree field_size)
 {
   tree init = NULL_TREE;
 
@@ -192,15 +193,29 @@ build_zero_init (tree type, tree nelts, bool static_storage_p)
 	  if (TREE_CODE (field) != FIELD_DECL)
 	    continue;
 
+	  /* Path64: TYPE is a base class of FIELD_SIZE bits, without its
+	     virtual bases; these are bases of the complete object.  */
+	  if (field_size
+	      && TREE_CODE (bit_position (field)) == INTEGER_CST
+	      && !tree_int_cst_lt (bit_position (field), field_size))
+	    continue;
+
 	  /* Note that for class types there will be FIELD_DECLs
 	     corresponding to base classes as well.  Thus, iterating
 	     over TYPE_FIELDs will result in correct initialization of
 	     all of the subobjects.  */
-	  if (static_storage_p && !zero_init_p (TREE_TYPE (field)))
+	  /* Path64: GCC 4.2 left these fields out for automatic objects,
+	     and null pointers to data members (-1) became 0.  Fields that
+	     are left out here are cleared.  */
+	  if (!zero_init_p (TREE_TYPE (field)))
 	    {
-	      tree value = build_zero_init (TREE_TYPE (field),
-					    /*nelts=*/NULL_TREE,
-					    static_storage_p);
+	      tree value
+		= build_zero_init_1 (TREE_TYPE (field), /*nelts=*/NULL_TREE,
+				     static_storage_p,
+				     DECL_FIELD_IS_BASE (field)
+				     && TREE_CODE (DECL_SIZE (field))
+					== INTEGER_CST
+				     ? DECL_SIZE (field) : NULL_TREE);
 	      CONSTRUCTOR_APPEND_ELT(v, field, value);
 	    }
 
@@ -267,6 +282,91 @@ build_zero_init (tree type, tree nelts, bool static_storage_p)
     }
 
   return init;
+}
+
+/* The same for a complete object.  */
+
+tree
+build_zero_init (tree type, tree nelts, bool static_storage_p)
+{
+  return build_zero_init_1 (type, nelts, static_storage_p, NULL_TREE);
+}
+
+/* Path64: C++03 value-initialization, which GCC 4.2 did not have.  T(), m()
+   in a constructor and new T() clear an object of a class without a
+   user-declared constructor before its implicit constructor runs.  Returns
+   the zero value if TYPE, a class or an array of classes, is such a type,
+   else NULL_TREE.  */
+
+tree
+build_value_init_zero (tree type)
+{
+  tree class = strip_array_types (type);
+  tree fns;
+
+  if (!CLASS_TYPE_P (class) || is_empty_class (class))
+    return NULL_TREE;
+  if (CLASSTYPE_METHOD_VEC (class))
+    for (fns = CLASSTYPE_CONSTRUCTORS (class); fns; fns = OVL_NEXT (fns))
+      if (!DECL_ARTIFICIAL (OVL_CURRENT (fns)))
+	return NULL_TREE;
+  if (zero_init_p (class))
+    return build_constructor (type, NULL);
+  return build_zero_init (type, NULL_TREE, /*static_storage_p=*/false);
+}
+
+/* EXP, a base class of SIZE bits without its virtual bases, was cleared.
+   Set its null pointers to data members, which are -1.  */
+
+static void
+emit_null_data_members (tree exp, tree size)
+{
+  tree field;
+
+  for (field = TYPE_FIELDS (TREE_TYPE (exp)); field;
+       field = TREE_CHAIN (field))
+    if (TREE_CODE (field) == FIELD_DECL
+	&& !zero_init_p (TREE_TYPE (field))
+	&& tree_int_cst_lt (bit_position (field), size))
+      {
+	tree type = TREE_TYPE (field);
+	tree ref = build3 (COMPONENT_REF, type, exp, field, NULL_TREE);
+
+	if (DECL_FIELD_IS_BASE (field))
+	  emit_null_data_members (ref, DECL_SIZE (field));
+	else
+	  finish_expr_stmt (build2 (INIT_EXPR, type, ref,
+				    build_zero_init (type, NULL_TREE,
+						     /*static_storage_p=*/
+						     false)));
+      }
+}
+
+/* Emit the store of that value to EXP, if any.  A base class is cleared
+   without its virtual bases and tail padding, where other parts of the
+   object may be.  */
+
+static void
+emit_value_init_zero (tree exp, bool base_p)
+{
+  tree type = TREE_TYPE (exp);
+  tree zero = build_value_init_zero (type);
+
+  if (!zero)
+    return;
+  if (base_p && CLASSTYPE_AS_BASE (type) != type)
+    {
+      tree base = CLASSTYPE_AS_BASE (type);
+      tree ref = build1 (INDIRECT_REF, base,
+			 build1 (NOP_EXPR, build_pointer_type (base),
+				 build_unary_op (ADDR_EXPR, exp, 0)));
+      finish_expr_stmt (build2 (INIT_EXPR, base, ref,
+				build_constructor (base, NULL)));
+      if (!zero_init_p (type))
+	emit_null_data_members (exp, TYPE_SIZE (base));
+      return;
+    }
+  finish_expr_stmt (build2 (INIT_EXPR, type, exp, zero));
 }
 
 /* Build an expression for the default-initialization of an object of
@@ -369,7 +469,11 @@ perform_member_init (tree member, tree init)
 					    /* from_array=*/1));
 	}
       else
-	finish_expr_stmt (build_aggr_init (decl, init, 0));
+	{
+	  if (explicit && init == NULL_TREE)
+	    emit_value_init_zero (decl, false);
+	  finish_expr_stmt (build_aggr_init (decl, init, 0));
+	}
     }
   else
     {
@@ -692,11 +796,6 @@ emit_mem_initializers (tree mem_inits)
 		 "copy constructor",
 		 current_function_decl, BINFO_TYPE (subobject));
 
-      /* If an explicit -- but empty -- initializer list was present,
-	 treat it just like default initialization at this point.  */
-      if (arguments == void_type_node)
-	arguments = NULL_TREE;
-
       /* Initialize the base.  */
       if (BINFO_VIRTUAL_P (subobject))
 	construct_virtual_base (subobject, arguments);
@@ -706,6 +805,13 @@ emit_mem_initializers (tree mem_inits)
 
 	  base_addr = build_base_path (PLUS_EXPR, current_class_ptr,
 				       subobject, 1);
+	  if (arguments == void_type_node)
+	    {
+	      /* An explicit but empty initializer list was present.  */
+	      emit_value_init_zero (build_indirect_ref (base_addr, NULL),
+				    true);
+	      arguments = NULL_TREE;
+	    }
 	  expand_aggr_init_1 (subobject, NULL_TREE,
 			      build_indirect_ref (base_addr, NULL),
 			      arguments,
@@ -876,6 +982,12 @@ construct_virtual_base (tree vbase, tree arguments)
      we already know where it is.  */
   exp = convert_to_base_statically (current_class_ref, vbase);
 
+  if (arguments == void_type_node)
+    {
+      /* An explicit but empty initializer list was present.  */
+      emit_value_init_zero (exp, true);
+      arguments = NULL_TREE;
+    }
   expand_aggr_init_1 (vbase, current_class_ref, exp, arguments,
 		      LOOKUP_COMPLAIN);
   finish_then_clause (inner_if_stmt);
@@ -1919,8 +2031,16 @@ build_new_1 (tree placement, tree type, tree nelts, tree init,
 	}
       else
 	{
+	  tree zero = NULL_TREE;
+
 	  if (init == void_zero_node)
-	    init = build_default_init (full_type, nelts);
+	    {
+	      init = build_default_init (full_type, nelts);
+	      if (!init)
+		zero = build_value_init_zero (type);
+	      if (zero)
+		zero = build2 (INIT_EXPR, type, init_expr, zero);
+	    }
 
 	  if (TYPE_NEEDS_CONSTRUCTING (type))
 	    {
@@ -1929,6 +2049,10 @@ build_new_1 (tree placement, tree type, tree nelts, tree init,
 						     init, elt_type,
 						     LOOKUP_NORMAL);
 	      stable = stabilize_init (init_expr, &init_preeval_expr);
+	      if (zero && init_expr != error_mark_node)
+		init_expr = build2 (COMPOUND_EXPR, TREE_TYPE (init_expr),
+				    build1 (CONVERT_EXPR, void_type_node, zero),
+				    init_expr);
 	    }
 	  else
 	    {
@@ -2598,9 +2722,11 @@ build_vec_init (tree base, tree maxindex, tree init,
 	  if (init != 0)
 	    sorry
 	      ("cannot initialize multi-dimensional array with initializer");
+	  /* Path64: GCC 4.2 passed false, so new int[2][3]() cleared
+	     nothing.  */
 	  elt_init = build_vec_init (build1 (INDIRECT_REF, type, base),
 				     0, 0,
-				     /*explicit_default_init_p=*/false,
+				     explicit_default_init_p,
 				     0);
 	}
       else if (!TYPE_NEEDS_CONSTRUCTING (type))
@@ -2609,7 +2735,11 @@ build_vec_init (tree base, tree maxindex, tree init,
 		     build_zero_init (type, size_one_node,
 				      /*static_storage_p=*/false)));
       else
-	elt_init = build_aggr_init (to, init, 0);
+	{
+	  if (explicit_default_init_p && !init)
+	    emit_value_init_zero (to, false);
+	  elt_init = build_aggr_init (to, init, 0);
+	}
 
       current_stmt_tree ()->stmts_are_full_exprs_p = 1;
       finish_expr_stmt (elt_init);

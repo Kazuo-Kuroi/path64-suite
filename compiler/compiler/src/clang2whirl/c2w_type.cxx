@@ -514,7 +514,9 @@ TY_IDX
 WhirlTypeBuilder::ConvertMemberPointerType(const MemberPointerType *type) {
   TRACE_FUNC();
   if (type->isMemberDataPointer()) {
-    return Make_Pointer_Type(MTYPE_To_TY(MTYPE_U8));
+    // Path64: ptrdiff_t, an offset.  With a pointer type, alias analysis took
+    // it for the base of the address in d.*p, which then was not in d.
+    return MTYPE_To_TY(MTYPE_byte_size(Pointer_Mtype) == 8 ? MTYPE_I8 : MTYPE_I4);
   }
 
   Is_True(type->isMemberFunctionPointer(), ("invalid other type"));

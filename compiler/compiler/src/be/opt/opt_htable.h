@@ -1410,6 +1410,7 @@ private:
 
   // The following Canon_xxx functions are used to create canonicalized
   // expressions.
+  BOOL        Subtract_from_constant(WN *wn, CANON_CR *ccr, CODEREP *tree);
   BOOL        Canon_add_sub(WN   *wn,     // enter canonicalized add exp
                         OPT_STAB *opt_stab,
                         STMTREP  *stmt,
@@ -2138,13 +2139,14 @@ private:
   INT64	    _scale;            	    // the additive integer part
   BOOL      _wraps;                 // _scale was added in unsigned 32-bit
                                     // arithmetic, which wraps around
+  BOOL      _regrouped;             // _wraps only because of Set_regrouped
 
   // private constructor so it cannot be used
   CANON_CR(const CANON_CR&);
   CANON_CR& operator = (const CANON_CR&);
 
 public:
-  CANON_CR(void) : _wraps(FALSE)    {}
+  CANON_CR(void) : _wraps(FALSE), _regrouped(FALSE) {}
   ~CANON_CR(void)                   {}
 
   CODEREP  *Convert2cr(WN *wn,
@@ -2159,10 +2161,43 @@ public:
   INT64     Scale(void) const       { return _scale; }
   void      Set_scale(INT64 s)      { _scale = s; }
   BOOL      Wraps(void) const       { return _wraps; }
-  void      Set_wraps(BOOL w)       { _wraps = w; }
+  void      Set_wraps(BOOL w)       { _wraps = w; _regrouped = FALSE; }
+  // for a sum or product of *this and KID1
+  void      Join_wraps(const CANON_CR &kid1, MTYPE rtype)
+  { const BOOL regrouped = (_regrouped || !_wraps) &&
+			   (kid1._regrouped || !kid1._wraps) && rtype == MTYPE_I4;
+    _wraps = _wraps || kid1._wraps || rtype == MTYPE_U4;
+    _regrouped = _wraps && regrouped; }
+
+  // Path64: call this after a new _tree was made from operands whose
+  // constants went to _scale.  A signed 32-bit _tree can wrap around then
+  // even if the original expression does not: -2 - x is (-x) + -2, and -x
+  // wraps for the smallest int.  So the sum is only right modulo 2**32, and
+  // the new _tree is an unsigned one.
+  MTYPE     Regrouped_type(MTYPE rtype) const
+  { return _scale != 0 && rtype == MTYPE_I4 ? MTYPE_U4 : rtype; }
+  void      Set_regrouped(MTYPE rtype)
+  { if (_scale != 0 && MTYPE_is_integral(rtype) && MTYPE_byte_size(rtype) == 4 && !_wraps) {
+      _wraps = TRUE;
+      _regrouped = rtype == MTYPE_I4;
+    } }
+
+  // Path64: put the constant back into the tree if VALUE, the constant of the
+  // signed 32-bit sum or product WN, overflows.  Its lower half may even be 0,
+  // and nothing would show then that the rest of the sum wrapped around.
+  // Before the main optimizer signed sums are not regrouped at all (EXACT):
+  // the regrouped sum may be stored in a variable, and it would not be known
+  // any more that its parts can be widened when that is propagated.
+  void      Keep_constant(WN *wn, CODEMAP *htable, INT64 value, BOOL exact = FALSE);
 
   // Must be called before *this becomes an operand of a 64-bit operation.
   void      Materialize_wrap(CODEMAP *htable);
+
+  // Path64: a regrouped sum can be widened by widening its parts, none of
+  // which wraps around: (I8)(-2 - x) is -(I8)x - 2.  This keeps the constant
+  // out of the tree, e.g. for an address.  Returns FALSE if that is not
+  // possible or needs too many conversions.
+  BOOL      Widen_parts(OPCODE cvt, CODEMAP *htable);
 
   void      Print(FILE *fp = stderr) const;
 };

@@ -2890,7 +2890,11 @@ DST_Create_Subprogram (ST *func_st, gs_t fndecl)
     // For function declarations like
     //    foo (i) int i; { ... }
     // isprotyped will be false but, we still want to generate DST info.
-    if (fndecl) {
+    // Path64: a thunk has the parameters of its target here, but its own ones
+    // are unnamed copies (WGEN_Start_Function), so these have no location.
+    if (fndecl &&
+        !(gs_decl_thunk_p(fndecl) &&
+          gs_tree_code(gs_cp_decl_context(fndecl)) != GS_NAMESPACE_DECL)) {
 #endif /* KEY */
        gs_t parms = gs_decl_arguments(fndecl);
        if(!parms) {

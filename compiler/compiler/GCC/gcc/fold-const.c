@@ -94,6 +94,7 @@ static void encode (HOST_WIDE_INT *, unsigned HOST_WIDE_INT, HOST_WIDE_INT);
 static void decode (HOST_WIDE_INT *, unsigned HOST_WIDE_INT *, HOST_WIDE_INT *);
 static bool negate_mathfn_p (enum built_in_function);
 static bool negate_expr_p (tree);
+static bool negate_operand_p (tree);
 static tree negate_expr (tree);
 static tree split_tree (tree, enum tree_code, tree *, tree *, tree *, int);
 static tree associate_trees (tree, tree, enum tree_code, tree);
@@ -1092,12 +1093,12 @@ negate_expr_p (tree t)
       if (FLOAT_TYPE_P (type) && !flag_unsafe_math_optimizations)
 	return false;
       /* -(A + B) -> (-B) - A.  */
-      if (negate_expr_p (TREE_OPERAND (t, 1))
+      if (negate_operand_p (TREE_OPERAND (t, 1))
 	  && reorder_operands_p (TREE_OPERAND (t, 0),
 				 TREE_OPERAND (t, 1)))
 	return true;
       /* -(A + B) -> (-A) - B.  */
-      return negate_expr_p (TREE_OPERAND (t, 0));
+      return negate_operand_p (TREE_OPERAND (t, 0));
 
     case MINUS_EXPR:
       /* We can't turn -(A-B) into B-A when we honor signed zeros.  */
@@ -1130,8 +1131,8 @@ negate_expr_p (tree t)
       if (INTEGRAL_TYPE_P (TREE_TYPE (t))
 	  && !TYPE_OVERFLOW_UNDEFINED (TREE_TYPE (t)))
         break;
-      return negate_expr_p (TREE_OPERAND (t, 1))
-             || negate_expr_p (TREE_OPERAND (t, 0));
+      return negate_operand_p (TREE_OPERAND (t, 1))
+             || negate_operand_p (TREE_OPERAND (t, 0));
 
     case NOP_EXPR:
       /* Negate -((double)float) as (double)(-float).  */
@@ -1165,6 +1166,25 @@ negate_expr_p (tree t)
       break;
     }
   return false;
+}
+
+/* Path64: like negate_expr_p, for an operand T of an expression which is
+   negated or divided.  That -T can be computed easily is not enough if
+   overflow is undefined: B - A overflows for A - B == INT_MIN, although
+   -((A - B) / C) does not.  */
+
+static bool
+negate_operand_p (tree t)
+{
+  if (t != 0 && INTEGRAL_TYPE_P (TREE_TYPE (t))
+      && !TYPE_OVERFLOW_WRAPS (TREE_TYPE (t)))
+    {
+      tree op = t;
+      STRIP_SIGN_NOPS (op);
+      if (TREE_CODE (op) != INTEGER_CST && TREE_CODE (op) != NEGATE_EXPR)
+	return false;
+    }
+  return negate_expr_p (t);
 }
 
 /* Given T, an expression, return a folded tree for -T or NULL_TREE, if no
@@ -1221,7 +1241,7 @@ fold_negate_expr (tree t)
       if (! FLOAT_TYPE_P (type) || flag_unsafe_math_optimizations)
 	{
 	  /* -(A + B) -> (-B) - A.  */
-	  if (negate_expr_p (TREE_OPERAND (t, 1))
+	  if (negate_operand_p (TREE_OPERAND (t, 1))
 	      && reorder_operands_p (TREE_OPERAND (t, 0),
 				     TREE_OPERAND (t, 1)))
 	    {
@@ -1231,7 +1251,7 @@ fold_negate_expr (tree t)
 	    }
 
 	  /* -(A + B) -> (-A) - B.  */
-	  if (negate_expr_p (TREE_OPERAND (t, 0)))
+	  if (negate_operand_p (TREE_OPERAND (t, 0)))
 	    {
 	      tem = negate_expr (TREE_OPERAND (t, 0));
 	      return fold_build2 (MINUS_EXPR, type,
@@ -1283,7 +1303,7 @@ fold_negate_expr (tree t)
 	  const char * const warnmsg = G_("assuming signed overflow does not "
 					  "occur when negating a division");
           tem = TREE_OPERAND (t, 1);
-          if (negate_expr_p (tem))
+          if (negate_operand_p (tem))
 	    {
 	      if (INTEGRAL_TYPE_P (type)
 		  && (TREE_CODE (tem) != INTEGER_CST
@@ -1293,7 +1313,7 @@ fold_negate_expr (tree t)
 				  TREE_OPERAND (t, 0), negate_expr (tem));
 	    }
           tem = TREE_OPERAND (t, 0);
-          if (negate_expr_p (tem))
+          if (negate_operand_p (tem))
 	    {
 	      if (INTEGRAL_TYPE_P (type)
 		  && (TREE_CODE (tem) != INTEGER_CST
@@ -1469,6 +1489,33 @@ split_tree (tree in, enum tree_code code, tree *conp, tree *litp,
     }
 
   return var;
+}
+
+/* Path64: return the variable part of IN, a sum of a variable and a literal,
+   and invert *NEGATED if it is subtracted.  Unlike split_tree, this does not
+   negate it: for A - B == INT_MIN, B - A overflows.  */
+
+static tree
+subtracted_operand (tree in, bool *negated)
+{
+  STRIP_SIGN_NOPS (in);
+  if (TREE_CODE (in) == PLUS_EXPR || TREE_CODE (in) == MINUS_EXPR)
+    {
+      if (TREE_CODE (TREE_OPERAND (in, 0)) == INTEGER_CST)
+	{
+	  if (TREE_CODE (in) == MINUS_EXPR)
+	    *negated = !*negated;
+	  in = TREE_OPERAND (in, 1);
+	}
+      else if (TREE_CODE (TREE_OPERAND (in, 1)) == INTEGER_CST)
+	in = TREE_OPERAND (in, 0);
+    }
+  if (TREE_CODE (in) == NEGATE_EXPR)
+    {
+      *negated = !*negated;
+      in = TREE_OPERAND (in, 0);
+    }
+  return in;
 }
 
 /* Re-associate trees split by the above function.  T1 and T2 are either
@@ -5724,6 +5771,12 @@ extract_muldiv_1 (tree t, tree c, enum tree_code code, tree wide_type,
       break;
 
     case PLUS_EXPR:  case MINUS_EXPR:
+      /* Path64: op0 * c may overflow when (op0 + op1) * c does not.  */
+      if (code == MULT_EXPR && INTEGRAL_TYPE_P (ctype)
+	  && !TYPE_OVERFLOW_WRAPS (ctype)
+	  && !(TREE_CODE (ctype) == INTEGER_TYPE && TYPE_IS_SIZETYPE (ctype)))
+	break;
+
       /* See if we can eliminate the operation on both sides.  If we can, we
 	 can return a new PLUS or MINUS.  If we can't, the only remaining
 	 cases where we can do anything are if the second operand is a
@@ -8668,13 +8721,16 @@ fold_binary (enum tree_code code, tree type, tree op0, tree op1)
 
 	  /* Reassociate (plus (plus (mult) (foo)) (mult)) as
 	     (plus (plus (mult) (mult)) (foo)) so that we can
-	     take advantage of the factoring cases below.  */
-	  if (((TREE_CODE (arg0) == PLUS_EXPR
+	     take advantage of the factoring cases below.
+	     Path64: not if (mult) + (mult) may overflow.  */
+	  if ((!INTEGRAL_TYPE_P (type) || TYPE_OVERFLOW_WRAPS (type)
+	       || (TREE_CODE (type) == INTEGER_TYPE && TYPE_IS_SIZETYPE (type)))
+	      && (((TREE_CODE (arg0) == PLUS_EXPR
 		|| TREE_CODE (arg0) == MINUS_EXPR)
 	       && TREE_CODE (arg1) == MULT_EXPR)
 	      || ((TREE_CODE (arg1) == PLUS_EXPR
 		   || TREE_CODE (arg1) == MINUS_EXPR)
-		  && TREE_CODE (arg0) == MULT_EXPR))
+		  && TREE_CODE (arg0) == MULT_EXPR)))
 	    {
 	      tree parg0, parg1, parg, marg;
 	      enum tree_code pcode;
@@ -8894,9 +8950,51 @@ fold_binary (enum tree_code code, tree type, tree op0, tree op1)
 	      if (TREE_CODE (tmp1) == NEGATE_EXPR)
 	        tmp1 = TREE_OPERAND (tmp1, 0);
 	      /* The only case we can still associate with two variables
-		 is if they are the same, modulo negation.  */
-	      if (!operand_equal_p (tmp0, tmp1, 0))
+		 is if they are the same, and cancel each other (Path64: in
+		 (x - 1) + x, x + x may overflow).  */
+	      if (((code == PLUS_EXPR || code == MINUS_EXPR)
+		   && (TREE_CODE (var0) == NEGATE_EXPR)
+		      == (TREE_CODE (var1) == NEGATE_EXPR))
+		  || !operand_equal_p (tmp0, tmp1, 0))
 	        ok = false;
+	    }
+
+	  /* Path64: nor if the sum of the literals overflows.  (Products and
+	     bit operations come here, too.)  */
+	  if (ok && (code == PLUS_EXPR || code == MINUS_EXPR)
+	      && INTEGRAL_TYPE_P (type)
+	      && !(TYPE_UNSIGNED (type) || flag_wrapv)
+	      && TYPE_PRECISION (type) < HOST_BITS_PER_WIDE_INT)
+	    {
+	      HOST_WIDE_INT sum = 0, limit;
+	      if (lit0 && TREE_CODE (lit0) == INTEGER_CST)
+		sum += TREE_INT_CST_LOW (lit0);
+	      if (lit1 && TREE_CODE (lit1) == INTEGER_CST)
+		sum += TREE_INT_CST_LOW (lit1);
+	      if (minus_lit0 && TREE_CODE (minus_lit0) == INTEGER_CST)
+		sum -= TREE_INT_CST_LOW (minus_lit0);
+	      if (minus_lit1 && TREE_CODE (minus_lit1) == INTEGER_CST)
+		sum -= TREE_INT_CST_LOW (minus_lit1);
+	      limit = (HOST_WIDE_INT) 1 << (TYPE_PRECISION (type) - 1);
+	      if (sum < -limit || sum >= limit)
+		ok = false;
+	      /* C1 - X + C2 is C - X and not -X + C: -X may overflow.  */
+	      else if (!con0 && !con1 && (var0 != 0) != (var1 != 0)
+		       && (lit0 != 0) + (lit1 != 0) + (minus_lit0 != 0)
+			  + (minus_lit1 != 0) >= 2)
+		{
+		  bool negated = var1 && code == MINUS_EXPR;
+		  tree var = subtracted_operand (var0 ? arg0 : arg1, &negated);
+		  if (negated)
+		    return fold_build2 (MINUS_EXPR, type,
+					build_int_cst_type (type, sum),
+					fold_convert (type, var));
+		  /* X - 1 - INT_MAX is X + INT_MIN and not X - INT_MIN.  */
+		  if (sum == -limit)
+		    return fold_build2 (PLUS_EXPR, type,
+					fold_convert (type, var),
+					build_int_cst_type (type, sum));
+		}
 	    }
 
 	  /* Only do something if we found more than two objects.  Otherwise,
@@ -9131,11 +9229,11 @@ fold_binary (enum tree_code code, tree type, tree op0, tree op1)
       }
       else {
 #endif
-      if (TREE_CODE (arg0) == NEGATE_EXPR && negate_expr_p (arg1))
+      if (TREE_CODE (arg0) == NEGATE_EXPR && negate_operand_p (arg1))
 	return fold_build2 (MULT_EXPR, type,
 			    fold_convert (type, TREE_OPERAND (arg0, 0)),
 			    fold_convert (type, negate_expr (arg1)));
-      if (TREE_CODE (arg1) == NEGATE_EXPR && negate_expr_p (arg0))
+      if (TREE_CODE (arg1) == NEGATE_EXPR && negate_operand_p (arg0))
 	return fold_build2 (MULT_EXPR, type,
 			    fold_convert (type, negate_expr (arg0)),
 			    fold_convert (type, TREE_OPERAND (arg1, 0)));
@@ -10103,7 +10201,7 @@ fold_binary (enum tree_code code, tree type, tree op0, tree op1)
 	 undefined.  */
       if ((!INTEGRAL_TYPE_P (type) || TYPE_OVERFLOW_UNDEFINED (type))
 	  && TREE_CODE (arg0) == NEGATE_EXPR
-	  && negate_expr_p (arg1))
+	  && negate_operand_p (arg1))
 	{
 	  if (INTEGRAL_TYPE_P (type))
 	    fold_overflow_warning (("assuming signed overflow does not occur "
@@ -10115,7 +10213,7 @@ fold_binary (enum tree_code code, tree type, tree op0, tree op1)
 	}
       if ((!INTEGRAL_TYPE_P (type) || TYPE_OVERFLOW_UNDEFINED (type))
 	  && TREE_CODE (arg1) == NEGATE_EXPR
-	  && negate_expr_p (arg0))
+	  && negate_operand_p (arg0))
 	{
 	  if (INTEGRAL_TYPE_P (type))
 	    fold_overflow_warning (("assuming signed overflow does not occur "

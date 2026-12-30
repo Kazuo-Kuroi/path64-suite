@@ -1465,6 +1465,14 @@ static simpnode  simp_not(OPCODE opc, simpnode k0, simpnode k1,
 }
 
 
+/* Path64: signed 32-bit nodes never wrap around, since signed overflow is
+   undefined, and later phases rely on it: they widen the operands instead of
+   the sum, or move a constant across a comparison.  So a new node must not
+   compute anything that may overflow when the original does not.  E.g.
+   z + (c - x) must not become (z - x) + c. */
+#define SIMP_NO_WRAP(ty) ((ty) == MTYPE_I4)
+#define SIMP_FITS_I4(v) ((v) >= INT32_MIN && (v) <= INT32_MAX)
+
 /*------------------------------------------------ 
    Simplifications for unary - :
 
@@ -1498,24 +1506,43 @@ static simpnode  simp_neg(OPCODE opc, simpnode k0, simpnode k1,
 	      (!SIMP_IS_TYPE_FLOATING(ty) || // sign of a zero result
 	       IEEE_Arithmetic >= IEEE_INEXACT)) {
       SHOW_RULE("-(x-y)");
-      r = SIMPNODE_SimpCreateExp2(SIMPNODE_opcode(k0),SIMPNODE_kid1(k0),
+      /* Path64: in the type of the negation: y - x may overflow in I4 if
+	 this is an unsigned negation of an I4 difference */
+      r = SIMPNODE_SimpCreateExp2(SIMP_IS_TYPE_INTEGRAL(ty) ?
+				  OPC_FROM_OPR(OPR_SUB,OPCODE_rtype(opc)) :
+				  SIMPNODE_opcode(k0),SIMPNODE_kid1(k0),
 				  SIMPNODE_kid0(k0));
       SIMP_DELETE(k0);
    } else if (((SIMPNODE_operator(k0) == OPR_MPY) || (SIMPNODE_operator(k0) == OPR_DIV)) &&
-	      SIMP_Is_Constant(SIMPNODE_kid1(k0)) && !SIMP_IS_TYPE_UNSIGNED(ty)) {
+	      SIMP_Is_Constant(SIMPNODE_kid1(k0)) && !SIMP_IS_TYPE_UNSIGNED(ty) &&
+	      /* Path64: -INT_MIN is INT_MIN, and x * -c may overflow if this
+		 is an unsigned negation */
+	      !(SIMP_NO_WRAP(ty) &&
+		(SIMPNODE_operator(k0) == OPR_MPY ? opc != OPC_I4NEG :
+		 SIMP_Is_Int_Constant(SIMPNODE_kid1(k0)) &&
+		 (INT32) SIMP_Int_ConstVal(SIMPNODE_kid1(k0)) == INT32_MIN))) {
       SHOW_RULE(" - x*/c");
       ty = SIMPNODE_rtype(SIMPNODE_kid1(k0));
 #ifdef KEY
       // Bug 1169
       if (SIMP_IS_TYPE_UNSIGNED(ty)) ty = MTYPE_complement(ty);
 #endif
+      // Path64: a 64-bit product may have a 32-bit constant, but -4 has to
+      // be a 64-bit one there
+      if (SIMP_IS_TYPE_INTEGRAL(ty) &&
+	  MTYPE_byte_size(ty) < MTYPE_byte_size(SIMPNODE_rtype(k0)))
+	 ty = SIMPNODE_rtype(k0);
       r = SIMPNODE_SimpCreateExp1(OPC_FROM_OPR(OPR_NEG,ty),SIMPNODE_kid1(k0));
       r = SIMPNODE_SimpCreateExp2(SIMPNODE_opcode(k0),SIMPNODE_kid0(k0),r);
       SIMP_DELETE(k0);
    } else if (SIMPNODE_operator(k0) == OPR_DIV &&
-	      SIMP_Is_Constant(SIMPNODE_kid0(k0)) && !SIMP_IS_TYPE_UNSIGNED(ty)) {
+	      SIMP_Is_Constant(SIMPNODE_kid0(k0)) && !SIMP_IS_TYPE_UNSIGNED(ty) &&
+	      !(SIMP_NO_WRAP(ty) && SIMP_Is_Int_Constant(SIMPNODE_kid0(k0)) &&
+		(INT32) SIMP_Int_ConstVal(SIMPNODE_kid0(k0)) == INT32_MIN)) {
       SHOW_RULE(" - c/x");
       ty = SIMPNODE_rtype(SIMPNODE_kid0(k0));
+      if (SIMP_IS_TYPE_INTEGRAL(ty))	// Path64: see above
+	 ty = SIMPNODE_rtype(k0);
       r = SIMPNODE_SimpCreateExp1(OPC_FROM_OPR(OPR_NEG,ty),SIMPNODE_kid0(k0));
       r = SIMPNODE_SimpCreateExp2(SIMPNODE_opcode(k0),r,SIMPNODE_kid1(k0));
       SIMP_DELETE(k0);
@@ -2067,6 +2094,9 @@ static simpnode  simp_add_sub(OPCODE opc,
       SIMP_DELETE(k1);
       return (r);
    }
+   if (SIMP_NO_WRAP(ty) && k1const && issub && SIMP_Is_Int_Constant(k1) &&
+       SIMP_Int_ConstVal(k1) == INT32_MIN)
+      return (r);
    if (k1const && issub && !SIMP_IS_TYPE_UNSIGNED(ty)) {
       SHOW_RULE("x - c => x + -c");
       r = SIMPNODE_SimpCreateExp2(addop,k0,SIMPNODE_ConstantFold1(negop,k1));
@@ -2098,8 +2128,9 @@ static simpnode  simp_add_sub(OPCODE opc,
             r = SIMPNODE_ConstantFold1(negop,k1);
 	    r = SIMPNODE_SimpCreateExp2(subop,r,SIMPNODE_kid0(k0));
 	    SIMP_DELETE(k0);
-	 } else if (!SIMP_IS_TYPE_FLOATING(ty) ||
-		    IEEE_Arithmetic >= IEEE_INEXACT) { // sign of a zero result
+	 } else if (!SIMP_NO_WRAP(ty) &&
+		    (!SIMP_IS_TYPE_FLOATING(ty) ||
+		     IEEE_Arithmetic >= IEEE_INEXACT)) { // sign of a zero result
 	    SHOW_RULE(" -x - y ");
 	    r = SIMPNODE_SimpCreateExp1(negop,
 			      SIMPNODE_SimpCreateExp2(addop,SIMPNODE_kid0(k0),k1));
@@ -2199,6 +2230,15 @@ static simpnode  simp_add_sub(OPCODE opc,
    
    /* Guard against reassociating when we shouldn't */
    if (!reassoc) num_ops = 0;
+
+   /* Path64: an unsigned sum may wrap around, so it is not the sum of its
+      parts in a signed one */
+   if (SIMP_NO_WRAP(ty) &&
+       (((SIMPNODE_operator(k0)==OPR_ADD || SIMPNODE_operator(k0)==OPR_SUB) &&
+	 SIMPNODE_rtype(k0) != ty) ||
+	((SIMPNODE_operator(k1)==OPR_ADD || SIMPNODE_operator(k1)==OPR_SUB) &&
+	 SIMPNODE_rtype(k1) != ty)))
+      num_ops = 0;
    
    /* check that all types are the same size */
    for (k=0; k < num_ops; k++) {
@@ -2206,6 +2246,29 @@ static simpnode  simp_add_sub(OPCODE opc,
 	 /* disable the rest of the reassociation */
 	 num_ops = 0;
       }
+   }
+
+   if (num_ops != 0 && SIMP_NO_WRAP(ty)) {
+      INT64 sum = 0;
+      INT negated = 0, vars = 0;
+      BOOL other_const = FALSE;
+      for (k=0; k < num_ops; k++) {
+	 if (SIMP_Is_Int_Constant(x[k])) {
+	    INT64 val = (INT32) SIMP_Int_ConstVal(x[k]);
+	    sum += s[k] ? -val : val;
+	 } else {
+	    other_const |= SIMP_Is_Constant(x[k]);
+	    ++vars;
+	    negated += s[k] ? 1 : 0;
+	 }
+      }
+      /* With one variable all constants are added up.  With two, the sum of
+	 the variables is computed first, which is the result only if the
+	 constants cancel. The other cases are checked below. */
+      if (other_const || !SIMP_FITS_I4(sum) ||
+	  (vars == 2 && num_ops > 2 && (sum != 0 || negated == 2)) &&
+	   vars != num_ops)
+	 num_ops = 0;
    }
    
    if (num_ops != 0) {
@@ -2405,6 +2468,12 @@ static simpnode  simp_add_sub(OPCODE opc,
 	       r = NULL;
 	    }
 	    if (i != -1) {
+	       if (SIMP_NO_WRAP(ty) &&
+		   (!SIMP_Is_Int_Constant(dt) || !SIMP_Is_Int_Constant(x[3]) ||
+		    !SIMP_FITS_I4((s[3] ? -(INT64) (INT32) SIMP_Int_ConstVal(x[3])
+					: (INT64) (INT32) SIMP_Int_ConstVal(x[3])) +
+				  (INT32) SIMP_Int_ConstVal(dt))))
+		  return (NULL);
 	       if (s[i]) {
 		  if (s[3]) {
 		     r = SIMPNODE_SimpCreateExp2(addop,x[i],x[3]);
@@ -2452,6 +2521,10 @@ static simpnode  simp_add_sub(OPCODE opc,
 	       r = NULL;
 	    } else {
 	       /* i and j point to two operands */
+	       if (SIMP_NO_WRAP(ty) &&
+		   (!SIMP_Is_Int_Constant(dt) || SIMP_Int_ConstVal(dt) != 0 ||
+		    (s[i] && s[j])))
+		  return (NULL);
 	       if (s[i]) {
 		  if (s[j]) {
 		     r = SIMPNODE_SimpCreateExp2(addop,x[i],x[j]);
@@ -2554,13 +2627,13 @@ static simpnode  simp_times( OPCODE opc,
       SIMP_DELETE(k0);
       SIMP_DELETE(k1);
       return (r);
-   } else if (SIMP_IS_NEG(k0,ty) && !k1const) {
+   } else if (SIMP_IS_NEG(k0,ty) && !k1const && !SIMP_NO_WRAP(ty)) {
       SHOW_RULE(" -x * y ");
       r = SIMPNODE_SimpCreateExp2(opc,SIMPNODE_kid0(k0),k1);
       r = SIMPNODE_SimpCreateExp1(OPC_FROM_OPR(OPR_NEG,ty),r);
       SIMP_DELETE(k0);
       return (r);
-   } else if (SIMP_IS_NEG(k1,ty)) {
+   } else if (SIMP_IS_NEG(k1,ty) && !SIMP_NO_WRAP(ty)) {
       SHOW_RULE(" x * -y ");
       r = SIMPNODE_SimpCreateExp2(opc,k0,SIMPNODE_kid0(k1));
       r = SIMPNODE_SimpCreateExp1(OPC_FROM_OPR(OPR_NEG,ty),r);
@@ -2641,7 +2714,7 @@ static simpnode  simp_times( OPCODE opc,
       
       if ((first_op == OPR_ADD || first_op == OPR_SUB) &&
 	  SIMPNODE_rtype(k0) == ty &&
-	  SIMPNODE_rtype(k1) == ty && 
+	  SIMPNODE_rtype(k1) == ty && !SIMP_NO_WRAP(ty) &&
 	  is_ok_to_reassociate(opc)) {
 	 if (SIMP_Is_Constant(SIMPNODE_kid1(k0))) {
 	    /*
@@ -4324,6 +4397,14 @@ static simpnode cancel_in_relop(OPCODE opc, TYPE_ID ty, simpnode k0, simpnode k1
       }
    }
    
+   /* Path64: a sum computed as unsigned may wrap around, whatever the type
+      of the comparison */
+   if (SIMP_NO_WRAP(ty) && mainopr != OPR_EQ && mainopr != OPR_NE &&
+       (SIMPNODE_rtype(k0) == MTYPE_U4 ||
+	((op1 == OPR_ADD || op1 == OPR_SUB || op1 == OPR_NEG) &&
+	 SIMPNODE_rtype(k1) == MTYPE_U4)))
+      return (r);
+
    /* Can't do this for unsigned's either */
    if (SIMP_IS_TYPE_UNSIGNED(ty) && !pointer_seen && !Simp_Fold_Unsigned_Relops &&
        (mainopr != OPR_EQ && mainopr != OPR_NE)) return(r);
@@ -5412,7 +5493,9 @@ static simpnode SIMPNODE_SimplifyExp2_h(OPCODE opc, simpnode k0, simpnode k1)
 							expr (bug 10644)		
 	**********************************/
    
-      if (is_ok_to_reassociate(opc)) {
+      /* Path64: signed 32-bit sums are done by simp_add_sub */
+      if (is_ok_to_reassociate(opc) &&
+	  !(OPCODE_operator(opc) == OPR_ADD && SIMP_NO_WRAP(OPCODE_rtype(opc)))) {
 	 if (k1const && (SIMPNODE_opcode(k0) == opc) &&
 	     SIMP_Is_Constant(SIMPNODE_kid1(k0))) {
 	    SHOW_RULE("reassociate 1");
@@ -5458,7 +5541,7 @@ static simpnode SIMPNODE_SimplifyExp2_h(OPCODE opc, simpnode k0, simpnode k1)
       }
 
 #ifdef KEY // bug 10644
-      if (Enable_Cfold_Reassociate &&
+      if (Enable_Cfold_Reassociate && !SIMP_NO_WRAP(OPCODE_rtype(opc)) &&
           SIMPNODE_opcode(k1) == opc && SIMPNODE_operator(k0) == OPR_LDID) {
 	simpnode k10 = SIMPNODE_kid0(k1);
 	simpnode k11 = SIMPNODE_kid1(k1);

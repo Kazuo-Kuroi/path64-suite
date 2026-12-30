@@ -2704,8 +2704,9 @@ Gen_Assign_Of_Init_Val (ST *st, gs_t init, UINT offset, UINT array_elem_offset,
     // memory, then tell the call expr to put the result directly into ST.
     if (TY_return_in_mem(ty) &&
 	gs_tree_code(init) == GS_CALL_EXPR) {
-      WN *target = WN_Lda (Pointer_Mtype, 0, st, 0);
+      WN *target = WN_Lda (Pointer_Mtype, ST_ofst(st) + offset, st, 0);
       WGEN_Expand_Expr (init, TRUE, 0, 0, 0, 0, FALSE, FALSE, target);
+      bytes += TY_size(ty);
       return;
     }
 #endif
@@ -2905,6 +2906,7 @@ AGGINIT::Traverse_Aggregate_Array (
       // recursively process nested ARRAYs and STRUCTs
       // update array_elem_offset to current_offset to
       // keep track of where each array element starts
+      for (INT index = lindex; index <= hindex; index++) {
       Traverse_Aggregate_Constructor (st, tree_value,
 #ifdef KEY
 				      gs_tree_type(type),
@@ -2914,6 +2916,7 @@ AGGINIT::Traverse_Aggregate_Array (
                                       0);
       emitted_bytes += esize;
       current_offset += esize;
+      }
     }
 
     else {
@@ -3076,6 +3079,13 @@ UINT Advance_Field_Id (FLD_HANDLE field, UINT field_id) {
 // of the last element in the struct if it has elements, otherwise
 // it returns the field_id passed in for empty structs
 
+#ifdef FE_GNU_4_2_0
+// Path64: the size of the struct that Traverse_Aggregate_Struct is about to
+// be called for, if it is less than TY_size: that of a base class without its
+// virtual bases, which are bases of the complete object; else -1.
+static INT64 base_class_size = -1;
+#endif
+
 UINT
 AGGINIT::Traverse_Aggregate_Struct (
   ST   *st,               // symbol being initialized
@@ -3099,6 +3109,12 @@ AGGINIT::Traverse_Aggregate_Struct (
   FLD_HANDLE fld   = TY_fld (ty);        // get first field in WHIRL
 
   INT        emitted_bytes = 0;          // keep track of # of bytes initialize;
+#ifdef FE_GNU_4_2_0
+  const INT64 struct_size = base_class_size >= 0 ? base_class_size : TY_size (ty);
+  base_class_size = -1;
+#else
+  const INT64 struct_size = TY_size (ty);
+#endif
   INT        current_offset_base = current_offset;
   INT        pad;
   BOOL       is_bit_field;
@@ -3208,6 +3224,19 @@ AGGINIT::Traverse_Aggregate_Struct (
       field_id =
 #endif
 
+#ifdef FE_GNU_4_2_0
+      INT64 field_size = TY_size(fld_ty);
+      if (TY_kind(fld_ty) == KIND_STRUCT &&
+	  gs_decl_size(field) != NULL &&
+	  gs_tree_code(gs_decl_size(field)) == GS_INTEGER_CST) {
+	const INT64 decl_size =
+	  (gs_get_integer_value(gs_decl_size(field)) + BITSPERBYTE - 1) /
+	  BITSPERBYTE;
+	if (decl_size > 0 && decl_size < field_size)
+	  base_class_size = field_size = decl_size;
+      }
+#endif
+
       Traverse_Aggregate_Constructor (st, element_value,
 #ifdef KEY
   						 struct_type,
@@ -3222,9 +3251,10 @@ AGGINIT::Traverse_Aggregate_Struct (
 		   ("Unexpected change in size of array"));
 	TY_IDX struct_ty = Get_TY ( struct_type );
 	Ty_Table[struct_ty].size +=  TY_size(fld_ty);
+	field_size = TY_size(fld_ty);
       }	
 #endif
-      emitted_bytes += TY_size(fld_ty);
+      emitted_bytes += field_size;
     }
 #ifdef KEY
     // Fields corresponding to pointer-to-member-functions are represented as
@@ -3520,7 +3550,7 @@ AGGINIT::Traverse_Aggregate_Struct (
 
   // if not all fields have been initilaized, then check if
   // padding is needed to the end of struct
-  pad = TY_size (ty) - emitted_bytes;
+  pad = struct_size - emitted_bytes;
 
   if (pad > 0)
     Traverse_Aggregate_Pad (st, gen_initv, pad, current_offset);

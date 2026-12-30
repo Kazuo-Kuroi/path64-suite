@@ -4784,6 +4784,24 @@ check_for_casting_away_constness (tree src_type, tree dest_type,
 	     description, src_type, dest_type);
 }
 
+/* Path64: return EXPR, a pointer to data member, as a ptrdiff_t with the
+   offset DELTA added or subtracted (CODE).  A null pointer (-1) stays a null
+   pointer; GCC 4.2 adjusted it, too.  */
+
+tree
+adjust_ptrmem (enum tree_code code, tree expr, tree delta)
+{
+  tree type = ptrdiff_type_node;
+  tree null = build_int_cst (type, -1);
+
+  expr = save_expr (fold (build_nop (type, expr)));
+  return fold_build3 (COND_EXPR, type,
+		      fold_build2 (EQ_EXPR, boolean_type_node, expr, null),
+		      null,
+		      fold_build2 (code, type, expr,
+				   fold_convert (type, delta)));
+}
+
 /* Convert EXPR (an expression with pointer-to-member type) to TYPE
    (another pointer-to-member type in the same hierarchy) and return
    the converted expression.  If ALLOW_INVERSE_P is permitted, a
@@ -4806,9 +4824,7 @@ convert_ptrmem (tree type, tree expr, bool allow_inverse_p,
 				    allow_inverse_p,
 				    c_cast_p);
       if (!integer_zerop (delta))
-	expr = cp_build_binary_op (PLUS_EXPR,
-				   build_nop (ptrdiff_type_node, expr),
-				   delta);
+	expr = adjust_ptrmem (PLUS_EXPR, expr, delta);
       return build_nop (type, expr);
     }
   else

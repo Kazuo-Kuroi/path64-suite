@@ -1936,9 +1936,9 @@ WhirlDeclBuilder::ConvertVar(const VarDecl *decl) {
       (decl->isThisDeclarationADefinition() == VarDecl::Definition) &&
       !decl->getType()->isDependentType() &&
       WhirlExprBuilder::HasNullDataMember(_builder->Context(), decl->getType()) &&
-      !ContainsPolymorphicObject(_builder->Context(), decl->getType()) &&
       (!initializer || !decl->evaluateValue() ||
-       !IsStaticInitialized(initializer, unused))) {
+       (!ContainsPolymorphicObject(_builder->Context(), decl->getType()) && // see below
+        !IsStaticInitialized(initializer, unused)))) {
     // Zero-initialized (before a constructor, if any, runs), but not with
     // zero bits: a null pointer to a data member is -1.
     New_INITO(st, WhirlExprBuilder::NullValueInitv(_builder->Context(), decl->getType()));

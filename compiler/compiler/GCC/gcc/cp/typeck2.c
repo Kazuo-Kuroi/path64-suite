@@ -1349,12 +1349,16 @@ build_functional_cast (tree exp, tree parms)
   if (parms && TREE_CHAIN (parms) == NULL_TREE)
     return build_c_cast (type, TREE_VALUE (parms));
 
-  /* We need to zero-initialize POD types.  */
+  /* We need to zero-initialize POD types.  Path64: and all others whose
+     constructor does nothing, e.g. with a base class.  */
   if (parms == NULL_TREE 
-      && !CLASSTYPE_NON_POD_P (type)
+      && (!CLASSTYPE_NON_POD_P (type) || !TYPE_NEEDS_CONSTRUCTING (type))
       && TYPE_HAS_DEFAULT_CONSTRUCTOR (type))
     {
-      exp = build_constructor (type, NULL);
+      /* Path64: not an empty CONSTRUCTOR, which clears the object: null
+	 pointers to data members are -1.  */
+      exp = build_zero_init (type, /*nelts=*/NULL_TREE,
+			     /*static_storage_p=*/false);
       return get_target_expr (exp);
     }
 
@@ -1364,7 +1368,18 @@ build_functional_cast (tree exp, tree parms)
   if (exp == error_mark_node)
     return error_mark_node;
 
-  return build_cplus_new (type, exp);
+  exp = build_cplus_new (type, exp);
+  if (parms == NULL_TREE && TREE_CODE (exp) == TARGET_EXPR)
+    {
+      /* Path64: value-initialization.  The value to store before the call
+	 is kept with the first argument, the object, which is only a
+	 placeholder up to the end; see WGEN_Expand_Expr.  */
+      tree init = TREE_OPERAND (exp, 1);
+      if (TREE_CODE (init) == AGGR_INIT_EXPR && AGGR_INIT_VIA_CTOR_P (init)
+	  && TREE_OPERAND (init, 1))
+	TREE_PURPOSE (TREE_OPERAND (init, 1)) = build_value_init_zero (type);
+    }
+  return exp;
 }
 
 

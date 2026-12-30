@@ -1064,8 +1064,15 @@ WhirlFuncBuilder::ConvertFunction(GlobalDecl gd, ST_IDX st_idx) {
         WN *ctor_ret = NULL;
         if (mtype == MTYPE_M) {
           UINT size = TY_size(fty_idx);
+          // a base class goes without its virtual bases and tail padding,
+          // where other parts of the object may be
+          if (base_spec)
+            size = _builder->Context()->getASTRecordLayout(init->getType()->getAsCXXRecordDecl())
+                     .getNonVirtualSize().getQuantity();
           if (size > 0) {
-            ctor_ret = WN_CreateMstore(0, ptr_ty,
+            const TY_IDX store_ty = size == TY_size(fty_idx)
+              ? ptr_ty : Make_Pointer_Type(MTYPE_To_TY(MTYPE_U1));
+            ctor_ret = WN_CreateMstore(0, store_ty,
                                        WN_Intconst(MTYPE_I8, 0),
                                        dest.GetLValue(),
                                        WN_Intconst(MTYPE_I8, size));

@@ -871,6 +871,9 @@ put_location (
 
   switch (ST_sclass(st)) {
     case SCLASS_FORMAL:
+	// Path64: not a parameter of the function, so it has no location (and
+	// no symbol: the address was left out, which damaged .debug_info).
+	if (base_st == st) return;
 	if (base_st != SP_Sym && base_st != FP_Sym) {
                 //printf ("[1] base_offset: %"PRId64", ofst: %"PRId64", offs: %d\n", base_ofst, ST_ofst(st), offs) ;
 		dwarf_add_expr_addr_b (expr,

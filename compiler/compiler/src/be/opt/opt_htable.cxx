@@ -2021,6 +2021,19 @@ CODEMAP::Add_expr(WN       *wn,
   return cr;
 }
 
+// Path64: before the main optimizer, make the signed 32-bit difference
+// ccr->Scale() - TREE as it is, see CANON_CR::Keep_constant.
+BOOL
+CODEMAP::Subtract_from_constant(WN *wn, CANON_CR *ccr, CODEREP *tree)
+{
+  if (_phase == MAINOPT_PHASE || WN_rtype(wn) != MTYPE_I4 || ccr->Wraps() ||
+      ccr->Scale() == 0 || ccr->Scale() != (INT32) ccr->Scale())
+    return FALSE;
+  ccr->Set_tree(Add_bin_node(OPC_I4SUB, Add_const(MTYPE_I4, ccr->Scale()), tree));
+  ccr->Set_scale(0);
+  return TRUE;
+}
+
 BOOL
 CODEMAP::Canon_add_sub(WN       *wn,
                       OPT_STAB *opt_stab,
@@ -2041,11 +2054,20 @@ CODEMAP::Canon_add_sub(WN       *wn,
     ccr->Materialize_wrap(this);
     kid1.Materialize_wrap(this);
   }
-  else
-    ccr->Set_wraps(ccr->Wraps() || kid1.Wraps() || WN_rtype(wn) == MTYPE_U4);
+  const INT64 total = opr == OPR_ADD ? ccr->Scale() + kid1.Scale()
+				     : ccr->Scale() - kid1.Scale();
+  const BOOL exact = _phase != MAINOPT_PHASE && total != 0 &&
+    ccr->Tree() != NULL && kid1.Tree() != NULL;
+  ccr->Keep_constant(wn, this, total, exact);
+  kid1.Keep_constant(wn, this, total, exact);
+  if (MTYPE_byte_size(WN_rtype(wn)) != 8)
+    ccr->Join_wraps(kid1, WN_rtype(wn));	// after Keep_constant set them
   if (opr == OPR_ADD)
     ccr->Set_scale(ccr->Scale() + kid1.Scale());
   else ccr->Set_scale(ccr->Scale() - kid1.Scale());
+  // Path64: the sum of the constants overflows, so the whole sum may
+  if (MTYPE_byte_size(WN_rtype(wn)) == 4 && ccr->Scale() != (INT32) ccr->Scale())
+    ccr->Set_wraps(TRUE);
 #if defined( KEY) // bug 5557
   if (MTYPE_byte_size(WN_rtype(wn)) == 4 &&
       (INT32)ccr->Scale() < 0x80000 /* bug8517 */)
@@ -2056,12 +2078,15 @@ CODEMAP::Canon_add_sub(WN       *wn,
   if (ccr->Tree() == NULL) {
     if (opr == OPR_ADD)
       ccr->Set_tree(kid1.Tree());
+    else if (Subtract_from_constant(wn, ccr, kid1.Tree()))
+      return propagated;
     else
 #if defined( KEY) // bug 14605: force to signed because generating negate,
 		    // except that U4 has to keep wrapping around as unsigned
       ccr->Set_tree(Add_unary_node(
            OPCODE_make_op(OPR_NEG, 
-			  OPCODE_rtype(op) == MTYPE_U4 ? MTYPE_U4 :
+			  OPCODE_rtype(op) == MTYPE_U4 ||
+			  ccr->Regrouped_type(OPCODE_rtype(op)) == MTYPE_U4 ? MTYPE_U4 :
 			  Mtype_TransferSign(MTYPE_I4, OPCODE_rtype(op)), 
 			  MTYPE_V), 
 	   kid1.Tree()));
@@ -2069,17 +2094,22 @@ CODEMAP::Canon_add_sub(WN       *wn,
       ccr->Set_tree(Add_unary_node(
            OPCODE_make_op(OPR_NEG, OPCODE_rtype(op), MTYPE_V), kid1.Tree()));
 #endif
+    if (opr == OPR_SUB)
+      ccr->Set_regrouped(WN_rtype(wn));
     return propagated;
   }
   if (kid1.Tree() == NULL) {
     return propagated;
   }
   // both ccr and kid1 has tree
+  cr->Set_dtyp(ccr->Regrouped_type(WN_rtype(wn)));
   cr->Set_opnd(0, ccr->Tree());
   cr->Set_opnd(1, kid1.Tree());
   if (propagated) {
     FOLD ftmp;
     retv = ftmp.Fold_Expr(cr);
+    if (retv != NULL && cr->Dtyp() == MTYPE_U4)
+      ccr->Set_wraps(TRUE);	// folded as unsigned: cannot be widened
     if (retv == NULL) { // either not folded or Fold_Expr has not rehashed
       retv = Hash_Op(cr);
     }
@@ -2088,6 +2118,7 @@ CODEMAP::Canon_add_sub(WN       *wn,
     retv = Hash_Op(cr);
   }
   ccr->Set_tree(retv);
+  ccr->Set_regrouped(WN_rtype(wn));
   return propagated;
 }
 
@@ -2108,9 +2139,13 @@ CODEMAP::Canon_neg(WN       *wn,
   ccr->Set_scale(- ccr->Scale());
   if (ccr->Tree() == NULL) 
     return propagated;
+  if (Subtract_from_constant(wn, ccr, ccr->Tree()))
+    return propagated;
+  cr->Set_dtyp(ccr->Regrouped_type(WN_rtype(wn)));
   cr->Set_opnd(0, ccr->Tree());
   retv = Hash_Op(cr);
   ccr->Set_tree(retv);
+  ccr->Set_regrouped(WN_rtype(wn));
   return propagated;
 }
 
@@ -2133,8 +2168,11 @@ CODEMAP::Canon_mpy(WN       *wn,
     ccr->Materialize_wrap(this);
     kid1.Materialize_wrap(this);
   }
-  else
-    ccr->Set_wraps(ccr->Wraps() || kid1.Wraps() || WN_rtype(wn) == MTYPE_U4);
+  const INT64 product = ccr->Scale() * kid1.Scale();
+  ccr->Keep_constant(wn, this, product, _phase != MAINOPT_PHASE);
+  kid1.Keep_constant(wn, this, product, _phase != MAINOPT_PHASE);
+  if (MTYPE_byte_size(WN_rtype(wn)) != 8)
+    ccr->Join_wraps(kid1, WN_rtype(wn));	// after Keep_constant set them
   if (ccr->Tree() == NULL && kid1.Tree() == NULL) {
     ccr->Set_scale(ccr->Scale() * kid1.Scale());
 #if defined( KEY) // bug 2846: check for need to truncate the folded result
@@ -2175,9 +2213,12 @@ CODEMAP::Canon_mpy(WN       *wn,
     cr->Set_opnd(1, kid1.Convert2cr(wn, this, propagated1));
     ccr->Set_scale(0);
   }
+  cr->Set_dtyp(ccr->Regrouped_type(WN_rtype(wn)));
   if (propagated) {
     FOLD ftmp;
     retv = ftmp.Fold_Expr(cr);
+    if (retv != NULL && cr->Dtyp() == MTYPE_U4)
+      ccr->Set_wraps(TRUE);	// folded as unsigned: cannot be widened
     if (retv == NULL) { // either not folded or Fold_Expr has not rehashed
       retv = Hash_Op(cr);
     }
@@ -2186,6 +2227,7 @@ CODEMAP::Canon_mpy(WN       *wn,
     retv = Hash_Op(cr);
   }
   ccr->Set_tree(retv);
+  ccr->Set_regrouped(WN_rtype(wn));
   return propagated+propagated1;
 }
 
@@ -2231,6 +2273,12 @@ CODEMAP::Canon_cvt(WN       *wn,
     }
   }
   
+#ifdef TARG_X8664
+  if (!Is_Target_32bit() && Allow_wrap_around_opt &&
+      MTYPE_byte_size(OPCODE_rtype(op)) == 8 && ccr->Widen_parts(op, this))
+    return propagated;
+#endif
+
   if (MTYPE_byte_size(OPCODE_rtype(op)) > MTYPE_byte_size(OPCODE_desc(op))) {
     // zero-extending a signed sum, e.g. (U8)(U4)(i - 100), makes it wrap too
     if (OPCODE_desc(op) == MTYPE_U4)

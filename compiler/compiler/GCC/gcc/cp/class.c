@@ -1292,6 +1292,8 @@ check_bases (tree t,
       TYPE_POLYMORPHIC_P (t) |= TYPE_POLYMORPHIC_P (basetype);
       CLASSTYPE_CONTAINS_EMPTY_CLASS_P (t)
 	|= CLASSTYPE_CONTAINS_EMPTY_CLASS_P (basetype);
+      /* Path64: GCC 4.2 forgot null pointers to data members in bases.  */
+      CLASSTYPE_NON_ZERO_INIT_P (t) |= CLASSTYPE_NON_ZERO_INIT_P (basetype);
     }
 }
 

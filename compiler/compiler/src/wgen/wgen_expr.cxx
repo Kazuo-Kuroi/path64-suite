@@ -7045,6 +7045,23 @@ WGEN_Expand_Expr (gs_t exp,
               ST * target_st = Get_ST(slot);
               target_wn = WN_Lda (Pointer_Mtype, 0, target_st, 0);
             }
+            if (!target_wn && component_ty_idx == 0 &&
+                WGEN_Call_Returns_Ptr_To_Member_Func(exp))
+            {
+              // Path64: with -m32 a pointer to member function is returned
+              // in memory, but g++ does not provide the memory, because it
+              // is no class type for g++.  Callers that need only a part of
+              // it, or that store it, look for such calls themselves.
+              const TYPE_ID mtype = TY_mtype(ty_idx);
+              WGEN_Stmt_Push (WN_CreateBlock (), wgen_stmk_comma,
+                              Get_Srcpos());
+              wn1 = WGEN_Expand_Ptr_To_Member_Func_Call_Expr(exp, 0, mtype,
+                                                             mtype);
+              wn0 = WGEN_Stmt_Pop (wgen_stmk_comma);
+              wn  = WN_CreateComma (OPR_COMMA, WN_rtype (wn1), MTYPE_V,
+                                    wn0, wn1);
+              break;
+            }
 	  }
 #endif
 #if 0 // bug 14792
@@ -8321,6 +8338,23 @@ WGEN_Expand_Expr (gs_t exp,
 	    // This can happen if _decl is a pointer.
 	    // See simplify_aggr_init_expr() in gnu/cp.
 	    arg_wn = WGEN_Address_Of(gs_tree_value(list));
+	    // Path64: T() clears the object before the constructor runs, see
+	    // build_functional_cast
+	    gs_t zero = gs_tree_purpose(list);
+	    if (zero && gs_tree_code(zero) == GS_CONSTRUCTOR) {
+	      TY_IDX obj_ty = Get_TY(gs_tree_type(zero));
+	      TY_IDX ptr_ty = Make_Pointer_Type(obj_ty);
+	      if (gs_constructor_length(zero) == 0)
+		WGEN_Stmt_Append(
+		  WN_CreateMstore(0, ptr_ty, WN_Intconst(MTYPE_U4, 0),
+				  WN_COPY_Tree(arg_wn),
+				  WN_Intconst(MTYPE_U4, TY_size(obj_ty))),
+		  Get_Srcpos());
+	      else
+		WGEN_Stmt_Append(
+		  WN_Istore(TY_mtype(obj_ty), 0, ptr_ty, WN_COPY_Tree(arg_wn),
+			    WGEN_Expand_Expr(zero)), Get_Srcpos());
+	    }
 #else
 	    ST * st = Get_ST(gs_tree_value(list));
 	    arg_wn = WN_Lda(Pointer_Mtype, ST_ofst(st), st);

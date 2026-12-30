@@ -87,7 +87,8 @@ static char *rcs_id = 	opt_canon_CXX"$Revision: 1.8 $";
 // (U8)x + c.  Put an additive constant that belongs to an unsigned 32-bit
 // expression back into the tree, so that it is not carried past a widening
 // to 64 bits.  Signed overflow is undefined, so signed expressions are left
-// to be canonicalized across the conversion.
+// to be canonicalized across the conversion, unless they were regrouped (see
+// CANON_CR::Set_regrouped).
 void
 CANON_CR::Materialize_wrap(CODEMAP *htable)
 {
@@ -97,7 +98,131 @@ CANON_CR::Materialize_wrap(CODEMAP *htable)
 	      Tree(), htable->Add_const(MTYPE_I8, Scale())));
     Set_scale(0);
   }
-  _wraps = FALSE;
+  Set_wraps(FALSE);
+}
+
+// The parts of a signed 32-bit sum, none of which wraps around, can be
+// widened instead of the sum.  In a regrouped sum, the unsigned nodes were
+// made by regrouping, so their parts can be widened, too.
+// Returns the number of parts, or a large one if there is anything else.
+// HAS_CONST is set if this takes a constant out of the sum.
+static INT
+Count_parts(CODEREP *cr, BOOL regrouped, BOOL *has_const)
+{
+  const INT too_many = 100;
+  const BOOL is_signed = cr->Dtyp() == MTYPE_I4;
+  if (cr->Kind() == CK_CONST) {
+    *has_const = TRUE;
+    return is_signed ? 0 : too_many;
+  }
+  if (!is_signed && !(regrouped && cr->Dtyp() == MTYPE_U4 && cr->Kind() == CK_OP))
+    return too_many;
+  if (cr->Kind() == CK_OP)
+    switch (cr->Opr()) {
+    case OPR_NEG:
+      return Count_parts(cr->Opnd(0), regrouped, has_const);
+    case OPR_ADD:
+    case OPR_SUB:
+      {
+	// a constant operand has any type
+	INT count = 0;
+	for (INT i = 0; i < 2; i++)
+	  if (cr->Opnd(i)->Kind() == CK_CONST) {
+	    // the sign of this one is lost in an unsigned node
+	    if (!is_signed && (INT32) cr->Opnd(i)->Const_val() == INT32_MIN)
+	      return too_many;
+	    *has_const = TRUE;
+	  } else
+	    count += Count_parts(cr->Opnd(i), regrouped, has_const);
+	return count;
+      }
+    case OPR_MPY:
+      if (cr->Opnd(1)->Kind() == CK_CONST)
+	return Count_parts(cr->Opnd(0), regrouped, has_const);
+      break;
+    default:
+      break;
+    }
+  return is_signed ? 1 : too_many;
+}
+
+void
+CANON_CR::Keep_constant(WN *wn, CODEMAP *htable, INT64 value, BOOL exact)
+{
+  if (WN_rtype(wn) != MTYPE_I4 || (value == (INT32) value && !exact) ||
+      Tree() == NULL || Scale() == 0)
+    return;
+  // If the tree has a constant already, the two may be folded into one that
+  // is only right modulo 2**32, so its parts cannot be widened any more.
+  BOOL has_const = FALSE;
+  if (_regrouped)
+    Count_parts(Tree(), TRUE, &has_const);
+  Set_tree(Convert2cr(wn, htable, FALSE));
+  Set_scale(0);
+  if (has_const)
+    Set_wraps(TRUE);
+}
+
+// Returns the sum of the widened parts, or NULL if there is none.  Their
+// constant times FACTOR is added to SCALE.
+static CODEREP *
+Widen(CODEREP *cr, OPCODE cvt, CODEMAP *htable, INT64 factor, INT64 *scale)
+{
+  const MTYPE wide = OPCODE_rtype(cvt);
+  if (cr->Kind() == CK_CONST) {
+    *scale += factor * (INT32) cr->Const_val();
+    return NULL;
+  }
+  if (cr->Kind() == CK_OP) {
+    const OPERATOR opr = cr->Opr();
+    const OPCODE op = OPCODE_is_expression(cr->Op()) &&
+      (opr == OPR_NEG || opr == OPR_ADD || opr == OPR_SUB || opr == OPR_MPY)
+      ? OPCODE_make_op(opr, wide, MTYPE_V) : OPCODE_UNKNOWN;
+    CODEREP *kid0, *kid1;
+    if (opr == OPR_NEG) {
+      kid0 = Widen(cr->Opnd(0), cvt, htable, -factor, scale);
+      return kid0 ? htable->Add_unary_node(op, kid0) : NULL;
+    }
+    if (opr == OPR_ADD || opr == OPR_SUB) {
+      kid0 = Widen(cr->Opnd(0), cvt, htable, factor, scale);
+      kid1 = Widen(cr->Opnd(1), cvt, htable, opr == OPR_ADD ? factor : -factor,
+		   scale);
+      if (kid1 == NULL)
+	return kid0;
+      if (kid0 == NULL)
+	return opr == OPR_ADD ? kid1
+	  : htable->Add_unary_node(OPCODE_make_op(OPR_NEG, wide, MTYPE_V), kid1);
+      return htable->Add_bin_node(op, kid0, kid1);
+    }
+    if (opr == OPR_MPY && cr->Opnd(1)->Kind() == CK_CONST) {
+      const INT64 mult = (INT32) cr->Opnd(1)->Const_val();
+      kid0 = Widen(cr->Opnd(0), cvt, htable, factor * mult, scale);
+      return kid0 ? htable->Add_bin_node(op, kid0, htable->Add_const(wide, mult))
+		  : NULL;
+    }
+  }
+  cr->IncUsecnt();
+  return htable->Add_unary_node(cvt, cr);
+}
+
+BOOL
+CANON_CR::Widen_parts(OPCODE cvt, CODEMAP *htable)
+{
+  if (Tree() == NULL || OPCODE_desc(cvt) != MTYPE_I4 ||
+      Scale() != (INT32) Scale() || (_wraps && !_regrouped))
+    return FALSE;
+  BOOL has_const = _regrouped && Scale() != 0;
+  const INT count = Count_parts(Tree(), _regrouped, &has_const);
+  if (!has_const || count > 3)
+    return FALSE;
+  CODEREP *old = Tree();
+  INT64 scale = Scale();
+  Set_tree(Widen(old, cvt, htable, 1, &scale));
+  Set_scale(scale);
+  if (old->Usecnt() > 0)
+    old->DecUsecnt_rec();
+  Set_wraps(FALSE);
+  return TRUE;
 }
 
 CODEREP*
@@ -196,6 +321,8 @@ private:
   INT32    _sign;       // either +1 or -1
   CODEREP  *_nonconst;  // the nonconst part of the expression
   INT64    _constval;  // constant
+  BOOL     _regrouped; // _nonconst was put together from parts of _expr, and
+                       // may overflow even if _expr does not
 
   void Set_expr(CODEREP *cr)     { _expr = cr; }
   void Set_nonconst(CODEREP *cr) { _nonconst = cr; }
@@ -203,8 +330,8 @@ private:
   void Set_sign(INT32 sign)      { _sign = sign; }
 
 public:
-  CANON_EXPR(void)          { _expr = NULL; _nonconst = NULL; _constval = 0; _sign = 1; }
-  CANON_EXPR(CODEREP *cr)   { _expr = cr;   _nonconst = NULL; _constval = 0; _sign = 1; }
+  CANON_EXPR(void)          { _expr = NULL; _nonconst = NULL; _constval = 0; _sign = 1; _regrouped = FALSE; }
+  CANON_EXPR(CODEREP *cr)   { _expr = cr;   _nonconst = NULL; _constval = 0; _sign = 1; _regrouped = FALSE; }
   ~CANON_EXPR(void)         { }
 
   CODEREP *Expr(void) const      { return _expr; }
@@ -217,6 +344,7 @@ public:
   BOOL Is_const(void) const      { return (_nonconst == NULL && _sign == 1); }
   BOOL Trivial(void) const;
   BOOL Type_safe(CODEREP *) const;
+  BOOL Regrouped(void) const     { return _regrouped; }
 
   void Canon_expr(CODEREP *cr, CODEMAP *htable);
 };
@@ -346,13 +474,14 @@ CANON_EXPR::Canon_expr(CODEREP *cr, CODEMAP *htable)
 	Set_constval( -opnd0.Constval());
 	Set_nonconst( opnd0.Nonconst() );
 	Set_sign( opnd0.Sign() * -1 );
+	_regrouped = opnd0.Regrouped();
 	return;
 
       case OPR_CVT:
 	// (U8)(I4)(x + c) wraps if the addition is an unsigned one
 	if (opc == OPC_U8I4CVT && cr->Opnd(0)->Dtyp() != MTYPE_U4) {
 	  opnd0.Canon_expr(cr->Opnd(0), htable);
-	  if (!opnd0.Canonicalized())
+	  if (!opnd0.Canonicalized() || opnd0.Regrouped())
 	    goto no_canon;
 	  if (opnd0.Nonconst() == NULL) {
 	    Set_nonconst( NULL );
@@ -376,6 +505,8 @@ CANON_EXPR::Canon_expr(CODEREP *cr, CODEMAP *htable)
 	if (!opnd0.Type_safe(cr) || !opnd1.Type_safe(cr))
 	  goto no_canon;
 
+	_regrouped = opnd0.Regrouped() || opnd1.Regrouped() ||
+	  (opnd0.Nonconst() != NULL && opnd1.Nonconst() != NULL);
 	Set_constval( opnd0.Constval() + opnd1.Constval() );
 	if (opnd0.Nonconst() == NULL) {
 	  Set_sign( opnd1.Sign() );
@@ -414,6 +545,8 @@ CANON_EXPR::Canon_expr(CODEREP *cr, CODEMAP *htable)
 	if (!opnd0.Type_safe(cr) || !opnd1.Type_safe(cr))
 	  goto no_canon;
 
+	_regrouped = opnd0.Regrouped() || opnd1.Regrouped() ||
+	  (opnd0.Nonconst() != NULL && opnd1.Nonconst() != NULL);
 	Set_constval( opnd0.Constval() - opnd1.Constval() );
 	if (opnd0.Nonconst() == NULL) {
 	  Set_sign( opnd1.Sign() * -1);
@@ -464,6 +597,7 @@ CANON_EXPR::Canon_expr(CODEREP *cr, CODEMAP *htable)
 	  } else
 	    goto no_canon;
 
+	  _regrouped = x->Nonconst() != NULL;
 	  if (x->Nonconst() == NULL) {
 	    // both x and c are constants
 	    Set_sign(1);
@@ -574,19 +708,27 @@ CODEMAP::Canon_rhs(CODEREP *rhs)
     if (expr.Canonicalized() && !expr.Trivial()) {
       CODEREP *newrhs = expr.Nonconst();
       MTYPE rtype = rhs->Kind() == CK_OP ? OPCODE_rtype(rhs->Op()) : rhs->Dtyp();
+      if (rtype == MTYPE_I4 && expr.Constval() != 0 &&
+	  (expr.Regrouped() || expr.Sign() < 0)) {
+	if (_phase != MAINOPT_PHASE && expr.Nonconst() != NULL)
+	  return NULL;		// see CANON_CR::Keep_constant
+	rtype = MTYPE_U4;	// the parts may wrap around, the sum is right
+      }
       if (expr.Nonconst() == NULL) 
 	newrhs = Add_const(rtype, expr.Constval());
       else {
 	if (expr.Sign() < 0) {
 	  if (newrhs->Kind() == CK_OP && OPCODE_operator(newrhs->Op()) == OPR_SUB) 
-	    newrhs = Add_bin_node(newrhs->Op(), newrhs->Opnd(1), newrhs->Opnd(0));
+	    newrhs = Add_bin_node(rtype == MTYPE_U4 && newrhs->Dtyp() == MTYPE_I4 ?
+				  OPC_U4SUB : newrhs->Op(),
+				  newrhs->Opnd(1), newrhs->Opnd(0));
 	  else {
 	    OPCODE opc = OPCODE_make_op(OPR_NEG, rtype, MTYPE_V);
 	    newrhs = Add_unary_node(opc, newrhs);
 	  }
 	} 
 	if (expr.Constval() != 0) {
-	  if (expr.Constval() > 0) {
+	  if (expr.Constval() > 0 || expr.Constval() == INT32_MIN) {
 	    OPCODE opc = OPCODE_make_op(OPR_ADD, rtype, MTYPE_V);
 	    newrhs = Add_bin_node(opc, newrhs, Add_const(rtype, expr.Constval()));
 	  } else {
