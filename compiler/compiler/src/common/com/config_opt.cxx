@@ -151,6 +151,7 @@ BOOL Simp_Fold_Unsigned_Relops = FALSE; /* Constant fold unsigned relops */
 static BOOL Simp_Fold_Unsigned_Relops_Set = FALSE;
 /* Allow folding which might cause error if overflow occurs? */
 BOOL Simp_Unsafe_Relops = FALSE;
+BOOL Simp_Unsafe_Relops_64 = FALSE;
 static BOOL Simp_Unsafe_Relops_Set = FALSE;
 BOOL Simp_Canonicalize = TRUE;          /* Simplifier canonicalization */
 BOOL Enable_WN_Simp = TRUE;             /* Use the WHIRL simplifier */

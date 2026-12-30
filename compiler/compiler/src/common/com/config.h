@@ -527,6 +527,7 @@ extern BOOL Simp_Multiply_To_Shift;	/* Change multiplies to shifts? */
 extern BOOL Simp_Canonicalize;          /* Simple canon/reassoc */
 extern BOOL Simp_Fold_Unsigned_Relops;  /* Simplify unsigned relops */
 extern BOOL Simp_Unsafe_Relops;         /* Allow foldings which might cause error if overflow occurs */
+extern BOOL Simp_Unsafe_Relops_64;      /* The same for 64-bit integers */
 extern BOOL Enable_NaryExpr;		/* Allow nary expr in the lowerer */
 extern BOOL Enable_NaryExpr_Set;	/* ... option seen? */
 extern BOOL Enable_WFE_DFE;		/* frontend dead function elimination? */

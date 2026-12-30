@@ -8964,19 +8964,34 @@ fold_binary (enum tree_code code, tree type, tree op0, tree op1)
 	  if (ok && (code == PLUS_EXPR || code == MINUS_EXPR)
 	      && INTEGRAL_TYPE_P (type)
 	      && !(TYPE_UNSIGNED (type) || flag_wrapv)
-	      && TYPE_PRECISION (type) < HOST_BITS_PER_WIDE_INT)
+	      && TYPE_PRECISION (type) <= HOST_BITS_PER_WIDE_INT)
 	    {
-	      HOST_WIDE_INT sum = 0, limit;
+	      unsigned HOST_WIDE_INT low = 0, neg_low;
+	      HOST_WIDE_INT high = 0, neg_high, sum, smallest;
 	      if (lit0 && TREE_CODE (lit0) == INTEGER_CST)
-		sum += TREE_INT_CST_LOW (lit0);
+		add_double (low, high, TREE_INT_CST_LOW (lit0),
+			    TREE_INT_CST_HIGH (lit0), &low, &high);
 	      if (lit1 && TREE_CODE (lit1) == INTEGER_CST)
-		sum += TREE_INT_CST_LOW (lit1);
+		add_double (low, high, TREE_INT_CST_LOW (lit1),
+			    TREE_INT_CST_HIGH (lit1), &low, &high);
 	      if (minus_lit0 && TREE_CODE (minus_lit0) == INTEGER_CST)
-		sum -= TREE_INT_CST_LOW (minus_lit0);
+		{
+		  neg_double (TREE_INT_CST_LOW (minus_lit0),
+			      TREE_INT_CST_HIGH (minus_lit0),
+			      &neg_low, &neg_high);
+		  add_double (low, high, neg_low, neg_high, &low, &high);
+		}
 	      if (minus_lit1 && TREE_CODE (minus_lit1) == INTEGER_CST)
-		sum -= TREE_INT_CST_LOW (minus_lit1);
-	      limit = (HOST_WIDE_INT) 1 << (TYPE_PRECISION (type) - 1);
-	      if (sum < -limit || sum >= limit)
+		{
+		  neg_double (TREE_INT_CST_LOW (minus_lit1),
+			      TREE_INT_CST_HIGH (minus_lit1),
+			      &neg_low, &neg_high);
+		  add_double (low, high, neg_low, neg_high, &low, &high);
+		}
+	      sum = (HOST_WIDE_INT) low;
+	      smallest = (HOST_WIDE_INT) ((unsigned HOST_WIDE_INT) -1
+					  << (TYPE_PRECISION (type) - 1));
+	      if (high != (sum < 0 ? -1 : 0) || sum < smallest || sum > ~smallest)
 		ok = false;
 	      /* C1 - X + C2 is C - X and not -X + C: -X may overflow.  */
 	      else if (!con0 && !con1 && (var0 != 0) != (var1 != 0)
@@ -8990,7 +9005,7 @@ fold_binary (enum tree_code code, tree type, tree op0, tree op1)
 					build_int_cst_type (type, sum),
 					fold_convert (type, var));
 		  /* X - 1 - INT_MAX is X + INT_MIN and not X - INT_MIN.  */
-		  if (sum == -limit)
+		  if (sum == smallest)
 		    return fold_build2 (PLUS_EXPR, type,
 					fold_convert (type, var),
 					build_int_cst_type (type, sum));

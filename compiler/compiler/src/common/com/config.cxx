@@ -1625,6 +1625,10 @@ Configure_Source ( char	*filename )
      Allow_wrap_around_opt = Simp_Unsafe_Relops;
   }
 #endif
+  /* Path64: not turned on by -O3 for 64-bit integers.  x - (7 - z) < c is
+     regrouped to (x + z) - 7 < c, and x + z < c + 7 is wrong then if x + z
+     overflows.  Signed 32-bit sums are not regrouped like that. */
+  Simp_Unsafe_Relops_64 = Simp_Unsafe_Relops_Set && Simp_Unsafe_Relops;
   if (!Simp_Unsafe_Relops_Set && Opt_Level > 2) {
      Simp_Unsafe_Relops = TRUE;
   }

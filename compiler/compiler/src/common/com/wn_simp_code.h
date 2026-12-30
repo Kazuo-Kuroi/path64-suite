@@ -1472,6 +1472,15 @@ static simpnode  simp_not(OPCODE opc, simpnode k0, simpnode k1,
    z + (c - x) must not become (z - x) + c. */
 #define SIMP_NO_WRAP(ty) ((ty) == MTYPE_I4)
 #define SIMP_FITS_I4(v) ((v) >= INT32_MIN && (v) <= INT32_MAX)
+/* Signed 64-bit sums are still regrouped, so a part of one may wrap around.
+   That is right modulo 2**64, but does not keep the order. */
+#define SIMP_MAY_WRAP(ty) (SIMP_IS_TYPE_UNSIGNED(ty) || (ty) == MTYPE_I8)
+#define SIMP_UNSAFE_RELOPS(ty) \
+  (SIMP_TYPE_SIZE(ty) == 64 ? Simp_Unsafe_Relops_64 : Simp_Unsafe_Relops)
+/* The smallest signed integer has no negative */
+#define SIMP_IS_SMALLEST(ty,v) \
+  ((ty) == MTYPE_I4 ? (INT32) (v) == INT32_MIN : \
+   (ty) == MTYPE_I8 && (INT64) (v) == INT64_MIN)
 
 /*------------------------------------------------ 
    Simplifications for unary - :
@@ -1517,10 +1526,11 @@ static simpnode  simp_neg(OPCODE opc, simpnode k0, simpnode k1,
 	      SIMP_Is_Constant(SIMPNODE_kid1(k0)) && !SIMP_IS_TYPE_UNSIGNED(ty) &&
 	      /* Path64: -INT_MIN is INT_MIN, and x * -c may overflow if this
 		 is an unsigned negation */
-	      !(SIMP_NO_WRAP(ty) &&
-		(SIMPNODE_operator(k0) == OPR_MPY ? opc != OPC_I4NEG :
-		 SIMP_Is_Int_Constant(SIMPNODE_kid1(k0)) &&
-		 (INT32) SIMP_Int_ConstVal(SIMPNODE_kid1(k0)) == INT32_MIN))) {
+	      (SIMPNODE_operator(k0) == OPR_MPY ?
+	       !SIMP_NO_WRAP(ty) || opc == OPC_I4NEG :
+	       !SIMP_Is_Int_Constant(SIMPNODE_kid1(k0)) ||
+	       !SIMP_IS_SMALLEST(SIMPNODE_rtype(k0),
+				 SIMP_Int_ConstVal(SIMPNODE_kid1(k0))))) {
       SHOW_RULE(" - x*/c");
       ty = SIMPNODE_rtype(SIMPNODE_kid1(k0));
 #ifdef KEY
@@ -1537,8 +1547,9 @@ static simpnode  simp_neg(OPCODE opc, simpnode k0, simpnode k1,
       SIMP_DELETE(k0);
    } else if (SIMPNODE_operator(k0) == OPR_DIV &&
 	      SIMP_Is_Constant(SIMPNODE_kid0(k0)) && !SIMP_IS_TYPE_UNSIGNED(ty) &&
-	      !(SIMP_NO_WRAP(ty) && SIMP_Is_Int_Constant(SIMPNODE_kid0(k0)) &&
-		(INT32) SIMP_Int_ConstVal(SIMPNODE_kid0(k0)) == INT32_MIN)) {
+	      !(SIMP_Is_Int_Constant(SIMPNODE_kid0(k0)) &&
+		SIMP_IS_SMALLEST(SIMPNODE_rtype(k0),
+				 SIMP_Int_ConstVal(SIMPNODE_kid0(k0))))) {
       SHOW_RULE(" - c/x");
       ty = SIMPNODE_rtype(SIMPNODE_kid0(k0));
       if (SIMP_IS_TYPE_INTEGRAL(ty))	// Path64: see above
@@ -4307,7 +4318,7 @@ static simpnode cancel_in_relop(OPCODE opc, TYPE_ID ty, simpnode k0, simpnode k1
    /* If we have a negate on both sides, remove it and flip the comparison.
       Unsigned negation maps 0 to 0, so there it does not reverse the order. */
    if (op0 == OPR_NEG && op1 == OPR_NEG &&
-       (!SIMP_IS_TYPE_UNSIGNED(ty) ||
+       (!SIMP_MAY_WRAP(ty) || (ty == MTYPE_I8 && Simp_Unsafe_Relops_64) ||
 	OPCODE_operator(opc) == OPR_EQ || OPCODE_operator(opc) == OPR_NE)) {
       SHOW_RULE("-x relop -y");
       r = SIMPNODE_SimpCreateExp2(OPCODE_commutative_op(opc),SIMPNODE_kid0(k0),SIMPNODE_kid0(k1));
@@ -4412,7 +4423,7 @@ static simpnode cancel_in_relop(OPCODE opc, TYPE_ID ty, simpnode k0, simpnode k1
    /* Don't do anything if we are trying to make sure that overflow doesn't change the answers */
    if ((mainopr != OPR_EQ && mainopr != OPR_NE) &&
        SIMP_IS_TYPE_INTEGRAL(ty) && !SIMP_IS_TYPE_UNSIGNED(ty) &&
-       !Simp_Unsafe_Relops) return (r);
+       !SIMP_UNSAFE_RELOPS(ty)) return (r);
 
 
    /* Do all the pairwise comparisons */
@@ -4853,15 +4864,15 @@ simp_eq_neq (OPCODE opc, simpnode k0, simpnode k1, BOOL k0const, BOOL k1const)
 	  *  (j * c2) op c1    j op (c1 / c2), if c2 divides c1
 	  *  An unsigned product can wrap around, so there j*256 == 0 does not
 	  *  mean j == 0; only an odd factor has a unique solution.
+	  *  So can a signed 64-bit one: (j + c) * 256 was j*256 + c*256.
 	  */
 	 c2 = SIMP_Int_ConstVal(SIMPNODE_kid1(k0));
-	 BOOL wraps = SIMP_IS_TYPE_UNSIGNED(ty) ||
-		      SIMP_IS_TYPE_UNSIGNED(SIMPNODE_rtype(k0));
+	 BOOL wraps = SIMP_MAY_WRAP(ty) || SIMP_MAY_WRAP(SIMPNODE_rtype(k0));
 	 if (c2 != 0 && (!wraps || ((c2 & 1) && (c1/c2)*c2 == c1))) {
 	    if ((c1/c2)*c2 == c1) { 
 	       SHOW_RULE("(j * c2) == c1 divides");
 	       r = SIMPNODE_SimpCreateExp2(opc,SIMPNODE_kid0(k0),
-					   SIMP_INTCONST(SIMPNODE_rtype(k1), c1/c2));
+					   SIMP_INTCONST(ty, c1/c2));
 	       SIMP_DELETE(SIMPNODE_kid1(k0));
 	       SIMP_DELETE(k0);
 	       SIMP_DELETE(k1);
@@ -4976,7 +4987,7 @@ static simpnode  simp_relop(OPCODE opc,
 
    /* Need to check for trying to move an unsigned ADD through a signed equality */
    add_fold_ok = (!SIMP_IS_TYPE_UNSIGNED(ty) || Simp_Fold_Unsigned_Relops) && 
-      Simp_Unsafe_Relops;
+      SIMP_UNSAFE_RELOPS(ty);
    
    if (!SIMP_IS_TYPE_UNSIGNED(ty) &&
        (SIMP_IS_TYPE_UNSIGNED(SIMPNODE_rtype(k0)) || 
@@ -5065,7 +5076,7 @@ static simpnode  simp_relop(OPCODE opc,
 		 SIMP_Is_Int_Constant(SIMPNODE_kid1(k0)) && // KEY
 		 /* 15195: Check for moving an unsigned MPY through a relop */
 		 (! SIMP_IS_TYPE_UNSIGNED(SIMPNODE_rtype(k0)) ||
-		  Simp_Fold_Unsigned_Relops) && Simp_Unsafe_Relops) {
+		  Simp_Fold_Unsigned_Relops) && SIMP_UNSAFE_RELOPS(ty)) {
 	 /*
 	  *  (j * c2) relop c1    j newrelop (c1 / c2), if c2 divides c1
 	  */
@@ -5155,7 +5166,7 @@ static simpnode  simp_relop(OPCODE opc,
 
    if (SIMP_IS_TYPE_INTEGRAL(ty) && add_fold_ok &&
        SIMPNODE_operator(k0) == OPR_ADD &&
-       Simp_Unsafe_Relops &&
+       SIMP_UNSAFE_RELOPS(ty) &&
        SIMP_Is_Int_Constant(SIMPNODE_kid1(k0))) /* KEY */{
       c1 = SIMP_Int_ConstVal(SIMPNODE_kid1(k0));
       if (c1==-1 && op == OPR_LT) {
