@@ -1078,6 +1078,39 @@ WGEN_fixup_result_decl (gs_t exp)
 }
 #endif
 
+// A store to bit-field FIELD_ID of STRUCT_TY keeps only the low bits of RHS_WN.
+// Skip what clears bits above those (see Reduce_To_Precision).
+static WN *
+Skip_Bit_Field_Mask (TY_IDX struct_ty, UINT32 field_id, WN *rhs_wn)
+{
+  if (field_id == 0 || TY_kind (struct_ty) != KIND_STRUCT)
+    return rhs_wn;
+  UINT cur_field_id = 0;
+  FLD_HANDLE fld = FLD_get_to_field (struct_ty, field_id, cur_field_id);
+  if (fld.Is_Null () || !FLD_is_bit_field (fld))
+    return rhs_wn;
+  INT bits = FLD_bsize (fld);
+  if (WN_operator (rhs_wn) == OPR_ASHR && MTYPE_byte_size (WN_rtype (rhs_wn)) == 8 &&
+      WN_operator (WN_kid0 (rhs_wn)) == OPR_SHL &&
+      WN_operator (WN_kid1 (rhs_wn)) == OPR_INTCONST &&
+      WN_operator (WN_kid1 (WN_kid0 (rhs_wn))) == OPR_INTCONST) {
+    INT64 amt = WN_const_val (WN_kid1 (rhs_wn));
+    WN *kid = WN_kid0 (WN_kid0 (rhs_wn));
+    if (amt == WN_const_val (WN_kid1 (WN_kid0 (rhs_wn))) && amt >= 0 &&
+	bits <= 64 - amt && MTYPE_byte_size (WN_rtype (kid)) == 8)
+      rhs_wn = kid;
+  }
+  while (WN_operator (rhs_wn) == OPR_BAND &&
+	 WN_operator (WN_kid1 (rhs_wn)) == OPR_INTCONST &&
+	 WN_rtype (WN_kid0 (rhs_wn)) == WN_rtype (rhs_wn)) {
+    UINT64 mask = WN_const_val (WN_kid1 (rhs_wn));
+    if ((mask & (mask + 1)) != 0 || bits >= 64 || mask < (1ULL << bits) - 1)
+      break;
+    rhs_wn = WN_kid0 (rhs_wn);
+  }
+  return rhs_wn;
+}
+
 /* rhs_wn is the WN representing the rhs of a MODIFY_EXPR node; this
  * routine processes the lhs of the node and generate the appropriate
  * form of store.
@@ -1382,6 +1415,8 @@ WGEN_Lhs_Of_Modify_Expr(gs_code_t assign_code,
 	if (volt) 
 	  Set_TY_is_volatile(hi_ty_idx);
 #endif
+	if (desc == MTYPE_BS)
+	  rhs_wn = Skip_Bit_Field_Mask (hi_ty_idx, field_id, rhs_wn);
         wn = WN_Stid (desc, ST_ofst(st) + component_offset + lhs_preg_num, st,
 		      hi_ty_idx, rhs_wn, field_id);
         WGEN_Stmt_Append(wn, Get_Srcpos());
@@ -1606,6 +1641,8 @@ WGEN_Lhs_Of_Modify_Expr(gs_code_t assign_code,
 	      ("WGEN_Lhs_Of_Modify_Expr: object needs copy constructor"));
         }
 #endif
+	if (desc == MTYPE_BS)
+	  rhs_wn = Skip_Bit_Field_Mask (hi_ty_idx, field_id, rhs_wn);
         wn = WN_CreateIstore(OPR_ISTORE, MTYPE_V, desc, component_offset, 
 			     Make_Pointer_Type (hi_ty_idx, FALSE),
 			     rhs_wn, addr_wn, field_id);
@@ -1774,6 +1811,8 @@ WGEN_Lhs_Of_Modify_Expr(gs_code_t assign_code,
         wn = NULL;
       }
       else {
+	if (desc == MTYPE_BS)
+	  rhs_wn = Skip_Bit_Field_Mask (elem_ty_idx, field_id, rhs_wn);
         wn = WN_CreateIstore(OPR_ISTORE, MTYPE_V, desc, component_offset, 
 			     Make_Pointer_Type(elem_ty_idx, FALSE), rhs_wn,
 			     addr_wn, field_id);
@@ -4748,6 +4787,24 @@ Initialize_guard_vars (void)
 #endif // KEY
 
 
+// Is WN the value of the variable ST, whichever branches are taken?
+static BOOL
+Is_Value_Of_ST (WN *wn, ST *st)
+{
+  switch (WN_operator(wn)) {
+    case OPR_CSELECT:
+      return Is_Value_Of_ST(WN_kid1(wn), st) && Is_Value_Of_ST(WN_kid2(wn), st);
+    case OPR_COMMA:
+      return Is_Value_Of_ST(WN_kid1(wn), st);
+    case OPR_LDID:
+      return WN_st(wn) == st;
+    case OPR_ILOAD:
+      return WN_operator(WN_kid0(wn)) == OPR_LDA && WN_st(WN_kid0(wn)) == st;
+    default:
+      return FALSE;
+  }
+}
+
 // Expands conditional expression
 WN *WGEN_Expand_Cond_Expr(gs_t exp,
                           bool need_result,
@@ -4986,6 +5043,61 @@ Check_Int128_Expr (gs_t exp)
 	    "%s:%d: error: 128-bit integer operations (__int128_t, "
 	    "mode (TI)) are not supported", Orig_Src_File_Name, lineno);
   ErrMsg (EC_Misc_User_Abort, msg);
+}
+
+// In C, the value of a bit-field wider than int has an integer type of just
+// that many bits, for example 43, and so has arithmetic on such values. GCC
+// folds constants in these types. WHIRL computes in 64 bits, so cut the result
+// of EXP to the precision of its type where it may have more bits.
+static WN *
+Reduce_To_Precision (gs_t exp, WN *wn)
+{
+  gs_t type = gs_tree_type (exp);
+  if (type == NULL || gs_tree_code (type) != GS_INTEGER_TYPE ||
+      gs_type_is_sizetype (type) || gs_type_precision (type) == NULL)
+    return wn;
+  INT prec = gs_n (gs_type_precision (type));
+  if (prec <= 32 || prec >= 64)
+    return wn;
+  TYPE_ID mtype = WN_rtype (wn);
+  if (!MTYPE_is_integral (mtype) || MTYPE_byte_size (mtype) != 8)
+    return wn;
+  BOOL is_unsigned = gs_decl_unsigned (type);
+
+  switch (gs_tree_code (exp)) {
+    case GS_NOP_EXPR:
+    case GS_CONVERT_EXPR: {
+      // Is every value of the source one of the target?
+      gs_t from = gs_tree_type (gs_tree_operand (exp, 0));
+      if (gs_tree_code (from) == GS_INTEGER_TYPE &&
+	  gs_type_precision (from) != NULL) {
+	INT from_prec = gs_n (gs_type_precision (from));
+	BOOL from_unsigned = gs_decl_unsigned (from);
+	if (from_unsigned == is_unsigned ? from_prec <= prec
+					 : from_unsigned && from_prec < prec)
+	  return wn;
+      }
+      break;
+    }
+    case GS_PLUS_EXPR:
+    case GS_MINUS_EXPR:
+    case GS_MULT_EXPR:
+    case GS_NEGATE_EXPR:
+    case GS_BIT_NOT_EXPR:
+      if (!is_unsigned)		// no overflow
+	return wn;
+      break;
+    case GS_LSHIFT_EXPR:
+      break;
+    default:
+      return wn;
+  }
+
+  if (is_unsigned)
+    return WN_Binary (OPR_BAND, mtype, wn,
+		      WN_Intconst (mtype, (1LL << prec) - 1));
+  wn = WN_Binary (OPR_SHL, MTYPE_I8, wn, WN_Intconst (MTYPE_I4, 64 - prec));
+  return WN_Binary (OPR_ASHR, MTYPE_I8, wn, WN_Intconst (MTYPE_I4, 64 - prec));
 }
 
 WN * 
@@ -5232,7 +5344,13 @@ WGEN_Expand_Expr (gs_t exp,
 		  WGEN_Stmt_Append(WN_Stid (mtype, ST_ofst(st), st, ty,
 				  result_wn), Get_Srcpos());
 		} else if (WN_operator(result_wn) == OPR_CSELECT) {
-		  WN *wn = WN_CreateEval(result_wn);
+		  // Each branch may have written to the target, or be an object
+		  // that has yet to be copied there.
+		  WN *wn;
+		  if (Is_Value_Of_ST(result_wn, st))
+		    wn = WN_CreateEval(result_wn);
+		  else
+		    wn = WN_Stid(mtype, ST_ofst(st), st, ty, result_wn);
 		  WGEN_Stmt_Append(wn, Get_Srcpos());
 		}
 	      }
@@ -8917,6 +9035,8 @@ WGEN_Expand_Expr (gs_t exp,
 	       ("WGEN_Expand_Expr: NULL WHIRL tree for %s",
 		gs_code_name(code)));
 
+  if (wn != NULL)
+    wn = Reduce_To_Precision (exp, wn);
   return wn;
 }
 

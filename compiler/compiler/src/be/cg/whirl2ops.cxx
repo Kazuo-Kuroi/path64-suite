@@ -1600,11 +1600,10 @@ Handle_LDID (WN *ldid,
 
 #ifdef TARG_X8664
     // The upper half of a 32-bit PREG is zero, so I8I4LDID has to sign-extend.
-    // Under m32 there is no upper half until it is made here; this includes I1
-    // and I2, which are kept extended to 32 bits.
-    if ((WN_desc(ldid) == MTYPE_I4 ||
-	 (Is_Target_32bit() &&
-	  (WN_desc(ldid) == MTYPE_I1 || WN_desc(ldid) == MTYPE_I2))) &&
+    // This includes I1 and I2, which are kept extended to 32 bits.  Under m32
+    // there is no upper half until it is made here.
+    if ((WN_desc(ldid) == MTYPE_I4 || WN_desc(ldid) == MTYPE_I1 ||
+	 WN_desc(ldid) == MTYPE_I2) &&
 	(WN_rtype(ldid) == MTYPE_I8 || WN_rtype(ldid) == MTYPE_U8) &&
 	TN_register_class(ldid_result) == ISA_REGISTER_CLASS_integer) {
       if (result == NULL) result = Allocate_Result_TN (ldid, NULL);

@@ -382,7 +382,8 @@ enum DEP_GRAPH_TYPE {DEPV_ARRAY_ARRAY_GRAPH,LEVEL_ARRAY_GRAPH,DEP_ARRAY_GRAPH};
 class ARRAY_VERTEX16 : public VERTEX16 {
 public:
   WN *Wn;
-  ARRAY_VERTEX16(WN *wn) { Wn = wn;}
+  UINT32 Loop;	// identifies the inner loop in a DEP_ARRAY_GRAPH; 0 = unknown
+  ARRAY_VERTEX16(WN *wn) { Wn = wn; Loop = 0;}
   friend class ARRAY_DIRECTED_GRAPH16;
 };
 
@@ -480,9 +481,20 @@ public:
       DIRECTED_GRAPH16<ARRAY_EDGE16,ARRAY_VERTEX16>::Add_Vertex();
     if (result != 0) {
       _v[result].Wn = wn;
+      _v[result].Loop = 0;
       WN_MAP_Set(_map,wn, (void *) (UINT) result);
     }
     return result;
+  }
+
+  UINT32 Get_Loop(VINDEX16 v) { return _v[v].Loop; }
+  void Set_Loop(VINDEX16 v, UINT32 loop) { _v[v].Loop = loop; }
+
+  // A DEP_ARRAY_GRAPH has edges only within an inner loop.  For references
+  // that come from different ones, not having an edge means nothing, even if
+  // they are in the same block by now.
+  BOOL In_Same_Loop(VINDEX16 v1, VINDEX16 v2) {
+    return _v[v1].Loop != 0 && _v[v1].Loop == _v[v2].Loop;
   }
 
   void Remove_Edge(EINDEX16 e) { 
@@ -532,6 +544,7 @@ public:
     Is_True(_type==DEP_ARRAY_GRAPH,
       ("Copy_Vertex only works on DEP_ARRAY_GRAPH"));
     if (v2 != 0) {
+      _v[v2].Loop = _v[v1].Loop;
       EINDEX16 e=Get_Out_Edge(v2);
       while (e) {
         EINDEX16 e1=Get_Next_Out_Edge(e);

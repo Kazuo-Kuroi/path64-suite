@@ -1926,9 +1926,11 @@ INT ARRAY_DIRECTED_GRAPH16::Build(ARRAY_DIRECTED_GRAPH16 *da_graph)
     if (Do_Loop_Is_Inner(do_wn) && !Do_Loop_Has_Gotos(do_wn)) {
       OPERATOR oper = WN_operator(wn);
       if ((oper != OPR_LDID) && (oper != OPR_STID) && (oper != OPR_CALL)) { 
-        if (!Add_Vertex(da_graph->Get_Wn(v))) {
+        VINDEX16 new_v = Add_Vertex(da_graph->Get_Wn(v));
+        if (!new_v) {
           return(0);
         }
+        Set_Loop(new_v, WN_map_id(do_wn) + 1);
       } else {
 	Set_Bad_Mem(wn);
       }

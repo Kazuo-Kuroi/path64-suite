@@ -1900,7 +1900,8 @@ static BOOL Convert_Imm_Mul( OP *op, TN *tnr, TN *tn, INT64 imm_val, EBO_TN_INFO
   OP *new_op = NULL;
   const BOOL is_64bit = Is_Target_64bit() && TN_size(tnr) == 8;
   const TYPE_ID mtype = is_64bit ? MTYPE_I8 : MTYPE_I4;
-  INT64 val = imm_val < 0 ? -imm_val : imm_val;
+  // Path64: unsigned, because the smallest INT64 has no positive counterpart.
+  UINT64 val = imm_val < 0 ? - (UINT64)imm_val : imm_val;
   OPS ops = OPS_EMPTY;
 
   if( imm_val == 0 ){

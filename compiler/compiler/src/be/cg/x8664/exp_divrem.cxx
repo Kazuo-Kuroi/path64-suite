@@ -232,15 +232,26 @@ static UINT64 determine_pseudo_inverse (
    *     d         if maxbits_a  < BPUL (bits per unsigned long)
    *     d-2^BPUL  if maxbits_a == BPUL (i.e., all but top bit)
    */
+  // Path64: m can need 65 bits if b > 2^63.  carry is the highest one.
+  UINT64 carry = 0;
   for(q=i=0; i<=maxbits_a; i++) {
     q <<= 1;
-    if(m >= b) {
+    if(carry || m >= b) {
       m -= b;
       q |= 1;
     }
+    carry = m >> 63;
     m = (m<<1) | 1;
   }
   return 1+q;
+}
+
+
+// Path64: the constant can be a zero-extended negative divisor of a 32-bit
+// signed operation, such as 0xfffffffd for -3.
+static INT64 Signed_Divisor (INT64 val, TYPE_ID mtype)
+{
+  return mtype == MTYPE_I4 ? (INT32)val : val;
 }
 
 
@@ -937,6 +948,7 @@ Expand_Divide (TN *result, TN *src1, TN *src2, TYPE_ID mtype, OPS *ops)
    */
   INT64 src2_val;
   BOOL const_src2 = TN_Value_At_Op (src2, NULL, &src2_val);
+  if (const_src2) src2_val = Signed_Divisor (src2_val, mtype);
   BOOL is_double = MTYPE_is_size_double(mtype);
   if (const_src2) {
     if (src2_val == 0){
@@ -997,6 +1009,7 @@ Expand_Rem (TN *result, TN *src1, TN *src2, TYPE_ID mtype, OPS *ops)
    */
   INT64 src2_val;
   BOOL const_src2 = TN_Value_At_Op (src2, NULL, &src2_val);
+  if (const_src2) src2_val = Signed_Divisor (src2_val, mtype);
   if (const_src2) {
     if (src2_val == 0) // Division by Zero!
       DevWarn("Division by zero detected.\n");
@@ -1062,6 +1075,7 @@ Expand_Mod (TN *result, TN *src1, TN *src2, TYPE_ID mtype, OPS *ops)
    */
   INT64 src2_val;
   BOOL const_src2 = TN_Value_At_Op (src2, NULL, &src2_val);
+  if (const_src2) src2_val = Signed_Divisor (src2_val, mtype);
   if (const_src2 && Is_Power_Of_2(src2_val, mtype)) {
     Expand_Power_Of_2_Mod (result, src1, src2_val, mtype, ops);
     return;
@@ -1123,6 +1137,7 @@ Expand_DivRem(TN *result, TN *result2, TN *src1, TN *src2, TYPE_ID mtype, OPS *o
   BOOL const_src1 = TN_Value_At_Op (src1, NULL, &src1_val);
   INT64 src2_val;
   BOOL const_src2 = TN_Value_At_Op (src2, NULL, &src2_val);
+  if (const_src2) src2_val = Signed_Divisor (src2_val, mtype);
 
   if (const_src2){
     if (src2_val == 0){ // Division by Zero!

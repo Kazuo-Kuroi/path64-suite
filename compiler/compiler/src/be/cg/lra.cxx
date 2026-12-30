@@ -5136,9 +5136,15 @@ Adjust_X86_Style_For_BB (BB* bb, BOOL* redundant_code, MEM_POOL* pool)
       if (Is_Target_64bit() &&
 	  OP_opnd_size(op, 0) == 64 &&
 	  TN_register_class(result) == ISA_REGISTER_CLASS_integer &&
-	  TN_size(result) < 8 &&
-	  !TN_is_dedicated(result) && !TN_is_global_reg(result))
-	Set_TN_size(result, 8);
+	  TN_size(result) < 8 && !TN_is_dedicated(result)) {
+	if (CG_min_spill_loc_size && TN_has_spill(result)) {
+	  // The TN already has a 4-byte spill location.
+	  tmp_opnd0 = Build_TN_Like(opnd0);
+	  Set_OP_result(op, 0, tmp_opnd0);
+	  add_copy_after = TRUE;
+	} else
+	  Set_TN_size(result, 8);
+      }
     }
 
     OPS ops = OPS_EMPTY;

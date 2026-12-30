@@ -2652,7 +2652,7 @@ static BOOL get_mem_dep(OP *pred_op, OP *succ_op, BOOL *definite, UINT8 *omega)
       VINDEX16 v1 = Current_Dep_Graph->Get_Vertex(pred_wn);
       VINDEX16 v2 = Current_Dep_Graph->Get_Vertex(succ_wn);
       info_src = "LNO";
-      if (v1 != 0 && v2 != 0) {
+      if (v1 != 0 && v2 != 0 && Current_Dep_Graph->In_Same_Loop(v1, v2)) {
 	EINDEX16 edge = Current_Dep_Graph->Get_Edge(v1, v2);
 	BOOL is_must, is_distance;
 	DIRECTION dir;
@@ -2801,6 +2801,23 @@ static BOOL get_mem_dep(OP *pred_op, OP *succ_op, BOOL *definite, UINT8 *omega)
 	else {
 	  switch (Aliased(Alias_Manager, pred_wn, succ_wn)) {
 	  case SAME_LOCATION:
+#ifdef TARG_X8664
+	    // Path64: the OPs can be the two halves of one 8-byte location.
+	    // They never meet if the address does not change.
+	    if (Is_Target_32bit() &&
+		OP_memory_hi(pred_op) != OP_memory_hi(succ_op)) {
+	      if (Is_CG_LOOP_Op(pred_op) && Is_CG_LOOP_Op(succ_op) &&
+		  addr_invariant_in_loop(pred_op) &&
+		  addr_invariant_in_loop(succ_op)) {
+		return_value = verify_mem(FALSE, definite, omega,
+					  pred_op, succ_op, cg_result,
+					  info_src);
+		goto return_point;
+	      }
+	      *definite = FALSE;
+	      break;
+	    }
+#endif
 	    *definite = TRUE;
 	    break;
 	  case POSSIBLY_ALIASED:

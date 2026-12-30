@@ -1781,7 +1781,10 @@ HB_Schedule::Add_OP_To_Sched_Vector (OP *op, BOOL is_fwd)
 	ARC *arc = ARC_LIST_first(arcs);
 	OP *succ_op = ARC_succ(arc);
 	OPSCH *succ_opsch = OP_opsch (succ_op, _hb_map);
-	if (!OPSCH_scheduled(succ_opsch)) {
+	// Path64: with HBS_RELAX_REGANTI <succ_op> may be any OP that writes
+	// a register <op> reads.  Only an addiu feeds the address of <op>.
+	if (!OPSCH_scheduled(succ_opsch) &&
+	    Is_Ldst_Addiu_Pair (opsch, succ_opsch, op, succ_op, arc)) {
 	  INT opndnum = Memory_OP_Base_Opndnum (op);
 #ifdef TARG_X8664
 	  if( opndnum < 0 ){

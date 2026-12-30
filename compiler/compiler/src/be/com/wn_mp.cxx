@@ -9140,6 +9140,7 @@ Create_Vertices(WN *wn, VV_HASH_TABLE *parent_to_child,
       // can't overflow since parent graph has
       // at least the same number of vertices
       VINDEX16 child_v = child_graph->Add_Vertex(wn);
+      child_graph->Set_Loop(child_v, parent_graph->Get_Loop(parent_v));
       parent_to_child->Enter(parent_v,child_v);
       parent_vertices->Push(parent_v);
     }
@@ -9396,6 +9397,9 @@ Copy_Non_MP_Tree_Rec ( WN * tree , V_STACK *mp_vertices,
         Current_Dep_Graph->Erase_Graph();
         Current_Dep_Graph = NULL;
       } else {
+        // the copied loop is a loop of its own
+        UINT32 loop = Current_Dep_Graph->Get_Loop(mp_v);
+        Current_Dep_Graph->Set_Loop(nonmp_v, loop ? loop | 0x80000000 : 0);
         mp_vertices->Push(mp_v);
         mp_to_nonmp->Enter(mp_v,nonmp_v);
       }
