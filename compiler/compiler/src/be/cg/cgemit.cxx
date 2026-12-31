@@ -3630,6 +3630,11 @@ Emit_Loop_Note(BB *bb, FILE *file)
  * ====================================================================
  */
 
+#ifdef TARG_X8664
+// Path64: the position of each BB of the PU in the emitted code, from 1.
+static BB_MAP emit_order = NULL;
+#endif
+
 static void
 EMT_Assemble_BB ( BB *bb, WN *rwn )
 {
@@ -3641,6 +3646,7 @@ EMT_Assemble_BB ( BB *bb, WN *rwn )
   if (!BB_entry(bb)) {
     float fall_thru_freq = 0.0;
     float branch_in_freq = 0.0;
+    float back_freq = 0.0;	// of branches from here on in the code
     BBLIST *edge;
     BB *fall_thru_pred = BB_Fall_Thru_Predecessor(bb);
     FOR_ALL_BB_PREDS(bb, edge) {
@@ -3651,6 +3657,8 @@ EMT_Assemble_BB ( BB *bb, WN *rwn )
 	fall_thru_freq = BB_freq(pred) * BBLIST_prob(succ_edge);
       } else {
 	branch_in_freq += BB_freq(pred) * BBLIST_prob(succ_edge);
+	if (BB_MAP32_Get(emit_order, pred) >= BB_MAP32_Get(emit_order, bb))
+	  back_freq += BB_freq(pred) * BBLIST_prob(succ_edge);
       }
     }
 
@@ -3665,7 +3673,20 @@ EMT_Assemble_BB ( BB *bb, WN *rwn )
       add_p2align = TRUE;
     }
 
-    if (add_p2align ||
+    // Path64: align the top of a hot loop in full.  The processor fetches
+    // code in aligned blocks of 32 bytes, and the same loop can take 25%
+    // longer when it starts late in one.  The top is the first block in the
+    // code that is reached from below, which need not be the loop head.
+    // The padding runs once per entry to the loop, or never.
+    if (CG_loop_align > 1 && CG_opt_level > 0 && !OPT_Space &&
+	back_freq > CG_loop_align_freq &&
+	back_freq > 3.0 * fall_thru_freq) {
+      INT32 log2 = 0;
+      while ((2U << log2) <= CG_loop_align)
+	log2++;
+      fprintf(Asm_File, "\t.p2align %d\n", log2);
+    }
+    else if (add_p2align ||
 	(CG_p2align_freq > 0 &&
 	 branch_in_freq > CG_p2align_freq &&
 	 branch_in_ratio > 0.5)) {
@@ -6936,10 +6957,20 @@ EMT_Emit_PU ( FILE *asm_file, ST *pu, DST_IDX pu_dst, WN *rwn )
 
 
   /* Assemble each basic block in the PU */
+#ifdef TARG_X8664
+  emit_order = BB_MAP32_Create();
+  INT32 emit_pos = 0;
+  for (bb = REGION_First_BB; bb != NULL; bb = BB_next(bb))
+    BB_MAP32_Set(emit_order, bb, ++emit_pos);
+#endif
   for (bb = REGION_First_BB; bb != NULL; bb = BB_next(bb)) {
     Setup_Text_Section_For_BB(bb);
     EMT_Assemble_BB (bb, rwn);
   }
+#ifdef TARG_X8664
+  BB_MAP_Delete(emit_order);
+  emit_order = NULL;
+#endif
   fprintf(asm_file, ".cfi_endproc\n");
 
 #ifdef KEY
