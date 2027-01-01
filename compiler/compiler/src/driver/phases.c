@@ -2538,6 +2538,8 @@ postprocess_ld_args (string_list_t *args, phases_t phase)
             if (file_exists(libgcc)) {
                 add_string(args, "--start-group");
                 add_string(args, libgcc);
+                // (the threads of libc, which -lopenmp needs, call the unwinder)
+                add_library(args, "eh");
                 add_library(args, "c");
                 add_string(args, "--end-group");
             } else {

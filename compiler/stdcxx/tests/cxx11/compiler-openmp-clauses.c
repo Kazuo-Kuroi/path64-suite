@@ -3,7 +3,9 @@
 // tasks, ordered, collapse, locks, private copies of a variable that is used
 // around the region as well, variables both firstprivate and lastprivate.
 //
-//   pathcc [-fpsclang] -mp -O0|-O2|-O3 [-ipa] compiler-openmp-clauses.c
+//   pathcc -fpsclang -mp -O0|-O2|-O3 [-ipa] compiler-openmp-clauses.c
+//
+// (the default front end has OpenMP 2.5: no tasks, collapse, min and max)
 //
 // prints "ok".  (check.py does not run it: it needs the OpenMP library.)
 #include <stdio.h>

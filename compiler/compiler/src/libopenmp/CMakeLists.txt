@@ -38,6 +38,19 @@ if(PATH64_ENABLE_PROFILING)
     path64_add_multitarget_dependencies(openmp_p compiler-stage-libs-C)
 endif()
 
+# The compiler in the build tree looks for omp.h here
+set(openmp_stage_header ${Path64_BINARY_DIR}/include/${PSC_FULL_VERSION}/omp.h)
+add_custom_command(OUTPUT ${openmp_stage_header}
+                   COMMAND ${CMAKE_COMMAND} -E copy
+                           ${CMAKE_CURRENT_SOURCE_DIR}/omp.h ${openmp_stage_header}
+                   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/omp.h
+                   VERBATIM)
+add_custom_target(openmp-headers-stage ALL DEPENDS ${openmp_stage_header})
+
+# (not compiler-stage-libs-C: the library is built with that stage)
+add_dependencies(compiler-stage-libs-CXX openmp-headers-stage)
+path64_add_dependencies_from_multitarget(compiler-stage-libs-CXX openmp openmp-static)
+
 install(FILES omp.h DESTINATION include/${PSC_FULL_VERSION})
 
 if(PATH64_ENABLE_FORTRAN)
