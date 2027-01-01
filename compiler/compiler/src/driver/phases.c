@@ -317,6 +317,17 @@ is_psclang_cpp_cfe_option (const char *name)
            strcmp(name, "-fno-sized-deallocation") == 0;
 }
 
+// OpenMP for psclang: thread-private variables are the run-time library's.
+// (special_options.c defines _OPENMP.)
+static void
+add_psclang_openmp_args (string_list_t *args)
+{
+    if (mpkind == NORMAL_MP) {
+        add_string(args, "-fopenmp=libomp");
+        add_string(args, "-fnoopenmp-use-tls");
+    }
+}
+
 static void
 copy_phase_options (string_list_t *phase_list, phases_t phase)
 {
@@ -1427,6 +1438,7 @@ add_file_args (string_list_t *args, phases_t index)
         
         // language
         add_psclang_language_args(args);
+        add_psclang_openmp_args(args);
         add_psclang_resource_dir(args);
 #ifdef TARG_X8664
         add_psclang_sse_options(args);
@@ -1728,6 +1740,7 @@ add_file_args (string_list_t *args, phases_t index)
         
         add_abi(args);
         add_psclang_language_args(args);
+        add_psclang_openmp_args(args);
         add_psclang_resource_dir(args);
 #ifdef TARG_X8664
         add_psclang_sse_options(args);

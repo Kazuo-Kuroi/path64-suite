@@ -39,6 +39,7 @@
 #include "c2w_func.h"
 #include "c2w_expr.h"
 #include "c2w_misc.h"
+#include "c2w_omp.h"
 #include "c2w_tracer.h"
 
 // clang header files
@@ -180,6 +181,8 @@ public:
   void VisitDeclRefExpr(const DeclRefExpr *expr) {
     const ValueDecl *value = expr->getDecl();
     value = cast<ValueDecl>(value->getCanonicalDecl());
+    if (OMP_captured_expr(value))
+      return;
     // check decl
     if (isa<FunctionDecl>(value) || isa<VarDecl>(value))
       _builder->Get_decl_st(value);
@@ -1016,6 +1019,11 @@ WhirlBuilder::Get_var_st(const clang::VarDecl *decl) {
                (definition = decl->getDefinition()) != NULL)
         AddDeferredVar(definition);
     }
+  }
+  // (the lowering then gives this function each thread's copy)
+  if (ST_is_thread_private(ST_ptr(st)) && CURRENT_SYMTAB != GLOBAL_SYMTAB) {
+    Set_PU_has_mp(Get_Current_PU());
+    Set_FILE_INFO_has_mp(File_info);
   }
   return st;
 }

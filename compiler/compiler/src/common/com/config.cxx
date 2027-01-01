@@ -287,7 +287,8 @@ BOOL LANG_Math_Errno_Set = FALSE;
 BOOL LANG_IEEE_Minus_Zero_On = FALSE;
 BOOL LANG_IEEE_Minus_Zero_Set = FALSE;
 
-BOOL LANG_Enable_CXX_Openmp = FALSE;
+// (on unless -fno-cxx-openmp: the back end after IPA does not get the option)
+BOOL LANG_Enable_CXX_Openmp = TRUE;
 BOOL LANG_Enable_CXX_Openmp_Set = FALSE;
 
 BOOL LANG_Enable_Global_Asm = FALSE;

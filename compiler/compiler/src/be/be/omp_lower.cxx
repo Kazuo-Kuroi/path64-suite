@@ -51,6 +51,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 #include "elf_defines.h"
+#include <map>
 
 #include "defs.h"
 #include "wn.h"
@@ -66,6 +67,7 @@
 #include "cxx_hash.h"
 #include "pu_info.h"
 #include "omp_lower.h"
+#include "wn_mp.h"
 #include "srcpos.h"
 #include "tracing.h"
 #include "lnopt_main.h"
@@ -277,6 +279,163 @@ static void OMP_Prompf_Finish()
  ***********************************************************************/
 
 
+/***********************************************************************
+ *
+ * Path64: a private copy of a variable that is used outside its region as
+ * well gets a symbol of its own.  With one symbol for both, the optimizer
+ * (which sees the regions at -O3, before they are lowered) takes a store in
+ * the region for one to the original: it can delete a store before the region,
+ * or give a use after it the value of the copy.
+ * A nested parallel region that runs serially also needs it, at every level:
+ * it has no frame of its own to hold the copy.
+ *
+ * This runs before anything has parent pointers or alias information.  Only C
+ * and C++ code gets it: Fortran has storage association.
+ *
+ ***********************************************************************/
+typedef std::map<ST_IDX, INT> ST_COUNT;
+
+static void Count_Symbols(WN *wn, ST_COUNT &count)
+{
+  if (wn == NULL) return;
+  if (OPERATOR_has_sym(WN_operator(wn)) && WN_st_idx(wn) != ST_IDX_ZERO)
+    count[WN_st_idx(wn)]++;
+  if (WN_operator(wn) == OPR_BLOCK) {
+    for (WN *stmt = WN_first(wn); stmt; stmt = WN_next(stmt))
+      Count_Symbols(stmt, count);
+  }
+  else
+    for (INT i = 0; i < WN_kid_count(wn); i++)
+      Count_Symbols(WN_kid(wn, i), count);
+}
+
+static void Replace_Symbol(WN *wn, ST_IDX from, ST_IDX to)
+{
+  if (wn == NULL) return;
+  if (OPERATOR_has_sym(WN_operator(wn)) && WN_st_idx(wn) == from)
+    WN_st_idx(wn) = to;
+  if (WN_operator(wn) == OPR_BLOCK) {
+    for (WN *stmt = WN_first(wn); stmt; stmt = WN_next(stmt))
+      Replace_Symbol(stmt, from, to);
+  }
+  else
+    for (INT i = 0; i < WN_kid_count(wn); i++)
+      Replace_Symbol(WN_kid(wn, i), from, to);
+}
+
+// The exception pointer and filter: the exception information of the PU names
+// them, and the region gets its own from there.
+static BOOL Is_Exception_Variable(ST_IDX st_idx)
+{
+  if (!PU_misc_info(Get_Current_PU())) return FALSE;
+  INITV_IDX val = INITO_val(PU_misc_info(Get_Current_PU()));
+  if (INITV_kind(val) == INITVKIND_BLOCK)
+    val = INITV_blk(val);
+  for (INT i = 0; i < 2 && val; i++, val = INITV_next(val))
+    if (INITV_kind(val) == INITVKIND_VAL && TCON_uval(INITV_tc_val(val)) == st_idx)
+      return TRUE;
+  return FALSE;
+}
+
+static BOOL Can_Separate(ST_IDX st_idx)
+{
+  ST *st = ST_ptr(st_idx);
+  if (Is_Exception_Variable(st_idx))
+    return FALSE;
+  if (ST_class(st) != CLASS_VAR || ST_base_idx(st) != st_idx || ST_is_thread_private(st) ||
+      ST_assigned_to_dedicated_preg(st) || TY_size(ST_type(st)) == 0)
+    return FALSE;
+  switch (ST_sclass(st)) {
+    case SCLASS_AUTO: case SCLASS_PSTATIC: case SCLASS_FSTATIC: case SCLASS_COMMON:
+    case SCLASS_DGLOBAL: case SCLASS_UGLOBAL: case SCLASS_EXTERN: case SCLASS_FORMAL:
+      return TRUE;
+    default:
+      return FALSE;
+  }
+}
+
+static ST_IDX Separate_Symbol(ST_IDX original)
+{
+  ST *copy = New_ST(CURRENT_SYMTAB);
+  ST *st = ST_ptr(original);
+  ST_Init(copy, ST_name_idx(st), CLASS_VAR, SCLASS_AUTO, EXPORT_LOCAL, ST_type(st));
+  if (ST_addr_saved(st)) Set_ST_addr_saved(copy);
+  if (ST_addr_passed(st)) Set_ST_addr_passed(copy);
+  Note_Private_Copy(ST_st_idx(copy), original);
+  return ST_st_idx(copy);
+}
+
+// BLOCK holds WN, when it is a statement; PARALLEL is the closest parallel
+// region around it.
+static void Separate_Private_Copies(WN *wn, WN *block, WN *parallel, ST_COUNT &total)
+{
+  if (wn == NULL) return;
+  if (WN_operator(wn) == OPR_REGION && WN_region_kind(wn) == REGION_KIND_MP) {
+    WN *pragmas = WN_region_pragmas(wn);
+    const BOOL is_parallel = WN_first(pragmas) != NULL &&
+      WN_operator(WN_first(pragmas)) == OPR_PRAGMA &&
+      (WN_pragma(WN_first(pragmas)) == WN_PRAGMA_PARALLEL_BEGIN ||
+       WN_pragma(WN_first(pragmas)) == WN_PRAGMA_PARALLEL_DO ||
+       WN_pragma(WN_first(pragmas)) == WN_PRAGMA_PARALLEL_SECTIONS);
+    ST_COUNT inside;
+    Count_Symbols(WN_region_body(wn), inside);
+    for (WN *prag = WN_first(pragmas); prag; prag = WN_next(prag)) {
+      if (WN_operator(prag) != OPR_PRAGMA ||
+          (WN_pragma(prag) != WN_PRAGMA_LOCAL && WN_pragma(prag) != WN_PRAGMA_FIRSTPRIVATE))
+        continue;
+      const ST_IDX st = WN_st_idx(prag);
+      if (st == ST_IDX_ZERO || !Can_Separate(st) || inside[st] == 0)
+        continue;
+      // (the pragmas count too)
+      INT named = 0;
+      BOOL plain = TRUE;
+      for (WN *other = WN_first(pragmas); other; other = WN_next(other))
+        if (WN_operator(other) == OPR_PRAGMA && WN_st_idx(other) == st) {
+          named++;
+          plain &= WN_pragma(other) == WN_pragma(prag);
+        }
+      if (!plain || total[st] == inside[st] + named)
+        continue;
+      if (WN_pragma(prag) == WN_PRAGMA_FIRSTPRIVATE && block == NULL)
+        continue;
+      const ST_IDX copy = Separate_Symbol(st);
+      Replace_Symbol(WN_region_body(wn), st, copy);
+      for (WN *other = WN_first(pragmas); other; other = WN_next(other))
+        if (WN_operator(other) == OPR_PRAGMA && WN_st_idx(other) == st)
+          WN_st_idx(other) = copy;
+      total[copy] = inside[copy] = inside[st];
+      total[st] -= inside[st] + named;
+      inside[st] = 0;
+      total[copy] += named;
+      if (WN_pragma(prag) == WN_PRAGMA_FIRSTPRIVATE) {
+        const TY_IDX ty = ST_type(ST_ptr(st));
+        WN *init = WN_Stid(TY_mtype(ty), 0, ST_ptr(copy), ty,
+                           WN_Ldid(TY_mtype(ty), 0, st, ty));
+        WN_Set_Linenum(init, WN_Get_Linenum(wn));
+        WN_INSERT_BlockBefore(block, wn, init);
+        // (what a loop or a section names is shared around it)
+        if (is_parallel && parallel != NULL) {
+          WN *local = WN_CreatePragma(WN_PRAGMA_LOCAL, ST_ptr(copy), 0, 0);
+          WN_set_pragma_omp(local);
+          WN_set_pragma_compiler_generated(local);
+          WN_INSERT_BlockLast(WN_region_pragmas(parallel), local);
+        }
+        total[copy]++;
+        total[st]++;
+      }
+    }
+    if (is_parallel)
+      parallel = wn;
+  }
+  if (WN_operator(wn) == OPR_BLOCK) {
+    for (WN *stmt = WN_first(wn); stmt; stmt = WN_next(stmt))
+      Separate_Private_Copies(stmt, wn, parallel, total);
+  }
+  else
+    for (INT i = 0; i < WN_kid_count(wn); i++)
+      Separate_Private_Copies(WN_kid(wn, i), NULL, parallel, total);
+}
+
 WN *OMP_Prelower(PU_Info *current_pu, WN *pu)
 {
   // one time initializations
@@ -290,6 +449,15 @@ WN *OMP_Prelower(PU_Info *current_pu, WN *pu)
 
   WN_TO_BOOL_HASH index_priv_set(NUM_HASH_ELEMENTS, &omp_pool);
   Index_Priv_From_OMPL = &index_priv_set;
+
+  // (before there are pointers to thread-private variables, which the lowering
+  // has to recognize)
+  if (PU_c_lang(Get_Current_PU()) || PU_cxx_lang(Get_Current_PU())) {
+    ST_COUNT total;
+    Clear_Private_Copies();
+    Count_Symbols(pu, total);
+    Separate_Private_Copies(pu, NULL, NULL, total);
+  }
 
     // Rename_Privatized_COMMON() doesn't know about parent maps, so run it now
   RENAMING_STACK rename_common_stack(&omp_pool);

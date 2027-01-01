@@ -110,6 +110,7 @@ set(clangfe_sources
   c2w_lambda.cxx
   c2w_ldst.cxx
   c2w_misc.cxx
+  c2w_omp.cxx
   c2w_path64.cxx
   c2w_result.cxx
   c2w_scope.cxx

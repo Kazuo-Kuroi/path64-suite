@@ -918,7 +918,7 @@ I-xall	;		FTN	ffe	self
         "enable OpenMP trace points"
 #ifdef KEY
 -fopenmp		;		Cc	cfe	self
-        ""
+        "enable the multiprocessing directives (same as -mp)"
 #endif
 #ifndef KEY
 -dsm_clone		;		ALL	ipl,be,d	self

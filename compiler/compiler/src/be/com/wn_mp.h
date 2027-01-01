@@ -123,6 +123,10 @@ extern void MP_Fix_Dependence_Graph(PU_Info *parent_pu_info,
 extern WN * Copy_Non_MP_Tree ( WN * tree );
 
 extern DST_IDX Find_DST_From_ST ( ST *st, PU_Info *pu_info );
+/* Path64: private copies that have a symbol of their own (omp_lower.cxx), and
+   the variables they are copies of, for the debug information of the PU */
+extern void Clear_Private_Copies ( void );
+extern void Note_Private_Copy ( ST_IDX copy, ST_IDX original );
 extern void
 Create_New_DST ( DST_INFO_IDX dst, ST *st , BOOL append_to_nested );
 

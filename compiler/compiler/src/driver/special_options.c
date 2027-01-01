@@ -293,6 +293,11 @@ add_special_options (void)
 		flag = add_string_option(O_D, "_OPENMP=199810");
 #endif
 		prepend_option_seen (flag);
+		if (option_was_seen(O_fpsclang)) {
+			// Clang defines a later version itself
+			flag = add_string_option(O_U, "_OPENMP");
+			prepend_option_seen (flag);
+		}
 	}
 
 	if (olevel == UNDEFINED) {

@@ -34,6 +34,7 @@
 */
 
 #define __STDC_LIMIT_MACROS
+#include <map>
 #include <stdint.h>
 #ifdef USE_PCH
 #include "be_com_pch.h"
@@ -2081,9 +2082,28 @@ Add_DST_variable ( ST *st, DST_INFO_IDX parent_dst,
 }
 
 
+static std::map<ST_IDX, ST_IDX> Private_Copies;
+
+extern void
+Clear_Private_Copies ( void )
+{
+  Private_Copies.clear();
+}
+
+extern void
+Note_Private_Copy ( ST_IDX copy, ST_IDX original )
+{
+  Private_Copies[copy] = original;
+}
+
 extern DST_IDX 
 Find_DST_From_ST ( ST *st, PU_Info *pu_info )
 {
+  // (a copy of a copy, too)
+  std::map<ST_IDX, ST_IDX>::const_iterator copy;
+  while ((copy = Private_Copies.find(ST_st_idx(st))) != Private_Copies.end())
+    st = ST_ptr(copy->second);
+
   DST_INFO_IDX	dst, child_idx;
   DST_INFO      *info;
   INT32		level, index;
@@ -2769,6 +2789,19 @@ Process_PU_Exc_Info ( INITO_IDX old_inito, VAR_TABLE * vtab )
         ST_IDX st = TCON_uval(INITV_tc_val(old_initv_ref));
         INITV_Set_VAL(new_initv_ref, Enter_tcon (Host_To_Targ (MTYPE_U4, st)),
                       INITV_repeat2(old_initv_ref));
+        old_initv = INITV_next(old_initv);
+        prev = new_initv;
+      }
+      break;
+
+      case INITVKIND_SYMOFF:
+      {
+        // Path64: a typeinfo object, as psclang writes it
+        ST_IDX st = INITV_st(old_initv_ref);
+        Is_True (ST_IDX_level(st) == GLOBAL_SYMTAB,
+                 ("Unexpected local symbol in the typeinfo table"));
+        INITV_Set_SYMOFF(new_initv_ref, INITV_repeat1(old_initv_ref), st,
+                         INITV_ofst(old_initv_ref));
         old_initv = INITV_next(old_initv);
         prev = new_initv;
       }
@@ -3903,6 +3936,7 @@ Localize_Variable ( VAR_TABLE *v, VAR_TYPE vtype, OPERATOR opr,
     case MPP_PDO:
     case MPP_ORPHANED_PDO:
     case MPP_PARALLEL_REGION:
+    case MPP_PARALLEL_DO:  // Path64: an object in the loop body (psclang)
       break;
     default:
       Fail_FmtAssertion("non-POD object invalidly privatized on construct "
@@ -8200,50 +8234,26 @@ static WN * Gen_MP_ParallelRegion (ST * proc, WN * uplink, WN * nconst,
   return ( wn );
 }
 
-/* Generate an OMP begin_SPR call */
-extern WN *Gen_OMP_Begin_SPR (MP_process_type mpt) {
-  WN *wn;
-  UINT64 flag;
-
-  wn = WN_Create (OPC_VCALL, 1);
-  WN_st_idx(wn) = GET_MPRUNTIME_ST (MPR_OMP_BEGIN_SPR);
+/* Generate the call that starts (ends) a nested parallel region in the serial
+   copy of the region around it.  Path64: the run-time library has no
+   __omp_begin_spr and __omp_end_spr, these are its calls for that. */
+static WN *Gen_SPR_Call (MPRUNTIME rtcall) {
+  WN *wn = WN_Create (OPC_VCALL, 0);
+  WN_st_idx(wn) = GET_MPRUNTIME_ST (rtcall);
   WN_Set_Call_Non_Data_Mod ( wn );
   WN_Set_Call_Non_Data_Ref ( wn );
   WN_Set_Call_Non_Parm_Mod ( wn );
   WN_Set_Call_Non_Parm_Ref ( wn );
   WN_linenum(wn) = line_number;
-
-  if (mpt == MPP_PARALLEL_REGION) flag = 0;
-  else flag = 0x1;
-
-  WN_kid0(wn) = WN_CreateParm (MTYPE_U8,
-                               WN_CreateIntconst (OPC_U8INTCONST, flag),
-                               Be_Type_Tbl(MTYPE_U8),
-                               WN_PARM_BY_VALUE);
   return wn;
 }
 
-/* Generate an OMP end_SPR call */
+extern WN *Gen_OMP_Begin_SPR (MP_process_type mpt) {
+  return Gen_SPR_Call (MPR_OMP_SERIALIZED_PARALLEL);
+}
+
 extern WN *Gen_OMP_End_SPR (MP_process_type mpt) {
-  WN *wn;
-  UINT64 flag;
-
-  wn = WN_Create (OPC_VCALL, 1);
-  WN_st_idx(wn) = GET_MPRUNTIME_ST (MPR_OMP_END_SPR);
-  WN_Set_Call_Non_Data_Mod ( wn );
-  WN_Set_Call_Non_Data_Ref ( wn );
-  WN_Set_Call_Non_Parm_Mod ( wn );
-  WN_Set_Call_Non_Parm_Ref ( wn );
-  WN_linenum(wn) = line_number;
-
-  if (mpt == MPP_PARALLEL_REGION) flag = 0;
-  else flag = 0x1;
-
-  WN_kid0(wn) = WN_CreateParm (MTYPE_U8,
-                               WN_CreateIntconst (OPC_U8INTCONST, flag),
-                               Be_Type_Tbl(MTYPE_U8),
-                               WN_PARM_BY_VALUE);
-  return wn;
+  return Gen_SPR_Call (MPR_OMP_END_SERIALIZED_PARALLEL);
 }
 
 static WN *Gen_OMP_Pdo_Ordered_Begin (WN *lb, WN *stride) {
@@ -12564,7 +12574,9 @@ Process_Parallel_Region ( void )
   stmt_block = Walk_and_Localize ( stmt_block, var_table, &lps, TRUE , 
                                    &non_pod_finalization_nodes );
 #if defined (KEY) 
-  if (LANG_Enable_CXX_Openmp && PU_misc_info(PU_Info_pu(ppuinfo)))
+  // (in C it is a list of nested functions)
+  if (LANG_Enable_CXX_Openmp && PU_misc_info(PU_Info_pu(ppuinfo)) &&
+      PU_src_lang(PU_Info_pu(ppuinfo)) == PU_CXX_LANG)
   { // C++
     Is_True (parallel_proc, ("Parallel block unavailable"));
     PU_IDX pu_idx = ST_pu(parallel_proc);

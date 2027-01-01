@@ -450,6 +450,11 @@ main (int argc, char *argv[])
 	    mem_model != M_SMALL) {
 	  error("-static/--static can only be used with -mcmodel=small");
 	}
+	// -fopenmp is the user's -mp too (it also goes to the GNU front end)
+	if (option_was_seen(O_fopenmp) && mpkind != NORMAL_MP) {
+	  toggle(&mpkind, NORMAL_MP);
+	  add_option_seen(O_mp);
+	}
 	// bug 10031
 	if (option_was_seen(O_static_data) &&
 	    mpkind == NORMAL_MP) {

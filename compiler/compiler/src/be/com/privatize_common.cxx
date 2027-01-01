@@ -48,6 +48,7 @@
  * ==================================================================== */
 
 #if HAVE_ALLOCA_H
+#include <map>
 #include <alloca.h>
 #endif
 #include "elf_defines.h"
@@ -416,7 +417,7 @@ Rename_Privatized_COMMON(WN *wn, RENAMING_STACK *stack)
 static ST *Create_Local_Threadprivate_Symbol(ST *old_st)
 {
   ST_SCLASS sclass = ST_sclass(old_st);
-  Is_True(SCLASS_Is_Not_PU_Local(sclass),
+  Is_True(SCLASS_Is_Not_PU_Local(sclass) || sclass == SCLASS_PSTATIC,
           ("Create_Local_Symbol() called for ST with sclass %d",
            (INT) sclass ) );
 
@@ -449,16 +450,35 @@ static ST *Create_Local_Threadprivate_Symbol(ST *old_st)
  * Create a new symbol table entry for a symbol that has global scope and 
  * pointer type for the old symbol
  *
+ * Path64: all functions of a file use the same one.  The one for a static
+ * variable of a function is the function's, with a name of its own.
+ *
  ***********************************************************************/
+static std::map<ST_IDX, ST_IDX> Global_Threadprivate_Symbols;
+
 static ST *Create_Global_Threadprivate_Symbol(ST *old_st)
 {
+  const BOOL is_global = ST_level(old_st) == GLOBAL_SYMTAB;
+  if (is_global) {
+    std::map<ST_IDX, ST_IDX>::const_iterator made =
+      Global_Threadprivate_Symbols.find(ST_st_idx(old_st));
+    if (made != Global_Threadprivate_Symbols.end())
+      return ST_ptr(made->second);
+  }
+
   char *new_name, *old_name = ST_name(old_st);
-  new_name = (char *) alloca(strlen(old_name) + 32);
-  sprintf(new_name, "__thdprv_common_%s", old_name);
+  new_name = (char *) alloca(strlen(old_name) + 48);
+  if (is_global)
+    sprintf(new_name, "__thdprv_common_%s", old_name);
+  else {
+    static INT count = 0;
+    sprintf(new_name, "__thdprv_common_%s.%d", old_name, ++count);
+  }
 
   ST *new_thdprv_st = New_ST(GLOBAL_SYMTAB); 
 
-  ST_SCLASS sclass = (ST_sclass (old_st) == SCLASS_FSTATIC) ?
+  ST_SCLASS sclass = (ST_sclass (old_st) == SCLASS_FSTATIC ||
+                      ST_sclass (old_st) == SCLASS_PSTATIC) ?
                                 SCLASS_FSTATIC : SCLASS_COMMON;
 
   TY_IDX old_ty_idx, new_ty_idx;
@@ -467,6 +487,8 @@ static ST *Create_Global_Threadprivate_Symbol(ST *old_st)
   new_ty_idx = Make_Pointer_Type(Make_Pointer_Type(old_ty_idx));
   ST_Init(new_thdprv_st, Save_Str(new_name), ST_class(old_st), sclass,
           ST_export(old_st), new_ty_idx);
+  if (is_global)
+    Global_Threadprivate_Symbols[ST_st_idx(old_st)] = ST_st_idx(new_thdprv_st);
 
   if (Debug_Level > 0) {
     DST_INFO_IDX dst_idx = Find_DST_From_ST(old_st, Current_PU_Info);
@@ -576,13 +598,16 @@ Rename_Threadprivate_COMMON(WN* pu, WN* parent, WN *wn, RENAMING_STACK *stack, R
                                   WN_rtype(wn), 
                                   WN_desc(wn)),
                    ofst,
-                   ST_type(st),
-                   Make_Pointer_Type(ST_type(st),FALSE),
+                   // Path64: the type and field of the access: the variable
+                   // can be a structure
+                   WN_ty(wn),
+                   Make_Pointer_Type(WN_ty(wn),FALSE),
                    WN_CreateLdid(
                      OPCODE_make_op(OPR_LDID,
                                     TY_mtype(ST_type(new_st)),
                                     TY_mtype(ST_type(new_st))),
-                     0, new_st, ST_type(new_st)));
+                     0, new_st, ST_type(new_st)),
+                   WN_field_id(wn));
         for (INT kidno = 0; kidno < WN_kid_count(parent); kidno++) 
           if (WN_kid(parent, kidno) == wn)
             WN_kid(parent, kidno) = new_wn;
@@ -594,13 +619,14 @@ Rename_Threadprivate_COMMON(WN* pu, WN* parent, WN *wn, RENAMING_STACK *stack, R
         new_wn = WN_CreateIstore(
                    OPCODE_make_op(OPR_ISTORE,WN_rtype(wn),WN_desc(wn)),
                    ofst,
-                   Make_Pointer_Type(ST_type(st),FALSE),
+                   Make_Pointer_Type(WN_ty(wn),FALSE),
                    WN_COPY_Tree(WN_kid(wn,0)),
                    WN_CreateLdid(
                      OPCODE_make_op(OPR_LDID,
                                     TY_mtype(ST_type(new_st)),
                                     TY_mtype(ST_type(new_st))),
-                     0, new_st, ST_type(new_st)));
+                     0, new_st, ST_type(new_st)),
+                   WN_field_id(wn));
 	if (WN_operator(parent) == OPR_BLOCK)
 	{
           WN_INSERT_BlockBefore(parent, wn, new_wn);

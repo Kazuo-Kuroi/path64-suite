@@ -916,6 +916,23 @@ Update_Caller_MP_Pragmas(ST* s, WN *wn)
   WN *tmp = wn;
   while (tmp) {
     if (WN_opcode(tmp) == OPC_REGION && REGION_is_mp(tmp)) {
+      // Path64: the exception pointer and filter are the caller's own (see
+      // Get_Current_PU's exception information), one pair for each parallel
+      // region.  A second copy for a loop in it is not the one the landing
+      // pads set.
+      BOOL needed = TRUE;
+      if (ST_one_per_pu (s)) {
+        WN *pragma = WN_first(WN_region_pragmas(tmp));
+        const INT id = pragma ? WN_pragma(pragma) : WN_PRAGMA_UNDEFINED;
+        needed = id == WN_PRAGMA_PARALLEL_BEGIN || id == WN_PRAGMA_PARALLEL_DO ||
+                 id == WN_PRAGMA_PARALLEL_SECTIONS || id == WN_PRAGMA_PARALLEL_WORKSHARE ||
+                 id == WN_PRAGMA_DOACROSS;
+        for (; needed && pragma; pragma = WN_next(pragma))
+          if (WN_opcode(pragma) == OPC_PRAGMA && WN_pragma(pragma) == WN_PRAGMA_LOCAL &&
+              WN_st_idx(pragma) == ST_st_idx(s))
+            needed = FALSE;
+      }
+      if (needed)
       	wnv.push_back (tmp);
     }
     tmp = LWN_Get_Parent(tmp);

@@ -2181,11 +2181,12 @@ WhirlDeclBuilder::ConvertDecl(const Decl *decl) {
         ConvertObjCProtocol(cast<ObjCProtocolDecl>(decl));
         break;
 #endif
-#ifdef C2W_ENABLE_OPENMP
+    case Decl::OMPDeclareReduction:
+      OMP_unsupported(_builder, "'declare reduction'", decl->getLocation());
+      break;
     case Decl::OMPThreadPrivate:
-        ConvertOMPThreadPrivate(cast<OMPThreadPrivateDecl>(decl));
-        break;
-#endif
+      Convert_OMP_threadprivate(_builder, cast<OMPThreadPrivateDecl>(decl));
+      break;
     case Decl::ParmVar:
       ConvertParmVar(cast<ParmVarDecl>(decl));
       break;

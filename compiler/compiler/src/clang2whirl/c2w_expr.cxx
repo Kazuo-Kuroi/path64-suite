@@ -4714,7 +4714,7 @@ Result
 WhirlExprBuilder::ConvertLambdaFieldRefExpr(const DeclRefExpr *expr) {
   TRACE_FUNC();
 
-  const ValueDecl *value = expr->getDecl();
+  const ValueDecl *value = OMP_bound_decl(expr->getDecl());
   const auto *var_decl = dyn_cast<VarDecl>(value->getCanonicalDecl());
   const FieldDecl *fld = var_decl ? _builder->LambdaHelper().GetCapFld(var_decl) : NULL;
   if(fld) {
@@ -4752,6 +4752,11 @@ Result
 WhirlExprBuilder::ConvertDeclRefExpr(const DeclRefExpr *expr) {
   TRACE_FUNC();
 
+  // an OpenMP private copy, or an expression in a clause
+  const ValueDecl *value = OMP_bound_decl(expr->getDecl());
+  if (const Expr *captured = OMP_captured_expr(value))
+    return ConvertExpr(captured);
+
   // convert declref in lambda
   if(_builder->LambdaHelper().IsInLambda()) {
     Result lambda_node = ConvertLambdaFieldRefExpr(expr);
@@ -4760,7 +4765,6 @@ WhirlExprBuilder::ConvertDeclRefExpr(const DeclRefExpr *expr) {
     }
   }
 
-  const ValueDecl *value = expr->getDecl();
   // get the canonical decl
   value = cast<ValueDecl>(value->getCanonicalDecl());
 

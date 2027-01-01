@@ -39,6 +39,7 @@
 #include "clanginc.h"
 #include "c2w_builder.h"
 #include "c2w_map.h"
+#include "c2w_omp.h"
 
 typedef struct break_continue_info_t {
   size_t            dtor_depth;
@@ -270,6 +271,12 @@ private:
   WN *Convert_in_scope(llvm::ArrayRef<const clang::Stmt *> stmts, const clang::Stmt *whole);
   WN *Convert_condition(const clang::Expr *cond);
   WN *Convert_loop_marker(const clang::Stmt *marker);
+
+  // Path64: statements made by PARTS, each a full statement, in one scope
+  WN *Convert_parts(const std::vector<std::function<WN *()> > &parts, const clang::Stmt *whole);
+  // the body of a loop that is made by the caller, with its continue label
+  WN *Convert_iteration(const clang::Stmt *body);
+  friend class OMP_converter;
 
 public:
   WN *ConvertStmt(const clang::Stmt *stmt);

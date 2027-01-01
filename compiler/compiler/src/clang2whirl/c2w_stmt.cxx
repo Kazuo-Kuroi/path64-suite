@@ -42,6 +42,7 @@
 
 // clang header files
 #include "clanginc.h"
+#include "clang/AST/StmtOpenMP.h"
 
 using namespace clang;
 
@@ -1281,6 +1282,9 @@ manual_unwinding_needed()
   return cleanups_seen;
 }
 
+// Inside an MP region, whose statements an exception does not leave.
+static int mp_region_depth;
+
 // Zero represents no handler, but possibly an associated landing pad.
 static void
 Append_cleanup(INITV_IDX& iv)
@@ -1501,6 +1505,17 @@ WN *
 WhirlStmtBuilder::Setup_eh_region(WN *wn, SRCPOS spos, bool for_unwinding, bool is_dtor_or_ctor_call) {
   Is_True(FindCallWn(wn) != NULL,
           ("EH region should enclose a function call at least"));
+
+  // Without a handler in the MP region, an exception ends the program.
+  if (mp_region_depth && !for_unwinding && !catch_parameter_initialization) {
+    int i = scope_cleanup_i;
+    while (i >= 0 && !isa<CXXTryStmt>(scope_cleanup_stack[i].stmt))
+      --i;
+    if (i < 0) {
+      WN_Set_Linenum(wn, spos);
+      return wn;
+    }
+  }
 
   INITV_IDX iv = 0;
   LABEL_IDX pad = 0;
@@ -3356,6 +3371,111 @@ WN *WhirlStmtBuilder::Convert_in_scope(llvm::ArrayRef<const Stmt *> stmts,
   return wn;
 }
 
+static std::map<const Stmt *, const std::function<WN *()> *> made_parts;
+
+WN *WhirlStmtBuilder::Convert_parts(const std::vector<std::function<WN *()> > &parts,
+                                    const Stmt *whole) {
+  std::vector<const Stmt *> stmts;
+  for (const std::function<WN *()> &part : parts) {
+    const Stmt *marker = new (*_builder->Context()) NullStmt(whole->getLocStart());
+    made_parts[marker] = &part;
+    stmts.push_back(marker);
+  }
+  WN *wn = Convert_in_scope(stmts, whole);
+  for (const Stmt *marker : stmts)
+    made_parts.erase(marker);
+  return wn;
+}
+
+WN *WhirlStmtBuilder::Convert_iteration(const Stmt *body) {
+  LABEL_IDX break_label = (LABEL_IDX)0, continue_label = (LABEL_IDX)0;
+  Record_Loop_Switch(Stmt::ForStmtClass, break_label, continue_label);
+  const CompoundStmt *scope = dyn_cast<CompoundStmt>(body);
+  if (scope == NULL) {
+    Stmt *stmts[] = { const_cast<Stmt *>(body) };
+    scope = new (*_builder->Context())
+      CompoundStmt(*_builder->Context(), stmts, body->getLocStart(), body->getLocEnd());
+    made_scopes[scope] = body;
+  }
+  WN *wn = ConvertCompoundStmt(scope);
+  if (wn)
+    WN_INSERT_BlockLast(WhirlBlockUtil::getCurrentBlock(), wn);
+  Pop_Loop_Switch(Stmt::ForStmtClass, break_label, continue_label);
+  if (continue_label)
+    Append_label(continue_label, SetSrcPos(getEndLocation(body)));
+  return NULL;
+}
+
+// Everything that a call, a throw or a jump looks at to find out what is alive
+// and who handles it.
+struct MP_region_state::Saved {
+  DTOR_CALL_STACK dtors;
+  DTOR_COPY_STACK temporaries;
+  std::vector<SCOPE_CLEANUP_INFO> scopes;
+  std::list<EH_CLEANUP_ENTRY> pads;
+  std::vector<ExpressionCleanup> expression;
+  DTOR_ST_VECTOR constructor;
+  std::vector<ST_IDX> guards;
+  std::vector<WN *> guard_blocks;
+  const CompoundStmt *current, *enclosing_try;
+  BOOL in_catch;
+  bool handler, constructor_context, catch_parameter;
+  int walk_depth;
+};
+
+MP_region_state::MP_region_state() : _saved(new Saved) {
+  Saved &s = *_saved;
+  s.dtors.swap(dtor_call_stack);
+  s.temporaries.swap(dtor_for_copy_ctor_stack);
+  s.scopes.assign(scope_cleanup_stack, scope_cleanup_stack + scope_cleanup_i + 1);
+  scope_cleanup_i = -1;
+  s.pads.swap(cleanup_list_for_eh);
+  s.expression.swap(expression_cleanups);
+  s.constructor.swap(constructor_cleanups);
+  s.guards.swap(conditional_temporary_guards);
+  s.guard_blocks.swap(conditional_temporary_init_blocks);
+  s.current = current_stmt;
+  s.enclosing_try = try_stmt;
+  s.in_catch = in_catch_stmt;
+  s.handler = processing_handler;
+  s.constructor_context = constructor_cleanup_context;
+  s.catch_parameter = catch_parameter_initialization;
+  s.walk_depth = eh_region_walk_depth;
+  current_stmt = try_stmt = NULL;
+  in_catch_stmt = FALSE;
+  processing_handler = constructor_cleanup_context = catch_parameter_initialization = false;
+  eh_region_walk_depth = 0;
+  unfinished_temporaries.push_back(Unfinished_temporaries());
+  mp_region_depth++;
+}
+
+MP_region_state::~MP_region_state() {
+  Saved &s = *_saved;
+  Is_True(scope_cleanup_i == -1 && cleanup_list_for_eh.empty() &&
+          dtor_call_stack.empty() && dtor_for_copy_ctor_stack.empty(),
+          ("cleanups left at the end of an MP region"));
+  mp_region_depth--;
+  unfinished_temporaries.pop_back();
+  s.dtors.swap(dtor_call_stack);
+  s.temporaries.swap(dtor_for_copy_ctor_stack);
+  // (the stack only grows)
+  std::copy(s.scopes.begin(), s.scopes.end(), scope_cleanup_stack);
+  scope_cleanup_i = (INT32) s.scopes.size() - 1;
+  s.pads.swap(cleanup_list_for_eh);
+  s.expression.swap(expression_cleanups);
+  s.constructor.swap(constructor_cleanups);
+  s.guards.swap(conditional_temporary_guards);
+  s.guard_blocks.swap(conditional_temporary_init_blocks);
+  current_stmt = s.current;
+  try_stmt = s.enclosing_try;
+  in_catch_stmt = s.in_catch;
+  processing_handler = s.handler;
+  constructor_cleanup_context = s.constructor_context;
+  catch_parameter_initialization = s.catch_parameter;
+  eh_region_walk_depth = s.walk_depth;
+  delete _saved;
+}
+
 // Convert a condition and destroy its temporaries before the result is used.
 // The statements that it needs go to the current block.
 WN *WhirlStmtBuilder::Convert_condition(const Expr *cond) {
@@ -3953,6 +4073,9 @@ WN *WhirlStmtBuilder::ConvertStmt(const Stmt *stmt) {
   WN *wn = NULL;
   SRCPOS srcpos = SetSrcPos(getLocation(stmt));
 
+  if (const OMPExecutableDirective *omp = dyn_cast<OMPExecutableDirective>(stmt))
+    return Convert_OMP_directive(_builder, *this, omp);
+
   switch (stmt->getStmtClass()) {
     case Stmt::GCCAsmStmtClass:
       wn = ConvertGCCAsmStmt(cast<GCCAsmStmt>(stmt));
@@ -4023,6 +4146,10 @@ WN *WhirlStmtBuilder::ConvertStmt(const Stmt *stmt) {
         break;
 #endif
     case Stmt::NullStmtClass:
+      if (made_parts.count(stmt)) {
+        wn = (*made_parts[stmt])();
+        break;
+      }
       if (!cond_var_loops.empty())
         wn = Convert_loop_marker(stmt);
       break;
@@ -4034,10 +4161,6 @@ WN *WhirlStmtBuilder::ConvertStmt(const Stmt *stmt) {
     case Stmt::ObjCAtTryStmtClass:
     case Stmt::ObjCAutoreleasePoolStmtClass:
     case Stmt::ObjCForCollectionStmtClass:
-        break;
-#endif
-#ifdef C2W_ENABLE_OPENMP
-    case Stmt::OMPExecutableDirectiveClass:
         break;
 #endif
     case Stmt::ReturnStmtClass:
