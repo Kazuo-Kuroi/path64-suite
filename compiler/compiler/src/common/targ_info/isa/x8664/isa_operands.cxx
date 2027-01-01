@@ -1355,15 +1355,27 @@ int main()
   Operand(0, int64, opnd1);
   Operand(1, uimm8, opnd2);
 
+  Instruction_Group("variable shifts8",
+		    TOP_ror8,
+		    TOP_rol8,
+		    TOP_UNDEFINED);
+  Result(0, int8);
+  Operand(0, int8, opnd1);
+  Operand(1, cl,   opnd2);
+
+  Instruction_Group("variable shifts16",
+		    TOP_ror16,
+		    TOP_rol16,
+		    TOP_UNDEFINED);
+  Result(0, int16);
+  Operand(0, int16, opnd1);
+  Operand(1, cl,    opnd2);
+
   Instruction_Group("variable shifts32",
 		    TOP_sar32,
 		    TOP_shl32,
 		    TOP_shr32,
-		    TOP_ror8,
-		    TOP_ror16,
 		    TOP_ror32,
-		    TOP_rol8,
-		    TOP_rol16,
 		    TOP_rol32,
 		    TOP_UNDEFINED);
   Result(0, int32);

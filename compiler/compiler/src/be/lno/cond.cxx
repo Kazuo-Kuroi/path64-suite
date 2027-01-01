@@ -2310,6 +2310,23 @@ LNO_Remove_Array_Dep (WN * wn)
     Array_Dependence_Graph->Delete_Vertex (v);
 }
 
+// Path64: return the loop around "wn" whose body the array dependence graph
+// was built for (see ARRAY_DIRECTED_GRAPH16::Find_Region), NULL if none.
+static WN *
+Dep_Graph_Region_Loop (WN * wn)
+{
+  WN * region = NULL;
+  for (WN * loop = LWN_Get_Parent (wn); loop; loop = LWN_Get_Parent (loop)) {
+    if (WN_opcode (loop) != OPC_DO_LOOP) continue;
+    DO_LOOP_INFO * dli = Get_Do_Loop_Info (loop);
+    if (Do_Loop_Is_Good (loop) &&
+	(!dli->Has_Unsummarized_Calls || dli->Is_Concurrent_Call) &&
+	!dli->Has_Exits && !dli->Has_Barriers)
+      region = loop;
+  }
+  return region;
+}
+
 // Do loop unswitching. Convert
 //
 //  for (init; end; incr)
@@ -2395,8 +2412,9 @@ static BOOL Loop_Simple_Unswitch_InnerDo (WN * wn)
   Unrolled_DU_Update (loop_body, 3, Do_Loop_Depth (wn), TRUE, FALSE);
 
   // Do any dependence graph updates before copying it over
-  if (Do_Loop_Depth (wn) == 0)
-  { // No outer loop
+  WN * region_loop = Dep_Graph_Region_Loop (wn);
+  if (region_loop == NULL)
+  { // No outer loop with dependences
     // Delete any graph vertex present in the IF condition test.
     LNO_Remove_Array_Dep (WN_if_test (stmt));
   }
@@ -2483,6 +2501,23 @@ static BOOL Loop_Simple_Unswitch_InnerDo (WN * wn)
                            "LNO Unswitch Second Try: Loop was unswitched.");    
 
   LWN_Delete_Tree (wn);
+
+  // Path64: the condition is one loop further out now, and there can be
+  // dependences between the two parts, carried by an outer loop.  The copied
+  // dependences have neither.
+  if (region_loop && !Get_Do_Loop_Info (region_loop)->Has_Bad_Mem) {
+    DOLOOP_STACK if_stack (&LNO_local_pool);
+    Build_Doloop_Stack (LWN_Get_Parent (if_stmt), &if_stack);
+    LNO_Build_Access (if_stmt, &if_stack, &LNO_default_pool);
+    DOLOOP_STACK region_stack (&LNO_local_pool);
+    Build_Doloop_Stack (region_loop, &region_stack);
+    WN * region = WN_do_body (region_loop);
+    if (!Array_Dependence_Graph->Build_Region (region, region, &region_stack,
+					       TRUE, TRUE)) {
+      DevWarn ("Array dependence graph overflowed in loop unswitching");
+      LNO_Erase_Dg_From_Here_In (region_loop, Array_Dependence_Graph);
+    }
+  }
   return TRUE;
 }
 

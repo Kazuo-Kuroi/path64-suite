@@ -19,21 +19,21 @@ SET(PATHSCALE_OPENMP_HEADER_SRCS "../include/omp/omp_lib.f" )
 
 
 path64_set_multitarget_sources(openmp COMMON ${PATHSCALE_OPENMP_SRCS})
-path64_set_multitarget_property_(openmp COMPILE_FLAGS "-std=gnu99 -fPIC")
+path64_set_multitarget_property_(openmp COMPILE_FLAGS "-D_GNU_SOURCE -std=gnu99 -fPIC")
 path64_set_multitarget_property_(openmp LINK_FLAGS
                                 "-Wl,--version-script=\"${libopenmp_SOURCE_DIR}/libopenmp.vs\" -nodefaultlibs")
 path64_add_multitarget_library(openmp SHARED)
 path64_add_multitarget_dependencies(openmp compiler-stage-libs-C)
 
 path64_set_multitarget_sources(openmp-static COMMON ${PATHSCALE_OPENMP_SRCS})
-path64_set_multitarget_property_(openmp-static COMPILE_FLAGS "-std=gnu99")
+path64_set_multitarget_property_(openmp-static COMPILE_FLAGS "-D_GNU_SOURCE -std=gnu99")
 path64_set_multitarget_property_(openmp-static OUTPUT_NAME "openmp")
 path64_add_multitarget_library(openmp-static STATIC)
 path64_add_multitarget_dependencies(openmp-static compiler-stage-libs-C)
 
 if(PATH64_ENABLE_PROFILING)
     path64_set_multitarget_sources(openmp_p COMMON ${PATHSCALE_OPENMP_SRCS})
-    path64_set_multitarget_property_(openmp_p COMPILE_FLAGS "-pg -std=gnu99 -fPIC")
+    path64_set_multitarget_property_(openmp_p COMPILE_FLAGS "-pg -D_GNU_SOURCE -std=gnu99 -fPIC")
     path64_add_multitarget_library(openmp_p STATIC)
     path64_add_multitarget_dependencies(openmp_p compiler-stage-libs-C)
 endif()

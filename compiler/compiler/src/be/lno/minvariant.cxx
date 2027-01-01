@@ -812,15 +812,10 @@ static void MIR_Replace(WN*                      loop,
     ST * st = Gen_Temp_Symbol (MTYPE_TO_TY_array[type], "_misym");
     newsym = SYMBOL(st, 0, type);
     // bug 7446
-    for (WN* wn = loop; wn != NULL; wn = LWN_Get_Parent(wn)) {
-      if (Is_Mp_Region(wn)) {
-	WN *prag = WN_CreatePragma(WN_PRAGMA_LOCAL, newsym.St(), 
-				   newsym.WN_Offset(), 0);
-	WN_set_pragma_compiler_generated(prag);
-	LWN_Insert_Block_Before(WN_region_pragmas(wn), NULL, prag);
-	break;
-      } 
-    } 
+    // Path64: not every MP region takes a LOCAL pragma (MASTER, CRITICAL),
+    // so leave the choice of the regions to the common routine.
+    Add_Pragma_To_MP_Region(loop, newsym.St(), newsym.WN_Offset(),
+			    WN_PRAGMA_LOCAL, TRUE);
   } else
     newsym = Create_Preg_Symbol(newname, type);
 #else
@@ -1063,12 +1058,15 @@ static void MIR_Replace(WN*                      loop,
       LWN_Set_Parent(newldid, p_oldiload);
 #ifdef KEY
       // Bug 1277 - generate a CVT here.
+      // Path64: if the replaced load extended the value.  The type of its
+      // parent does not tell: that of a comparison is always I4.
+      TYPE_ID old_rtype = WN_rtype(oldiload);
       if ( MTYPE_bit_size( WN_rtype(newldid ) ) == 32 &&
-	   MTYPE_bit_size( WN_rtype(p_oldiload ) ) == 64 &&
+	   MTYPE_bit_size( old_rtype ) == 64 &&
 	   !MTYPE_is_float( WN_rtype( newldid ) ) &&
-	   !MTYPE_is_float( WN_rtype( p_oldiload ) ) &&
+	   !MTYPE_is_float( old_rtype ) &&
 	   WN_st( newldid ) ) {
-	OPCODE cvt_o = OPCODE_make_op(OPR_CVT,WN_rtype(p_oldiload),
+	OPCODE cvt_o = OPCODE_make_op(OPR_CVT,old_rtype,
 				    WN_rtype(newldid));
         WN *cvt = LWN_CreateExp1(cvt_o, newldid);
         LWN_Set_Parent(cvt,p_oldiload);

@@ -346,7 +346,10 @@ reconstruct_CFG(successor_graph& g, CFG *cfg, bool trace)
       BB_NODE *bb_next = NULL;
       for (BB_NODE *bb = cfg->First_bb(); bb != NULL; bb = bb_next) {
 	bb_next = bb->Next();
-	if ( ! reachable[bb->Id()] && cfg->Removable_bb( bb ) ) {
+	// Path64: the graph ends with the last block that has an edge, a
+	// block without edges can have a higher id.
+	if ( ( bb->Id() >= reachable.size() || ! reachable[bb->Id()] ) &&
+	     cfg->Removable_bb( bb ) ) {
 	  cfg->Remove_bb(bb); // this also updates OPT_FEEDBACK
 	}
       }

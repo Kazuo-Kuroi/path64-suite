@@ -5897,7 +5897,15 @@ extract_muldiv_1 (tree t, tree c, enum tree_code code, tree wide_type,
       if (tcode == code
 	  && 0 != (t1 = const_binop (MULT_EXPR, fold_convert (ctype, op1),
 				     fold_convert (ctype, c), 0))
-	  && ! TREE_OVERFLOW (t1))
+	  && ! TREE_OVERFLOW (t1)
+	  /* Path64: TREE_OVERFLOW is not set for unsigned types.  16 * 16 is 0
+	     in unsigned char, the type that C narrows such a division to.  */
+	  && (! TYPE_UNSIGNED (ctype)
+	      || (! integer_zerop (c)
+		  && tree_int_cst_equal (const_binop (TRUNC_DIV_EXPR, t1,
+						      fold_convert (ctype, c),
+						      0),
+					 fold_convert (ctype, op1)))))
 	return fold_build2 (tcode, ctype, fold_convert (ctype, op0), t1);
 
       /* If these operations "cancel" each other, we have the main

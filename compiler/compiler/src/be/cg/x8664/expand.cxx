@@ -4784,6 +4784,43 @@ Exp_Select_And_Condition (
 				  true_tn, false_tn, select_type,
 				  &new_ops );
 
+  } else if( MTYPE_is_float(select_type) && !MTYPE_is_vector(select_type) &&
+      Is_Target_SSE2()                   &&
+      !MTYPE_is_quad(select_type)        &&
+      MTYPE_is_integral(desc) && !MTYPE_is_vector(desc) ){
+    /* Path64: a comparison of integers that selects a float or double.  Make
+       the mask in an integer register: converting the operands instead rounds
+       them, and different integers can become equal.
+
+       tmp1 := <cmp_kid1> <compare> <cmp_kid2> ? -1 : 0
+       tmp2 := andps  <tmp1>, <true_tn>
+       tmp3 := andnps <tmp1>, <false_tn>
+       <result> := orps <tmp3>, <tmp2>
+    */
+    TN* ones = Build_TN_Of_Mtype(MTYPE_I4);
+    TN* zero = Build_TN_Of_Mtype(MTYPE_I4);
+    TN* imask = Build_TN_Of_Mtype(MTYPE_I4);
+    Exp_Immediate( ones, Gen_Literal_TN(-1, 4), TRUE, &new_ops );
+    Exp_Immediate( zero, Gen_Literal_TN(0, 4), TRUE, &new_ops );
+    Exp_Select_And_Condition( OPCODE_make_op(OPR_SELECT, MTYPE_I4, MTYPE_V),
+			      imask, ones, zero, compare, cmp_kid1, cmp_kid2,
+			      variant, &new_ops );
+    TN* mask = Build_TN_Like( result );
+    Build_OP( TOP_movg2x, mask, imask, &new_ops );
+    if( is_rsize_double ){
+      TN* mask64 = Build_TN_Like( result );
+      Build_OP( TOP_pshufd, mask64, mask, Gen_Literal_TN(0, 4), &new_ops );
+      mask = mask64;
+    }
+    TN* tmp2 = Build_TN_Like( result );
+    TN* tmp3 = Build_TN_Like( result );
+    Build_OP( is_rsize_double ? TOP_andpd : TOP_andps, tmp2, mask, true_tn,
+	      &new_ops );
+    Build_OP( is_rsize_double ? TOP_andnpd : TOP_andnps, tmp3, mask, false_tn,
+	      &new_ops );
+    Build_OP( is_rsize_double ? TOP_orpd : TOP_orps, result, tmp3, tmp2,
+	      &new_ops );
+
   } else if( (MTYPE_is_float(select_type) || MTYPE_is_vector(select_type)) &&
       Is_Target_SSE2()            &&
       !MTYPE_is_quad(select_type) ){

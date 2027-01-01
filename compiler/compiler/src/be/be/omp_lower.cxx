@@ -2184,14 +2184,12 @@ Atomic_Using_Swap(WN *atomic, WN *store, WN *operation, WN *parent,
   kids[2] = WN_CreateParm(swap_type,tmp,Be_Type_Tbl(swap_type),
       WN_PARM_BY_VALUE);
 
-  WN *c_s;
-  if (swap_type == MTYPE_I4) {
-    c_s=WN_Create_Intrinsic(OPC_U4INTRINSIC_CALL,
-		    INTRN_VAL_COMPARE_AND_SWAP_I4,3,kids);
-  } else {
-    c_s=WN_Create_Intrinsic(OPC_U8INTRINSIC_CALL,
-		    INTRN_VAL_COMPARE_AND_SWAP_I8,3,kids);
-  }
+  // Path64: the loop needs to know whether the value was stored.  This took
+  // the intrinsic that returns the old value, so it stopped after a failed
+  // swap, and repeated a successful one if the old value was 0.
+  WN *c_s=WN_Create_Intrinsic(OPC_I4INTRINSIC_CALL,
+		    swap_type == MTYPE_I4 ? INTRN_BOOL_COMPARE_AND_SWAP_I4 :
+		    INTRN_BOOL_COMPARE_AND_SWAP_I8,3,kids);
   WN_Set_Call_Parm_Mod(c_s);
   WN_Set_Call_Parm_Ref(c_s);
   WN_INSERT_BlockBefore(WN_while_body(while_wn),NULL,c_s);
@@ -2200,11 +2198,11 @@ Atomic_Using_Swap(WN *atomic, WN *store, WN *operation, WN *parent,
 
   // Assign the return register to done
   PREG_NUM rreg1, rreg2;
-  ST* rst = Find_Return_Registers (Pointer_type, &rreg1, &rreg2);
-  FmtAssert(rreg1 != 0 && rreg2 == 0, ("Bad pointer type ret regs"));
+  ST* rst = Find_Return_Registers (MTYPE_I4, &rreg1, &rreg2);
+  FmtAssert(rreg1 != 0 && rreg2 == 0, ("Bad boolean type ret regs"));
   stid = WN_StidIntoPreg ( Boolean_type, done_offset,done_st,
-   	WN_CreateLdid (OPCODE_make_op(OPR_LDID, Pointer_type, Pointer_type),
-			rreg1, rst, Be_Type_Tbl(Pointer_type)));
+   	WN_CreateLdid (OPCODE_make_op(OPR_LDID, MTYPE_I4, MTYPE_I4),
+			rreg1, rst, Be_Type_Tbl(MTYPE_I4)));
   WN_INSERT_BlockAfter(WN_while_body(while_wn),c_s,stid);
   WN_Set_Linenum(stid,line);
   WN_CopyMap(stid, WN_MAP_FEEDBACK,atomic);
@@ -2361,6 +2359,8 @@ Get_ATOMIC_Update_LDA(WN *wn)
       // from Atomic_Using_Swap()
   case INTRN_VAL_COMPARE_AND_SWAP_I4:
   case INTRN_VAL_COMPARE_AND_SWAP_I8:
+  case INTRN_BOOL_COMPARE_AND_SWAP_I4:
+  case INTRN_BOOL_COMPARE_AND_SWAP_I8:
     break;
   default:
     return NULL;

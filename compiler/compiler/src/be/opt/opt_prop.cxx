@@ -208,6 +208,11 @@ COPYPROP::Is_function_of_itself(STMTREP *stmt, OPT_STAB *sym)
   // otherwise, the assignment may not be deleted by DCE
   if (lhs->Is_flag_set((CR_FLAG) CF_DONT_PROP))
     return FALSE;
+  // Path64: DCE keeps every other store to these (see DCE::Required_stmt), so
+  // x1 would stay live past the definition of x2 and renaming would turn the
+  // propagated f(x1) into f(x2)
+  if (sym->Aux_stab_entry(lhs->Aux_id())->Mp_no_dse())
+    return FALSE;
   // if not identity assignment, make sure there is no chi other than itself;
   // otherwise, the assignment may not be deleted by DCE
   FOR_ALL_NODE(cnode, chi_iter, Init(stmt->Chi_list())) {
